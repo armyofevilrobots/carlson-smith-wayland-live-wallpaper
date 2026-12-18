@@ -2,13 +2,14 @@
 //! "Multi-Scale Truchet Patterns" (bridges 2018) and his reference package
 //! `MultiScaleTruchetPatterns.wl`.
 //!
-//! The screen is divided into 128x128 super-cells. Each super-cell is
-//! randomly either a single large tile or split into four 64x64 small
-//! tiles — the paper's two scale levels. Following the paper's recipe:
+//! The screen is covered with a grid of 128x128 tiles. Then, three times:
+//! a random half of the tiles of the current scale is subdivided into
+//! four tiles at the next scale down (128 -> 64 -> 32 -> 16), giving four
+//! scale levels. Following the paper's recipe:
 //!
 //! * larger tiles are drawn first, smaller tiles on top of them;
-//! * tiles one subdivision deeper ("half-scale") have their colours
-//!   swapped (black curves <-> navy background);
+//! * tiles one subdivision deeper have their colours swapped
+//!   (black curves <-> navy background);
 //! * every tile is randomly rotated by 0, 90, 180 or 270 degrees around
 //!   its centre (the edge connection geometry is invariant under these,
 //!   so curves still join across tile boundaries).
@@ -23,10 +24,11 @@
 //! at an even-numbered point are filled with the ink colour, the rest are
 //! background colour.
 
-/// Small-tile edge length in pixels.
-pub const SMALL: usize = 64;
-/// Large-tile edge length in pixels (two scale levels: 64 and 128).
-pub const LARGE: usize = 2 * SMALL;
+/// Edge length of the largest tile (level 0); levels are halved from there:
+/// 128, 64, 32, 16.
+const BASE: usize = 128;
+/// Number of scale levels (subdivisions performed on level 0 tiles).
+const LEVELS: usize = 4;
 
 /// Supersampling factor for antialiasing.
 const SS: usize = 2;
@@ -40,6 +42,14 @@ const INK: u32 = 0xFF_00_00_00;
 const MOTIF: &[(usize, usize)] = &[(1, 4), (2, 3), (5, 8), (6, 7)];
 
 type Pt = (f64, f64);
+
+/// A final tile: top-left corner and subdivision depth (0 = largest).
+#[derive(Clone, Copy)]
+struct Tile {
+    x: usize,
+    y: usize,
+    depth: usize,
+}
 
 /// The 8 edge connection points: (x, y, inward tangent x, inward tangent y)
 /// in unit-square coordinates, for points 1..8.
@@ -288,68 +298,72 @@ fn downsample(buf: &[u32], w: usize, h: usize) -> Vec<u8> {
     out
 }
 
-/// Render the full-screen pattern: `w` x `h` RGBA8 bytes.
+/// Render the full-screen pattern: `w` x `h` shm Argb8888 bytes.
 ///
-/// The pattern grid is sized up to whole super-cells (`ceil`), so it is
-/// always at least as large as the display; the excess is trimmed by the
-/// canvas bounds when the image is rasterised.
+/// The tile grid is sized up to whole base tiles (`ceil`), so it is always
+/// at least as large as the display; the excess is trimmed by the canvas
+/// bounds when the image is rasterised.
 pub fn render(w: usize, h: usize) -> Vec<u8> {
     let polys = tile_polygons(MOTIF);
     let cw = w * SS;
     let ch = h * SS;
     let mut buf = vec![NAVY; cw * ch];
 
-    let ncx = w.div_ceil(LARGE);
-    let ncy = h.div_ceil(LARGE);
+    let ncx = w.div_ceil(BASE);
+    let ncy = h.div_ceil(BASE);
     let mut rng = Rng(0x0A24_BEEF_CAFE_F00D);
-    let mut split = vec![false; ncx * ncy];
-    for s in split.iter_mut() {
-        *s = rng.next_u64() & 1 == 0;
-    }
 
-    // Two passes: large tiles first, small tiles on top (paper: "place
-    // smaller tiles on top of larger tiles"). Every tile gets a random
-    // quarter-turn.
-    for pass in 0..2 {
-        let small = pass == 1;
-        for gy in 0..ncy {
-            for gx in 0..ncx {
-                if split[gy * ncx + gx] != small {
-                    continue;
-                }
-                let x0 = gx * LARGE;
-                let y0 = gy * LARGE;
-                if small {
-                    for dy in [0, SMALL] {
-                        for dx in [0, SMALL] {
-                            draw_tile(
-                                &mut buf,
-                                w,
-                                h,
-                                x0 + dx,
-                                y0 + dy,
-                                SMALL,
-                                true,
-                                (rng.next_u64() & 3) as usize,
-                                &polys,
-                            );
-                        }
+    // Start from a grid of base-size tiles, then run the subdivision
+    // rounds: each round picks a random half of the tiles at the current
+    // scale and splits them into four at the next scale down.
+    let mut tiles: Vec<Tile> = Vec::with_capacity(ncx * ncy);
+    for gy in 0..ncy {
+        for gx in 0..ncx {
+            tiles.push(Tile {
+                x: gx * BASE,
+                y: gy * BASE,
+                depth: 0,
+            });
+        }
+    }
+    for round in 0..LEVELS - 1 {
+        let mut next = Vec::with_capacity(tiles.len());
+        for t in &tiles {
+            // Only tiles at this round's scale level are candidates.
+            if t.depth == round && rng.next_u64() & 1 == 0 {
+                let s = BASE >> (round + 1);
+                for dy in [0, s] {
+                    for dx in [0, s] {
+                        next.push(Tile {
+                            x: t.x + dx,
+                            y: t.y + dy,
+                            depth: round + 1,
+                        });
                     }
-                } else {
-                    draw_tile(
-                        &mut buf,
-                        w,
-                        h,
-                        x0,
-                        y0,
-                        LARGE,
-                        false,
-                        (rng.next_u64() & 3) as usize,
-                        &polys,
-                    );
                 }
+            } else {
+                next.push(*t);
             }
         }
+        tiles = next;
+    }
+
+    // Largest tiles first, smaller ones on top (paper: "place smaller
+    // tiles on top of larger tiles"). Every tile gets a random
+    // quarter-turn; odd depths swap ink and background.
+    tiles.sort_by_key(|t| t.depth);
+    for t in &tiles {
+        draw_tile(
+            &mut buf,
+            w,
+            h,
+            t.x,
+            t.y,
+            BASE >> t.depth,
+            t.depth & 1 == 1,
+            (rng.next_u64() & 3) as usize,
+            &polys,
+        );
     }
 
     downsample(&buf, w, h)
