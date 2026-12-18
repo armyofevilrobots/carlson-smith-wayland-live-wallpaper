@@ -1,0 +1,8 @@
+[package]
+name = "wlroots-background-ai-test"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+smithay-client-toolkit = "0.21"
+wayland-client = "0.31"
