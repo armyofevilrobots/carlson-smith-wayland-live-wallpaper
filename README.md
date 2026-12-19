@@ -5,3 +5,94 @@
 <a href="media/screen-catppuccin-mocha.png"><img src="media/screen-catppuccin-mocha.png" alt="Catppuccin Mocha" width="256"></a> <a href="media/screen-gruvbox-dark.png"><img src="media/screen-gruvbox-dark.png" alt="Gruvbox Dark" width="256"></a> <a href="media/screen-nord.png"><img src="media/screen-nord.png" alt="Nord" width="256"></a>
 
 Animated wallpaper for Wayland/Niri/etc. Displays Carlson-Smith truchets with a variety of scales and themes.
+
+## Usage
+
+```text
+Wayland layer-shell background with a Carlson multi-scale Truchet pattern
+
+Usage: carlson-smith-wayland-live-wallpaper [OPTIONS]
+
+Options:
+      --sheet <SHEET>
+          Write a debug contact sheet of all tile motifs to this PNG and exit
+
+      --dump <DUMP>
+          Render a single static frame to this PNG and exit (uses --width/--height)
+
+      --width <WIDTH>
+          Width for --dump (pixels)
+          
+          [default: 1920]
+
+      --height <HEIGHT>
+          Height for --dump (pixels)
+          
+          [default: 1080]
+
+      --gradient <GRADIENT>
+          Horizontal gradient controlling subdivision probability
+          
+          [default: none]
+          [possible values: none, left, right]
+
+      --probability <PROBABILITY>
+          Base subdivision probability (0.0-1.0), multiplied by gradient factor
+          
+          [default: 0.5]
+
+      --tile-size <TILE_SIZE>
+          Size of the largest (level 0) tile in pixels
+          
+          [default: 128]
+
+      --theme <THEME>
+          Color theme (sets default fg/bg colors)
+          
+          [possible values: nord, nord-dark, nord-light, catppuccin-mocha, catppuccin-macchiato, catppuccin-frappe, catppuccin-latte, gruvbox-dark, gruvbox-light]
+
+      --fg <FG>
+          Foreground (ink/shape) color: #rrggbb or a named color. Overrides --theme
+
+      --bg <BG>
+          Background color: #rrggbb or a named color. Overrides --theme
+
+      --passes <PASSES>
+          Number of subdivision passes (levels added beyond the base grid)
+          
+          [default: 3]
+
+      --rotation-rate <ROTATION_RATE>
+          Random tiles to rotate 90 degrees per second (0 = static)
+          
+          [default: 0]
+
+      --rotation-type <ROTATION_TYPE>
+          How rotations are scheduled: `batch` (all per second at once) or `continuous` (one tile at a time, evenly spaced)
+
+          Possible values:
+          - batch:      Apply `*-rate` operations in one batch each second (default)
+          - continuous: Apply one operation at a time, spaced evenly to match `*-rate` per second
+          
+          [default: batch]
+
+      --mutation-rate <MUTATION_RATE>
+          Tiles to mutate per second (subdivide or rejoin; 0 = disabled)
+          
+          [default: 0]
+
+      --mutation-type <MUTATION_TYPE>
+          How mutations are scheduled: `batch` or `continuous`
+
+          Possible values:
+          - batch:      Apply `*-rate` operations in one batch each second (default)
+          - continuous: Apply one operation at a time, spaced evenly to match `*-rate` per second
+          
+          [default: batch]
+
+      --debug-tiles
+          Draw a 1px red border around tiles that have been rotated
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
