@@ -1,4 +1,5 @@
-# carlson-smith-wayland-live-wallpaper
+# Carlson Smith Animated Wallpaper for Wayland
+Looks great with niri/hyprland/sway/etc.
 
 ![Animated demo](media/animated.gif)
 
