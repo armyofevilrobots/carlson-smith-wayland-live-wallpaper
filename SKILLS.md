@@ -5,7 +5,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 ## Domain: Carlson multi-scale Truchet
 - Based on Christopher Carlson, “Multi-Scale Truchet Patterns” (Bridges 2018) / reference `MultiScaleTruchetPatterns.wl` behavior.
 - Start with a grid of base tiles (`--tile-size`), then run subdivision passes: each candidate tile subdivides into 4 with probability `clamp(--probability * gradient_factor, 0..1)`.
-- Gradient is linear over the full grid width: `left = 1 - t` (100% left, 0% right), `right = t`, `none = 1`. Clamp passes to `floor(log2(tile_size))`.
+- Gradient is linear over the full grid width: `left = 1 - t` (100% left, 0% right), `right = t`, `none = 1`. `radius` ramps linearly with distance from screen centre, normalised so the four corners reach 1.0; `radius-inv` inverts it. Clamp passes to `floor(log2(tile_size))`.
 - Draw order: largest tiles first, smaller on top. Alternate fg/bg by subdivision depth (odd depth swaps).
 - Motif = perfect matching of 8 edge connection points (2 per edge, at 1/3 and 2/3). Compute closed circuits by alternating internal/external connections; a circuit starting at an even-numbered point is ink, odd is background.
 - Render circuits as arc polygons (circular arcs tangent to edge normals), filled with an even-odd scanline rule. 2x supersample then box-downsample for AA.
@@ -29,7 +29,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - Scheduling: `batch` = 1s interval, apply `rate` ops per tick. `continuous` = interval `1/rate` seconds, apply 1 op per tick (coalesce catch-up expirations to avoid storms).
 
 ## Rendering/state design
-- Keep retained render state (`Pattern`): config, tile list, RNG, motif polygons, supersampled pixel buffer. Don’t regenerate the whole pattern per tick.
+- Keep retained render state (`Pattern`): config, tile list, RNG, a shuffled deck of all 15 motif indices, polygon sets for all 15 motifs, and the supersampled pixel buffer. Don’t regenerate the whole pattern per tick. Each tile stores its own motif index; rotation keeps it, subdivision/mutation deals new ones.
 - Initial generation is deterministic (seeded splitmix64, mixed with size) so a given size/config is stable.
 - Rotation/mutation operate on the live tile vec and RNG; mutation may restructure the tile list (keep it depth-sorted, largest first).
 
@@ -46,7 +46,8 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   - Join (`roll >= p`) only if `depth > 0` and the exact 4 sibling quadrants exist at the same depth (replace with parent at `depth-1`, fresh random rotation). Skip invalid/incomplete cases (no forced fallback).
 
 ## Debugging / verification
-- Offline modes: `--dump` (render WxH to PNG) and `--sheet` (motif contact sheet). PNG writer is dependency-free (stored deflate).
+- Offline modes: `--dump` (render WxH to PNG) and `--sheet` (contact sheet of Carlson's 15 Figure 7 motifs only; no other matchings). PNG writer is dependency-free (stored deflate).
+- Sheet layout: tile size 80px, gap equal to one tile, outer margin of `ceil(tile/3)+1` for arc overhang; each motif clipped to its own padded cell so neighbours cannot repaint each other.
 - Verify animation on a real output with `WAYLAND_DEBUG=1` for protocol flow; screenshot an empty workspace (`niri msg action focus-workspace ...`, `grim`) before/after and diff pixels to confirm updates.
 - `--debug-tiles` draws a 1px red border on tiles that have been rotated (helps visualize updates).
 - Process-control gotcha: `pkill -f name$` misses instances launched with args; match the actual command/args pattern.

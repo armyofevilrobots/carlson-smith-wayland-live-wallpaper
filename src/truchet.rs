@@ -4,15 +4,18 @@
 //!
 //! The screen is covered with a grid of tiles. Then, for a number of passes,
 //! candidate tiles are subdivided (each into four) with a probability that is
-//! the product of a horizontal gradient factor and `--probability`. Following
-//! the paper's recipe:
+//! the product of a gradient factor and `--probability`. The gradient may be
+//! horizontal (`left`/`right`) or radial (`radius`: 0 at the screen centre,
+//! 100% at the corners). Following the paper's recipe:
 //!
 //! * larger tiles are drawn first, smaller tiles on top of them;
 //! * tiles one subdivision deeper have their colours swapped
 //!   (ink curves <-> background);
-//! * every tile is randomly rotated by 0, 90, 180 or 270 degrees around
-//!   its centre (the edge connection geometry is invariant under these,
-//!   so curves still join across tile boundaries).
+//! * every tile is assigned one of Carlson's fifteen motifs and randomly
+//!   rotated by 0, 90, 180 or 270 degrees around its centre (the edge
+//!   connection geometry is invariant under these, so curves still join
+//!   across tile boundaries). Motifs are dealt from a shuffled deck so all
+//!   fifteen appear before any motif repeats.
 //!
 //! Tile geometry (from the reference package): each tile edge carries two
 //! connection points at 1/3 and 2/3 of the edge. Points are numbered
@@ -23,15 +26,45 @@
 //! circuits; each circuit is a closed polygon of arcs. Circuits starting
 //! at an even-numbered point are filled with the ink colour, the rest are
 //! background colour.
+//!
+//! Only Carlson's fifteen Figure 7 motifs are used (`CARLSON_MOTIFS`).
+//! The package can generate 24 matchings and there are 105 perfect matchings
+//! in all, but the paper deliberately restricts itself to the fourteen whose
+//! internal connections do not cross, plus the `+` tile. Quarter-turn
+//! rotations of the fifteen stay inside the set; colour inverses come from
+//! subdivision parity.
 
 /// Supersampling factor for antialiasing.
 const SS: usize = 2;
 const DEFAULT_BG: u32 = 0xFF_22_30_4F; // navy
 const DEFAULT_FG: u32 = 0xFF_00_00_00; // black
+// The reference figure uses black ink on white tiles, surrounded by gray.
+const SHEET_FG: u32 = 0xFF_00_00_00;
+const SHEET_TILE_BG: u32 = 0xFF_FF_FF_FF;
+const SHEET_CANVAS_BG: u32 = 0xFF_80_80_80;
 
-/// The tile motif: internal connections between the 8 edge connection
-/// points (see module docs for the numbering).
-const MOTIF: &[(usize, usize)] = &[(1, 4), (2, 3), (5, 8), (6, 7)];
+/// Carlson's fifteen winged tile motifs (Figure 7 of the Bridges 2018 paper),
+/// listed with the ASCII names from `SquareTileNameMapping[]` in the reference
+/// package. Every other perfect matching — including the other odd-offset
+/// matchings the package can generate — is deliberately excluded. Colour
+/// inverses are produced at render time by parity, not by extra motifs.
+const CARLSON_MOTIFS: &[&[(usize, usize)]] = &[
+    &[(1, 2), (3, 4), (5, 6), (7, 8)], // +.
+    &[(1, 2), (3, 4), (5, 8), (6, 7)], // fnw
+    &[(1, 2), (3, 6), (4, 5), (7, 8)], // fne
+    &[(1, 2), (3, 8), (4, 5), (6, 7)], // tn
+    &[(1, 2), (3, 8), (4, 7), (5, 6)], // -
+    &[(1, 4), (2, 3), (5, 6), (7, 8)], // fse
+    &[(1, 4), (2, 3), (5, 8), (6, 7)], // /
+    &[(1, 6), (2, 3), (4, 5), (7, 8)], // te
+    &[(1, 6), (2, 5), (3, 4), (7, 8)], // |
+    &[(1, 6), (2, 5), (3, 8), (4, 7)], // +
+    &[(1, 8), (2, 3), (4, 5), (6, 7)], // x.
+    &[(1, 8), (2, 3), (4, 7), (5, 6)], // ts
+    &[(1, 8), (2, 5), (3, 4), (6, 7)], // tw
+    &[(1, 8), (2, 7), (3, 4), (5, 6)], // fsw
+    &[(1, 8), (2, 7), (3, 6), (4, 5)], // \
+];
 
 type Pt = (f64, f64);
 
@@ -40,6 +73,10 @@ pub enum Gradient {
     None,
     Left,
     Right,
+    /// 0 at the centre of the screen, 1 at the four corners.
+    Radius,
+    /// 1 at the centre of the screen, 0 at the four corners.
+    RadiusInv,
 }
 
 impl std::str::FromStr for Gradient {
@@ -49,7 +86,9 @@ impl std::str::FromStr for Gradient {
             "none" => Ok(Self::None),
             "left" => Ok(Self::Left),
             "right" => Ok(Self::Right),
-            _ => Err(format!("unknown gradient '{s}' (expected none|left|right)")),
+            "radius" => Ok(Self::Radius),
+            "radius-inv" => Ok(Self::RadiusInv),
+            _ => Err(format!("unknown gradient '{s}' (expected none|left|right|radius|radius-inv)")),
         }
     }
 }
@@ -92,6 +131,8 @@ struct TileState {
     x: usize,
     y: usize,
     depth: usize,
+    /// Index into `CARLSON_MOTIFS` / `Pattern::polys`.
+    motif: u8,
     rot: u8,
     /// Set when rotation-rate animation has rotated this tile.
     rotated: bool,
@@ -137,6 +178,34 @@ impl Rng {
     fn next_f64(&mut self) -> f64 {
         // [0, 1)
         (self.next_u64() >> 11) as f64 / ((1u64 << 53) as f64)
+    }
+}
+
+/// Deals motif indices from a shuffled deck. Each pass through the deck
+/// contains all fifteen Carlson motifs exactly once, so a live tiling uses
+/// every allowed motif before any of them repeats.
+struct MotifPicker {
+    deck: Vec<u8>,
+    pos: usize,
+}
+
+impl MotifPicker {
+    fn new() -> Self {
+        Self { deck: Vec::new(), pos: 0 }
+    }
+
+    fn next(&mut self, rng: &mut Rng) -> u8 {
+        if self.pos >= self.deck.len() {
+            self.deck = (0..CARLSON_MOTIFS.len() as u8).collect();
+            for i in (1..self.deck.len()).rev() {
+                let j = (rng.next_u64() as usize) % (i + 1);
+                self.deck.swap(i, j);
+            }
+            self.pos = 0;
+        }
+        let motif = self.deck[self.pos];
+        self.pos += 1;
+        motif
     }
 }
 
@@ -236,6 +305,9 @@ fn arc(p1: Pt, t1: Pt, p2: Pt, t2: Pt) -> Vec<Pt> {
 fn circuit_polygon(circuit: &[usize]) -> Vec<Pt> {
     let n = circuit.len();
     let mut pts = Vec::new();
+    // Carlson's `ArcCircuitPolygon` toggles `switch` before selecting the
+    // tangent: `If[switch = !switch, -1, 1]`. With switch starting True the
+    // first assignment yields False, so the sequence is +, -, +, -, … .
     for i in 0..n {
         let (p1, t1) = vertex(circuit[i], if i % 2 == 0 { 1.0 } else { -1.0 });
         let j = (i + 1) % n;
@@ -264,7 +336,10 @@ struct Clip {
     y1: usize, // exclusive
 }
 
-/// Even-odd scanline fill of a polygon into the canvas, clipped to `clip`.
+/// Nonzero-winding scanline fill of a polygon into the canvas, clipped to
+/// `clip`. Carlson's `Polygon` uses Mathematica's default nonzero winding
+/// rule; an even-odd rule "xors" self-overlapping circuit polygons and makes
+/// otherwise correct tiles look mangled.
 fn fill(buf: &mut [u32], w: usize, h: usize, poly: &[(f64, f64)], color: u32, clip: Clip) {
     if poly.len() < 3 {
         return;
@@ -278,28 +353,40 @@ fn fill(buf: &mut [u32], w: usize, h: usize, poly: &[(f64, f64)], color: u32, cl
     let first = (ymin.floor() as i64).max(clip.y0 as i64).max(0) as usize;
     let last = (ymax.ceil() as i64).min(clip.y1 as i64).min(h as i64) as usize;
     let n = poly.len();
-    let mut xs: Vec<f64> = Vec::new();
+    let mut crossings: Vec<(f64, i32)> = Vec::new();
     for py in first..last {
         let y = py as f64 + 0.5;
-        xs.clear();
+        crossings.clear();
         for i in 0..n {
             let (x1, y1) = poly[i];
             let (x2, y2) = poly[(i + 1) % n];
-            // Half-open interval test to hit each vertex once.
+            // Half-open interval test to hit each vertex once. Record the
+            // crossing direction so we can accumulate winding number.
             if (y1 <= y && y2 > y) || (y2 <= y && y1 > y) {
-                xs.push(x1 + (y - y1) * (x2 - x1) / (y2 - y1));
+                let x = x1 + (y - y1) * (x2 - x1) / (y2 - y1);
+                crossings.push((x, if y2 > y1 { 1 } else { -1 }));
             }
         }
-        if xs.len() < 2 {
+        if crossings.len() < 2 {
             continue;
         }
-        xs.sort_by(f64::total_cmp);
-        for span in xs.chunks(2) {
-            let x0 = (span[0] - 0.5).ceil().max(clip.x0 as f64).max(0.0) as usize;
-            let x1 = (span[1] - 0.5).ceil().min(clip.x1 as f64).min(w as f64) as usize;
-            let row = py * w;
-            for px in x0..x1 {
-                buf[row + px] = color;
+        crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut winding = 0i32;
+        let mut span_start: Option<f64> = None;
+        for &(x, dir) in &crossings {
+            let prev = winding;
+            winding += dir;
+            if prev == 0 && winding != 0 {
+                span_start = Some(x);
+            } else if prev != 0 && winding == 0 {
+                if let Some(s) = span_start.take() {
+                    let x0 = (s - 0.5).ceil().max(clip.x0 as f64).max(0.0) as usize;
+                    let x1 = (x - 0.5).ceil().min(clip.x1 as f64).min(w as f64) as usize;
+                    let row = py * w;
+                    for px in x0..x1 {
+                        buf[row + px] = color;
+                    }
+                }
             }
         }
     }
@@ -430,12 +517,37 @@ fn downsample_full_buf(buf: &[u32], w: usize, h: usize) -> Vec<u8> {
     out
 }
 
-fn gradient_factor(gradient: Gradient, tile_center_x: f64, total_w: f64) -> f64 {
-    let t = if total_w <= 0.0 { 0.5 } else { (tile_center_x / total_w).clamp(0.0, 1.0) };
+fn gradient_factor(
+    gradient: Gradient,
+    tile_center_x: f64,
+    tile_center_y: f64,
+    total_w: f64,
+    screen_w: f64,
+    screen_h: f64,
+) -> f64 {
     match gradient {
         Gradient::None => 1.0,
-        Gradient::Left => 1.0 - t,  // 100% at left, 0% at right
-        Gradient::Right => t,
+        Gradient::Left | Gradient::Right => {
+            let t = if total_w <= 0.0 { 0.5 } else { (tile_center_x / total_w).clamp(0.0, 1.0) };
+            if gradient == Gradient::Left { 1.0 - t } else { t }
+        }
+        Gradient::Radius | Gradient::RadiusInv => {
+            // Ramp linearly with distance from screen centre, normalised so the
+            // four corners reach 1.0 (and the centre is 0.0). `RadiusInv`
+            // inverts this: 1.0 at the centre, 0.0 at the corners.
+            let cx = screen_w / 2.0;
+            let cy = screen_h / 2.0;
+            let dx = tile_center_x - cx;
+            let dy = tile_center_y - cy;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let corner = (cx * cx + cy * cy).sqrt();
+            if corner <= 0.0 {
+                0.0
+            } else {
+                let t = (dist / corner).clamp(0.0, 1.0);
+                if gradient == Gradient::Radius { t } else { 1.0 - t }
+            }
+        }
     }
 }
 
@@ -444,7 +556,9 @@ pub struct Pattern {
     h: usize,
     cfg: Config,
     tiles: Vec<TileState>,
-    polys: Vec<(bool, Vec<Pt>)>,
+    /// Polygon sets for all fifteen allowed motifs, indexed by `TileState::motif`.
+    polys: Vec<Vec<(bool, Vec<Pt>)>>,
+    motif_picker: MotifPicker,
     buf: Vec<u32>, // supersampled
     rng: Rng,
 }
@@ -454,7 +568,7 @@ impl Pattern {
         let base = cfg.base.max(1);
         let max_passes = (base as f64).log2().floor().max(0.0) as usize;
         let passes = cfg.passes.min(max_passes);
-        let polys = tile_polygons(MOTIF);
+        let polys: Vec<_> = CARLSON_MOTIFS.iter().map(|m| tile_polygons(m)).collect();
         let cw = w * SS;
         let ch = h * SS;
         let mut buf = vec![cfg.bg; cw * ch];
@@ -462,6 +576,7 @@ impl Pattern {
         let ncx = w.div_ceil(base);
         let ncy = h.div_ceil(base);
         let mut rng = Rng::new(0x0A24_BEEF_CAFE_F00D ^ ((w as u64) << 32) ^ h as u64);
+        let mut motif_picker = MotifPicker::new();
 
         let mut tiles: Vec<TileState> = Vec::with_capacity(ncx * ncy);
         for gy in 0..ncy {
@@ -470,6 +585,7 @@ impl Pattern {
                     x: gx * base,
                     y: gy * base,
                     depth: 0,
+                    motif: motif_picker.next(&mut rng),
                     rot: 0,
                     rotated: false,
                 });
@@ -483,7 +599,8 @@ impl Pattern {
                 if t.depth == round {
                     let size = base >> round;
                     let center_x = t.x as f64 + size as f64 / 2.0;
-                    let factor = gradient_factor(cfg.gradient, center_x, total_w);
+                    let center_y = t.y as f64 + size as f64 / 2.0;
+                    let factor = gradient_factor(cfg.gradient, center_x, center_y, total_w, w as f64, h as f64);
                     let p = (cfg.probability * factor).clamp(0.0, 1.0);
                     if rng.next_f64() < p {
                         let s = base >> (round + 1);
@@ -494,6 +611,7 @@ impl Pattern {
                                         x: t.x + dx,
                                         y: t.y + dy,
                                         depth: round + 1,
+                                        motif: motif_picker.next(&mut rng),
                                         rot: 0,
                                         rotated: false,
                                     });
@@ -515,13 +633,13 @@ impl Pattern {
         }
         let full_clip = Clip { x0: 0, y0: 0, x1: cw, y1: ch };
         for t in &tiles {
-            draw_tile(&mut buf, w, h, t.x, t.y, t.size(base), t.depth & 1 == 1, t.rot as usize, cfg.fg, cfg.bg, &polys, full_clip);
+            draw_tile(&mut buf, w, h, t.x, t.y, t.size(base), t.depth & 1 == 1, t.rot as usize, cfg.fg, cfg.bg, &polys[t.motif as usize], full_clip);
             if cfg.debug_tiles && t.rotated {
                 draw_tile_border(&mut buf, w, h, t.x, t.y, t.size(base), 0xFFFF0000, full_clip);
             }
         }
 
-        Self { w, h, cfg: Config { base, passes, ..cfg }, tiles, polys, buf, rng }
+        Self { w, h, cfg: Config { base, passes, ..cfg }, tiles, polys, motif_picker, buf, rng }
     }
 
     pub fn downsample_full(&self) -> Vec<u8> {
@@ -552,7 +670,7 @@ impl Pattern {
         for t in &self.tiles {
             let tr = expand_clamped(t.rect(base), overflow_margin(t.size(base)), self.w, self.h);
             if rects_intersect(tr, rect) {
-                draw_tile(&mut self.buf, self.w, self.h, t.x, t.y, t.size(base), t.depth & 1 == 1, t.rot as usize, self.cfg.fg, self.cfg.bg, &self.polys, clip);
+                draw_tile(&mut self.buf, self.w, self.h, t.x, t.y, t.size(base), t.depth & 1 == 1, t.rot as usize, self.cfg.fg, self.cfg.bg, &self.polys[t.motif as usize], clip);
                 if self.cfg.debug_tiles && t.rotated {
                     draw_tile_border(&mut self.buf, self.w, self.h, t.x, t.y, t.size(base), 0xFFFF0000, clip);
                 }
@@ -603,7 +721,8 @@ impl Pattern {
             let t = self.tiles[idx];
             let size = t.size(base);
             let center_x = t.x as f64 + size as f64 / 2.0;
-            let factor = gradient_factor(self.cfg.gradient, center_x, total_w);
+            let center_y = t.y as f64 + size as f64 / 2.0;
+            let factor = gradient_factor(self.cfg.gradient, center_x, center_y, total_w, self.w as f64, self.h as f64);
             let p = (self.cfg.probability * factor).clamp(0.0, 1.0);
             let roll = self.rng.next_f64();
 
@@ -625,6 +744,7 @@ impl Pattern {
                             x: old.x + dx,
                             y: old.y + dy,
                             depth: child_depth,
+                            motif: self.motif_picker.next(&mut self.rng),
                             rot: (self.rng.next_u64() & 3) as u8,
                             rotated: false,
                         });
@@ -678,6 +798,7 @@ impl Pattern {
                     x: px,
                     y: py,
                     depth: parent_depth,
+                    motif: self.motif_picker.next(&mut self.rng),
                     rot: (self.rng.next_u64() & 3) as u8,
                     rotated: false,
                 };
@@ -753,63 +874,95 @@ pub fn parse_color(s: &str) -> Result<u32, String> {
     Ok(0xFF00_0000 | rgb)
 }
 
-/// All perfect matchings of the 8 connection points (the reference
-/// package's tile set), for the debug contact sheet.
-fn all_matchings() -> Vec<Vec<(usize, usize)>> {
-    fn rec(
-        mut used: u8,
-        acc: &mut Vec<(usize, usize)>,
-        out: &mut Vec<Vec<(usize, usize)>>,
-    ) {
-        if used == 0xFF {
-            out.push(acc.clone());
-            return;
-        }
-        let p = (0..8).find(|&i| used & (1 << i) == 0).unwrap();
-        for off in [1usize, 3, 5, 7] {
-            let q = (p + off) % 8;
-            if used & (1 << q) == 0 {
-                used |= 1 << p | 1 << q;
-                acc.push((p + 1, q + 1));
-                rec(used, acc, out);
-                acc.pop();
-                used &= !(1 << p | 1 << q);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    rec(0, &mut Vec::new(), &mut out);
-    out
-}
-
-/// Debug contact sheet of every tile in the motif set: returns
+/// Debug contact sheet of Carlson's fifteen tile motifs: returns
 /// (width, height, shm Argb8888 bytes).
+///
+/// Each motif is drawn into its own square cell, separated by a gap as wide
+/// as a tile so an arc's overhang (up to `tile/3`) can never overlap the next
+/// tile. A margin around the whole sheet keeps the outermost overhangs from
+/// being clipped, and each tile is clipped to its own padded cell so a motif
+/// can never repaint a neighbour.
 pub fn sheet() -> (usize, usize, Vec<u8>) {
-    let tiles = all_matchings();
-    let cols = 10usize;
+    let tiles = CARLSON_MOTIFS;
+    let cols = 5usize;
     let rows = tiles.len().div_ceil(cols);
-    let cell = 80usize;
-    let w = cols * cell;
-    let h = rows * cell;
+    let tile = 80usize;
+    let gap = tile; // gap equal to the tile size
+    let cell = tile + gap;
+    let margin = overflow_margin(tile);
+    let w = cols * cell + 2 * margin;
+    let h = rows * cell + 2 * margin;
     let cw = w * SS;
     let ch = h * SS;
-    let mut buf = vec![DEFAULT_BG; cw * ch];
+    let mut buf = vec![SHEET_CANVAS_BG; cw * ch];
     for (i, m) in tiles.iter().enumerate() {
         let polys = tile_polygons(m);
+        let x0 = margin + (i % cols) * cell;
+        let y0 = margin + (i / cols) * cell;
+        // Include the full arc overhang, but never spill into another tile.
+        let clip = Clip {
+            x0: x0.saturating_sub(margin) * SS,
+            y0: y0.saturating_sub(margin) * SS,
+            x1: ((x0 + tile + margin) * SS).min(cw),
+            y1: ((y0 + tile + margin) * SS).min(ch),
+        };
         draw_tile(
-            &mut buf,
-            w,
-            h,
-            (i % cols) * cell,
-            (i / cols) * cell,
-            cell,
-            false,
-            0,
-            DEFAULT_FG,
-            DEFAULT_BG,
-            &polys,
-            Clip { x0: 0, y0: 0, x1: cw, y1: ch },
+            &mut buf, w, h, x0, y0, tile,
+            false, 0, SHEET_FG, SHEET_TILE_BG, &polys, clip,
         );
     }
     (w, h, downsample_full_buf(&buf, w, h))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Config, Pattern, CARLSON_MOTIFS};
+
+    fn canonical(m: &[(usize, usize)]) -> Vec<(usize, usize)> {
+        let mut v: Vec<_> = m.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
+        v.sort_unstable();
+        v
+    }
+
+    fn rotate(m: &[(usize, usize)], turns: usize) -> Vec<(usize, usize)> {
+        canonical(
+            &m.iter()
+                .map(|&(a, b)| {
+                    (
+                        (a - 1 + 2 * turns) % 8 + 1,
+                        (b - 1 + 2 * turns) % 8 + 1,
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    #[test]
+    fn live_pattern_uses_all_carlson_motifs() {
+        let mut pattern = Pattern::new(1920, 1080, Config::default());
+        let used: std::collections::HashSet<u8> = pattern.tiles.iter().map(|t| t.motif).collect();
+        assert_eq!(used.len(), CARLSON_MOTIFS.len());
+        assert!(used.iter().all(|&m| (m as usize) < CARLSON_MOTIFS.len()));
+
+        // Animation keeps dealing from the same shuffled deck.
+        pattern.mutate(200);
+        let used: std::collections::HashSet<u8> = pattern.tiles.iter().map(|t| t.motif).collect();
+        assert_eq!(used.len(), CARLSON_MOTIFS.len());
+    }
+
+    #[test]
+    fn carlson_motifs_are_exactly_fifteen_and_closed_under_rotation() {
+        assert_eq!(CARLSON_MOTIFS.len(), 15);
+        let set: Vec<_> = CARLSON_MOTIFS.iter().map(|m| canonical(m)).collect();
+        let mut seen = std::collections::HashSet::new();
+        for m in CARLSON_MOTIFS {
+            for turns in 0..4 {
+                assert!(
+                    set.contains(&rotate(m, turns)),
+                    "rotation of a Carlson motif left the 15-tile set"
+                );
+            }
+            assert!(seen.insert(canonical(m)), "duplicate Carlson motif");
+        }
+    }
 }

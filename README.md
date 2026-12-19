@@ -15,7 +15,7 @@ Usage: carlson-smith-wayland-live-wallpaper [OPTIONS]
 
 Options:
       --sheet <SHEET>
-          Write a debug contact sheet of all tile motifs to this PNG and exit
+          Write a debug contact sheet of Carlson's 15 tile motifs to this PNG and exit
 
       --dump <DUMP>
           Render a single static frame to this PNG and exit (uses --width/--height)
@@ -31,10 +31,10 @@ Options:
           [default: 1080]
 
       --gradient <GRADIENT>
-          Horizontal gradient controlling subdivision probability
+          Gradient controlling subdivision probability: horizontal (left/right) or radial (radius/radius-inv)
           
           [default: none]
-          [possible values: none, left, right]
+          [possible values: none, left, right, radius, radius-inv]
 
       --probability <PROBABILITY>
           Base subdivision probability (0.0-1.0), multiplied by gradient factor
@@ -96,6 +96,16 @@ Options:
   -h, --help
           Print help (see a summary with '-h')
 ```
+
+## Reference
+
+Based on Christopher Carlson's [Multi-Scale Truchet Patterns](https://christophercarlson.com/portfolio/multi-scale-truchet-patterns/).
+
+## Tile motifs
+
+The 15 motifs used by the wallpaper, labeled with Carlson's ASCII short names (generated with `--sheet`):
+
+![Carlson's 15 tile motifs with names](media/contact-sheet.png)
 
 ## AI disclosure
 

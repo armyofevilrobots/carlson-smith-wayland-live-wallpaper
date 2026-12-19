@@ -8,6 +8,8 @@ pub enum GradientArg {
     None,
     Left,
     Right,
+    Radius,
+    RadiusInv,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -29,6 +31,8 @@ impl From<GradientArg> for Gradient {
             GradientArg::None => Gradient::None,
             GradientArg::Left => Gradient::Left,
             GradientArg::Right => Gradient::Right,
+            GradientArg::Radius => Gradient::Radius,
+            GradientArg::RadiusInv => Gradient::RadiusInv,
         }
     }
 }
@@ -52,7 +56,7 @@ impl ThemeArg {
 #[command(name = "carlson-smith-wayland-live-wallpaper")]
 #[command(about = "Wayland layer-shell background with a Carlson multi-scale Truchet pattern")]
 pub struct Args {
-    /// Write a debug contact sheet of all tile motifs to this PNG and exit.
+    /// Write a debug contact sheet of Carlson's 15 tile motifs to this PNG and exit.
     #[arg(long)]
     pub sheet: Option<String>,
 
@@ -68,7 +72,7 @@ pub struct Args {
     #[arg(long, default_value_t = 1080)]
     pub height: usize,
 
-    /// Horizontal gradient controlling subdivision probability.
+    /// Gradient controlling subdivision probability: horizontal (left/right) or radial (radius/radius-inv).
     #[arg(long, value_enum, default_value_t = GradientArg::None)]
     pub gradient: GradientArg,
 
