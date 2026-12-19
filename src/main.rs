@@ -78,7 +78,7 @@ impl From<GradientArg> for Gradient {
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "wlroots-background-ai-test")]
+#[command(name = "carlson-smith-wayland-live-wallpaper")]
 #[command(about = "Wayland layer-shell background with a Carlson multi-scale Truchet pattern")]
 struct Args {
     /// Write a debug contact sheet of all tile motifs to this PNG and exit.
