@@ -54,6 +54,11 @@ enum ScheduleTypeArg {
     Continuous,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum ThemeArg {
+    Nord,
+}
+
 impl From<GradientArg> for Gradient {
     fn from(g: GradientArg) -> Self {
         match g {
@@ -96,13 +101,17 @@ struct Args {
     #[arg(long, default_value_t = 128)]
     tile_size: usize,
 
-    /// Foreground (ink) color: #rrggbb or a named color.
-    #[arg(long, default_value = "black")]
-    fg: String,
+    /// Color theme (sets default fg/bg colors).
+    #[arg(long, value_enum)]
+    theme: Option<ThemeArg>,
 
-    /// Background color: #rrggbb or a named color.
-    #[arg(long, default_value = "navy")]
-    bg: String,
+    /// Foreground (ink/shape) color: #rrggbb or a named color. Overrides --theme.
+    #[arg(long)]
+    fg: Option<String>,
+
+    /// Background color: #rrggbb or a named color. Overrides --theme.
+    #[arg(long)]
+    bg: Option<String>,
 
     /// Number of subdivision passes (levels added beyond the base grid).
     #[arg(long, default_value_t = 3)]
@@ -487,13 +496,20 @@ fn drain_timerfd(fd: &OwnedFd) -> u64 {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+    let (default_fg, default_bg) = match args.theme {
+        Some(ThemeArg::Nord) => ("#2e3440", "#3b4252"),
+        None => ("black", "navy"),
+    };
+    let fg = parse_color(args.fg.as_deref().unwrap_or(default_fg))?;
+    let bg = parse_color(args.bg.as_deref().unwrap_or(default_bg))?;
+
     let cfg = Config {
         base: args.tile_size.max(1),
         passes: args.passes,
         probability: args.probability.clamp(0.0, 1.0),
         gradient: args.gradient.into(),
-        fg: parse_color(&args.fg)?,
-        bg: parse_color(&args.bg)?,
+        fg,
+        bg,
         debug_tiles: args.debug_tiles,
     };
     let rate = args.rotation_rate.min(1000);
