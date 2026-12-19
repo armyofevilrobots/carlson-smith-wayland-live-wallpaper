@@ -1,9 +1,7 @@
 use clap::{Parser, ValueEnum};
 
-use crate::app::ScheduleTypeArg;
-use crate::truchet::{
-    motif_index, parse_color, Config, Gradient, CARLSON_MOTIF_NAMES,
-};
+pub use crate::app::ScheduleTypeArg;
+use crate::truchet::{motif_index, Gradient, CARLSON_MOTIF_NAMES};
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum GradientArg {
@@ -317,7 +315,7 @@ impl From<GradientArg> for Gradient {
 }
 
 impl ThemeArg {
-    fn colors(self) -> (&'static str, &'static str) {
+    pub fn colors(self) -> (&'static str, &'static str) {
         match self {
             Self::Nord => ("#2e3440", "#3b4252"),
             Self::NordDark => ("#2e3440", "#3b4252"),
@@ -540,19 +538,41 @@ pub struct Args {
     /// A leading comma is ignored, so `--exclude ,-` excludes only the `-` tile.
     #[arg(long)]
     pub exclude: Option<String>,
+
+    /// Ask a running instance (via D-Bus) to show the Settings GUI, then exit.
+    #[arg(long, conflicts_with = "gui_hide")]
+    pub gui_show: bool,
+
+    /// Ask a running instance (via D-Bus) to hide the Settings GUI, then exit.
+    #[arg(long, conflicts_with = "gui_show")]
+    pub gui_hide: bool,
+}
+
+/// The CLI name of a theme (as accepted by `--theme`).
+pub fn theme_name(t: ThemeArg) -> String {
+    t.to_possible_value()
+        .expect("ThemeArg variant has a value name")
+        .get_name()
+        .to_string()
+}
+
+/// Look up a theme by its CLI name.
+pub fn theme_from_name(s: &str) -> Option<ThemeArg> {
+    <ThemeArg as clap::ValueEnum>::from_str(s, true).ok()
+}
+
+/// All theme CLI names, in declaration order (for the Settings combo box).
+pub fn all_theme_names() -> Vec<String> {
+    <ThemeArg as clap::ValueEnum>::value_variants()
+        .iter()
+        .map(|&t| theme_name(t))
+        .collect()
 }
 
 impl Args {
-    pub fn resolve_colors(&self) -> Result<(u32, u32), String> {
-        let (default_fg, default_bg) = match self.theme {
-            Some(theme) => theme.colors(),
-            None => ("black", "navy"),
-        };
-        let fg = parse_color(self.fg.as_deref().unwrap_or(default_fg))?;
-        let bg = parse_color(self.bg.as_deref().unwrap_or(default_bg))?;
-        Ok((fg, bg))
-    }
-
+    /// Parse `--exclude` into a motif bitmask. Kept as the canonical parser for
+    /// the leading-comma form; exercised by the unit tests below.
+    #[allow(dead_code)]
     pub fn resolve_excluded(&self) -> Result<u16, String> {
         let Some(list) = self.exclude.as_deref() else {
             return Ok(0);
@@ -577,20 +597,6 @@ impl Args {
             return Err("cannot exclude all tile motifs".to_string());
         }
         Ok(mask)
-    }
-
-    pub fn to_config(&self) -> Result<Config, String> {
-        let (fg, bg) = self.resolve_colors()?;
-        Ok(Config {
-            base: self.tile_size.max(1),
-            passes: self.passes,
-            probability: self.probability.clamp(0.0, 1.0),
-            gradient: self.gradient.into(),
-            fg,
-            bg,
-            debug_tiles: self.debug_tiles,
-            excluded: self.resolve_excluded()?,
-        })
     }
 }
 

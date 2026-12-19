@@ -99,9 +99,30 @@ Options:
           
           A leading comma is ignored, so `--exclude ,-` excludes only the `-` tile.
 
+      --gui-show
+          Ask a running instance (via D-Bus) to show the Settings GUI, then exit
+
+      --gui-hide
+          Ask a running instance (via D-Bus) to hide the Settings GUI, then exit
+
   -h, --help
           Print help (see a summary with '-h')
 ```
+
+## Settings GUI
+
+A themed Settings window (egui) can be shown on the desktop to edit the wallpaper options live:
+
+- **Show it** by **Shift+Super+clicking** the desktop, or from another terminal with
+  `carlson-smith-wayland-live-wallpaper --gui-show` (hide with `--gui-hide`). These talk to the
+  running instance over D-Bus (`org.carlsonsmith.Wallpaper`) and exit immediately.
+- The window lives on the layer-shell **Bottom** layer, so it sits above the pattern but below
+  application windows — it only captures clicks on the exposed desktop, never through other windows.
+- It defaults to the **top-right** of the display and remembers where you last moved it (per output).
+- It is themed to match the active background theme.
+
+Settings are persisted to `~/.config/carlson-smith-wayland-live-wallpaper/config.toml` and become the
+new defaults. Precedence at startup is: built-in defaults < config file < explicit CLI arguments.
 
 ## Reference
 

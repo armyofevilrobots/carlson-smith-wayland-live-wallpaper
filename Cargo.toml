@@ -8,3 +8,16 @@ smithay-client-toolkit = "0.21"
 wayland-client = "0.31"
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
+
+# Settings GUI (egui rendered headlessly into the layer-shell shm surface).
+egui = { version = "0.38", default-features = false, features = ["bytemuck", "default_fonts"] }
+egui_glow = { version = "0.38", default-features = false }
+khronos-egl = { version = "6", features = ["dynamic"] }
+
+# D-Bus show/hide control.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
+# Persistent configuration.
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+dirs = "7"
