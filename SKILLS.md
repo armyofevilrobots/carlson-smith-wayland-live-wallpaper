@@ -1,0 +1,59 @@
+# Skills / Notes — carlson-smith-wayland-live-wallpaper
+
+Notes captured from building this project (Wayland layer-shell live wallpaper rendering a Carlson multi-scale Truchet pattern on niri/wlroots).
+
+## Domain: Carlson multi-scale Truchet
+- Based on Christopher Carlson, “Multi-Scale Truchet Patterns” (Bridges 2018) / reference `MultiScaleTruchetPatterns.wl` behavior.
+- Start with a grid of base tiles (`--tile-size`), then run subdivision passes: each candidate tile subdivides into 4 with probability `clamp(--probability * gradient_factor, 0..1)`.
+- Gradient is linear over the full grid width: `left = 1 - t` (100% left, 0% right), `right = t`, `none = 1`. Clamp passes to `floor(log2(tile_size))`.
+- Draw order: largest tiles first, smaller on top. Alternate fg/bg by subdivision depth (odd depth swaps).
+- Motif = perfect matching of 8 edge connection points (2 per edge, at 1/3 and 2/3). Compute closed circuits by alternating internal/external connections; a circuit starting at an even-numbered point is ink, odd is background.
+- Render circuits as arc polygons (circular arcs tangent to edge normals), filled with an even-odd scanline rule. 2x supersample then box-downsample for AA.
+- Quarter-turn rotation is safe: connection points are invariant as a set under 0/90/180/270°, and arcs meet edges perpendicularly, so rotated tiles still join neighbors.
+
+## Wayland (wlroots/niri) layer-shell background
+- Stack: `wayland-client` 0.31 + `smithay-client-toolkit` 0.21 (`zwlr_layer_shell_v1`, `wl_shm`).
+- Background surface: `Layer::Background`, namespace `truchet-bg` (for niri `layer-rule`), anchor `TOP|BOTTOM|LEFT|RIGHT`, `exclusive_zone(-1)`, no keyboard interactivity, size `0x0` (compositor picks).
+- Lifecycle: create surface -> set layer props -> initial `commit()` with no buffer; on `configure` (provides size) create shm buffer, draw, `attach`, `damage_buffer`, `commit`. Rebuild on configure/resize.
+- `wl_shm::Format::Argb8888` is B,G,R,A bytes in memory on little-endian; convert when writing PNG/debug dumps.
+
+## smithay-client-toolkit patterns
+- Use `registry_queue_init` + `delegate_registry!`/dispatch handlers; bind compositor, shm, output, layer_shell, output state.
+- `SlotPool`/slot buffers: `create_buffer()` is how you get writable canvas memory. For incremental updates keep a shadow `Vec<u8>` canvas, update it, then copy into a fresh buffer per tick (pool reuses released slots). Damage only dirty rects, but attach a buffer containing the full canvas.
+
+## Event loop / animation gotchas
+- Manual loop must mirror `blocking_dispatch` ordering: `dispatch_pending` -> `flush` -> `prepare_read` -> block (`poll`) -> `read()` -> `dispatch_pending`.
+- Before blocking, always `dispatch_pending()`; if `prepare_read()` returns `None`, events were queued — loop back to dispatch (don’t block or you can starve configures).
+- Handle `read()` `WouldBlock` as spurious readiness (retry). Treat socket EOF / `BrokenPipe` / `ConnectionReset` as clean compositor exit. Handle `EINTR` on poll.
+- For timed animation use a `timerfd` (`CLOCK_MONOTONIC`, nonblock, `TFD_CLOEXEC`) polled alongside the Wayland fd. Drain it by reading the `u64` expiration count.
+- Scheduling: `batch` = 1s interval, apply `rate` ops per tick. `continuous` = interval `1/rate` seconds, apply 1 op per tick (coalesce catch-up expirations to avoid storms).
+
+## Rendering/state design
+- Keep retained render state (`Pattern`): config, tile list, RNG, motif polygons, supersampled pixel buffer. Don’t regenerate the whole pattern per tick.
+- Initial generation is deterministic (seeded splitmix64, mixed with size) so a given size/config is stable.
+- Rotation/mutation operate on the live tile vec and RNG; mutation may restructure the tile list (keep it depth-sorted, largest first).
+
+## Dirty-rect repaint (critical for correctness)
+- Tile arcs intentionally overhang the tile cell by up to `size/3`; overhang pixels are required for seamless joins.
+- When a tile changes (rotate/mutate), dirty rect = affected tile/parent rect expanded by `ceil(size/3)+1` (clamped to canvas).
+- Repaint: clear dirty rect to bg, then redraw every tile whose **expanded bounds** intersect the dirty rect, in depth order (largest first), drawing **clipped to the dirty rect**. Then downsample/damage only that rect.
+- Without expanded bounds you truncate overhang. Without clipping, a redrawn tile (including its background polygons/overhang) overpaints neighbors outside the dirty rect and corrupts curves.
+
+## Rotation / mutation
+- Rotation: pick a random tile (any scale), `rot = (rot+1) % 4`; rotation is around tile center in unit coords before scaling into the tile rect.
+- Mutation: pick a random tile; roll against the same `gradient*probability`.
+  - Subdivide (`roll < p`) only if `depth < max_depth` (replace with 4 children at `depth+1`, fresh random rotations). Skip if it would go below min size.
+  - Join (`roll >= p`) only if `depth > 0` and the exact 4 sibling quadrants exist at the same depth (replace with parent at `depth-1`, fresh random rotation). Skip invalid/incomplete cases (no forced fallback).
+
+## Debugging / verification
+- Offline modes: `--dump` (render WxH to PNG) and `--sheet` (motif contact sheet). PNG writer is dependency-free (stored deflate).
+- Verify animation on a real output with `WAYLAND_DEBUG=1` for protocol flow; screenshot an empty workspace (`niri msg action focus-workspace ...`, `grim`) before/after and diff pixels to confirm updates.
+- `--debug-tiles` draws a 1px red border on tiles that have been rotated (helps visualize updates).
+- Process-control gotcha: `pkill -f name$` misses instances launched with args; match the actual command/args pattern.
+
+## CLI/config surface (current)
+- `--gradient`, `--probability`, `--tile-size`, `--passes`
+- `--fg`, `--bg`, `--theme` (named palettes; explicit `--fg`/`--bg` override theme)
+- `--rotation-rate` / `--rotation-type` (`batch|continuous`)
+- `--mutation-rate` / `--mutation-type` (`batch|continuous`)
+- `--debug-tiles`, `--dump`/`--sheet` (`--width`/`--height` for dump)
