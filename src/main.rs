@@ -46,6 +46,14 @@ enum GradientArg {
     Right,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+enum RotationTypeArg {
+    /// Rotate `rotation-rate` tiles in one batch each second (default).
+    Batch,
+    /// Rotate one tile at a time, spaced evenly to match `rotation-rate` per second.
+    Continuous,
+}
+
 impl From<GradientArg> for Gradient {
     fn from(g: GradientArg) -> Self {
         match g {
@@ -104,6 +112,11 @@ struct Args {
     #[arg(long, default_value_t = 0)]
     rotation_rate: usize,
 
+    /// How rotations are scheduled: `batch` (all per second at once) or
+    /// `continuous` (one tile at a time, evenly spaced).
+    #[arg(long, value_enum, default_value_t = RotationTypeArg::Batch)]
+    rotation_type: RotationTypeArg,
+
     /// Draw a 1px red border around tiles that have been rotated.
     #[arg(long, default_value_t = false)]
     debug_tiles: bool,
@@ -130,6 +143,7 @@ struct App {
     surfaces: Vec<SurfaceState>,
     cfg: Config,
     rate: usize,
+    rotation_type: RotationTypeArg,
 }
 
 impl ProvidesRegistryState for App {
@@ -315,14 +329,14 @@ impl LayerShellHandler for App {
 }
 
 impl App {
-    fn tick(&mut self) {
-        if self.rate == 0 {
+    fn tick(&mut self, count: usize) {
+        if count == 0 || self.rate == 0 {
             return;
         }
         for s in &mut self.surfaces {
             let Some(pattern) = s.pattern.as_mut() else { continue; };
             if s.buffer.is_none() || s.canvas.is_empty() { continue; }
-            let rects = pattern.rotate(self.rate);
+            let rects = pattern.rotate(count);
             if rects.is_empty() {
                 continue;
             }
@@ -370,7 +384,7 @@ impl App {
 delegate_registry!(App);
 delegate_dispatch2!(App);
 
-fn make_timerfd(rate: usize) -> Option<OwnedFd> {
+fn make_timerfd(rate: usize, mode: RotationTypeArg) -> Option<OwnedFd> {
     if rate == 0 {
         return None;
     }
@@ -380,9 +394,20 @@ fn make_timerfd(rate: usize) -> Option<OwnedFd> {
             eprintln!("timerfd_create failed: {}", std::io::Error::last_os_error());
             return None;
         }
+        let interval = match mode {
+            RotationTypeArg::Batch => libc::timespec { tv_sec: 1, tv_nsec: 0 },
+            RotationTypeArg::Continuous => {
+                // Space rotations evenly: one tile every 1/rate seconds.
+                let ns = (1_000_000_000u64 / rate as u64).max(1);
+                libc::timespec {
+                    tv_sec: (ns / 1_000_000_000) as libc::time_t,
+                    tv_nsec: (ns % 1_000_000_000) as libc::c_long,
+                }
+            }
+        };
         let spec = libc::itimerspec {
-            it_interval: libc::timespec { tv_sec: 1, tv_nsec: 0 },
-            it_value: libc::timespec { tv_sec: 1, tv_nsec: 0 },
+            it_interval: interval,
+            it_value: interval,
         };
         if libc::timerfd_settime(fd, 0, &spec, std::ptr::null_mut()) < 0 {
             eprintln!("timerfd_settime failed: {}", std::io::Error::last_os_error());
@@ -415,6 +440,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         debug_tiles: args.debug_tiles,
     };
     let rate = args.rotation_rate.min(1000);
+    let rotation_type = args.rotation_type;
 
     if let Some(path) = args.sheet.as_deref() {
         let (w, h, rgba) = truchet::sheet();
@@ -452,13 +478,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         surfaces: Vec::new(),
         cfg,
         rate,
+        rotation_type,
     };
 
     // Initial roundtrip so outputs/layer surfaces are created before we enter
     // the steady-state loop.
     event_queue.roundtrip(&mut app)?;
 
-    let timer = make_timerfd(rate);
+    let timer = make_timerfd(rate, rotation_type);
 
     // Event loop: mirror blocking_dispatch ordering (dispatch pending -> flush ->
     // prepare_read -> block -> read -> dispatch). The timerfd wakes us once per
@@ -530,7 +557,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(ref t) = timer {
                 let expirations = drain_timerfd(t);
                 if expirations > 0 {
-                    app.tick();
+                    match rotation_type {
+                        RotationTypeArg::Batch => {
+                            // One batch per second, as before.
+                            app.tick(rate);
+                        }
+                        RotationTypeArg::Continuous => {
+                            // One tile per timer tick, evenly spaced. Coalesce if we
+                            // fell behind to avoid a catch-up storm.
+                            let n = (expirations as usize).min(rate.max(1)).min(1000);
+                            app.tick(n);
+                        }
+                    }
                 }
             }
         }
