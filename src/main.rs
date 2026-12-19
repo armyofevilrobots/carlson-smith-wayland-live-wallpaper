@@ -1,41 +1,124 @@
-//! A Wayland background provider: paints a multi-scale Truchet pattern
-//! (Carlson-style tiles, two scale levels) on the `zwlr_layer_shell_v1`
-//! Background layer of every output.
+//! A Wayland background daemon: paints a multi-scale Truchet pattern
+//! (Carlson-style tiles) on the `zwlr_layer_shell_v1` Background layer of
+//! every output. Optionally animates by rotating random tiles over time.
 //!
-//! This is the first step towards an animated background service for niri:
-//! the pattern generation lives in `truchet.rs` and the per-surface redraw
-//! hook is `LayerShellHandler::configure`, where a timed redraw loop can be
-//! plugged in later.
+//! `LayerShellHandler::configure` (re)builds the pattern for the surface
+//! size; a 1Hz timer drives `--rotation-rate` random quarter-turns per
+//! second, with partial repaints committed back to the same shm buffer.
 
-use wayland_client::{
-    globals::registry_queue_init,
-    protocol::{wl_output, wl_shm, wl_surface},
-    Connection, QueueHandle,
-};
+use clap::{Parser, ValueEnum};
 use smithay_client_toolkit::{
-    delegate_dispatch2, delegate_registry, registry_handlers,
     compositor::{CompositorHandler, CompositorState},
+    delegate_dispatch2, delegate_registry,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
     shell::wlr_layer::{
         Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
         LayerSurfaceConfigure,
     },
     shell::WaylandSurface,
-    shm::slot::SlotPool,
+    shm::slot::{Buffer, SlotPool},
     shm::{Shm, ShmHandler},
+};
+use std::os::unix::io::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use wayland_client::{
+    globals::registry_queue_init,
+    protocol::{wl_output, wl_shm, wl_surface},
+    Connection, Proxy, QueueHandle,
 };
 
 mod png;
 mod truchet;
 
-use truchet::render;
+use truchet::{parse_color, Config, Gradient, Pattern};
 
 /// Namespace used by niri's `layer-rule` matching (e.g. for
 /// `place-within-backdrop`).
 const NAMESPACE: &str = "truchet-bg";
 /// Initial size of the shm slot pool; it grows on demand.
 const POOL_SIZE: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum GradientArg {
+    None,
+    Left,
+    Right,
+}
+
+impl From<GradientArg> for Gradient {
+    fn from(g: GradientArg) -> Self {
+        match g {
+            GradientArg::None => Gradient::None,
+            GradientArg::Left => Gradient::Left,
+            GradientArg::Right => Gradient::Right,
+        }
+    }
+}
+
+#[derive(Parser, Debug)]
+#[command(name = "wlroots-background-ai-test")]
+#[command(about = "Wayland layer-shell background with a Carlson multi-scale Truchet pattern")]
+struct Args {
+    /// Write a debug contact sheet of all tile motifs to this PNG and exit.
+    #[arg(long)]
+    sheet: Option<String>,
+
+    /// Render a single static frame to this PNG and exit (uses --width/--height).
+    #[arg(long)]
+    dump: Option<String>,
+
+    /// Width for --dump (pixels).
+    #[arg(long, default_value_t = 1920)]
+    width: usize,
+
+    /// Height for --dump (pixels).
+    #[arg(long, default_value_t = 1080)]
+    height: usize,
+
+    /// Horizontal gradient controlling subdivision probability.
+    #[arg(long, value_enum, default_value_t = GradientArg::None)]
+    gradient: GradientArg,
+
+    /// Base subdivision probability (0.0-1.0), multiplied by gradient factor.
+    #[arg(long, default_value_t = 0.5)]
+    probability: f64,
+
+    /// Size of the largest (level 0) tile in pixels.
+    #[arg(long, default_value_t = 128)]
+    tile_size: usize,
+
+    /// Foreground (ink) color: #rrggbb or a named color.
+    #[arg(long, default_value = "black")]
+    fg: String,
+
+    /// Background color: #rrggbb or a named color.
+    #[arg(long, default_value = "navy")]
+    bg: String,
+
+    /// Number of subdivision passes (levels added beyond the base grid).
+    #[arg(long, default_value_t = 3)]
+    passes: usize,
+
+    /// Random tiles to rotate 90 degrees per second (0 = static).
+    #[arg(long, default_value_t = 0)]
+    rotation_rate: usize,
+
+    /// Draw a 1px red border around tiles that have been rotated.
+    #[arg(long, default_value_t = false)]
+    debug_tiles: bool,
+}
+
+struct SurfaceState {
+    layer: LayerSurface,
+    buffer: Option<Buffer>,
+    width: usize,
+    height: usize,
+    pattern: Option<Pattern>,
+    /// Shadow of the committed shm canvas (Argb8888 bytes) so we can update
+    /// dirty rects without a full downsample each tick.
+    canvas: Vec<u8>,
+}
 
 struct App {
     registry_state: RegistryState,
@@ -44,7 +127,9 @@ struct App {
     output_state: OutputState,
     layer_shell: LayerShell,
     pool: SlotPool,
-    surfaces: Vec<LayerSurface>,
+    surfaces: Vec<SurfaceState>,
+    cfg: Config,
+    rate: usize,
 }
 
 impl ProvidesRegistryState for App {
@@ -112,8 +197,6 @@ impl OutputHandler for App {
         &mut self.output_state
     }
 
-    /// Called once per output (initial enumeration and hotplug), after the
-    /// output has advertised its geometry. Create the background surface here.
     fn new_output(
         &mut self,
         _conn: &Connection,
@@ -129,8 +212,6 @@ impl OutputHandler for App {
             Some(&output),
         );
 
-        // Anchor to all edges so the compositor stretches the surface to the
-        // full output; size 0x0 lets it pick the size (reported in configure).
         layer_surface.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
         // -1: never move to accommodate other surfaces (full-bleed under bars),
         // which is also what niri's `place-within-backdrop` layer rule requires.
@@ -142,7 +223,14 @@ impl OutputHandler for App {
         // bitmap is attached once the configure arrives.
         layer_surface.wl_surface().commit();
 
-        self.surfaces.push(layer_surface);
+        self.surfaces.push(SurfaceState {
+            layer: layer_surface,
+            buffer: None,
+            width: 0,
+            height: 0,
+            pattern: None,
+            canvas: Vec::new(),
+        });
     }
 
     fn update_output(
@@ -151,24 +239,28 @@ impl OutputHandler for App {
         _qh: &QueueHandle<Self>,
         _output: wl_output::WlOutput,
     ) {
-        // Geometry/scale changes do not require action: niri re-sends the layer
-        // surface configure when the output geometry changes.
     }
 
     fn output_destroyed(
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _output: wl_output::WlOutput,
+        output: wl_output::WlOutput,
     ) {
+        self.surfaces.retain(|_s| {
+            // sctk LayerSurface doesn't expose its output; keep all surfaces.
+            // A destroyed output will stop configuring; closed() handles cleanup.
+            let _ = &output;
+            true
+        });
     }
 }
 
 impl LayerShellHandler for App {
-    fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _layer: &LayerSurface) {}
+    fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
+        self.surfaces.retain(|s| s.layer.wl_surface() != layer.wl_surface());
+    }
 
-    /// The compositor has sized the surface (initial size, or a resize).
-    /// Rasterise the text at that size and attach it.
     fn configure(
         &mut self,
         _conn: &Connection,
@@ -181,73 +273,164 @@ impl LayerShellHandler for App {
         if w == 0 || h == 0 {
             return;
         }
+        let (w, h) = (w as usize, h as usize);
 
-        // sctk has already acked the configure serial at this point.
-        let stride = (w * 4) as i32; // Argb8888: 4 bytes per pixel
+        let Some(surface) = self
+            .surfaces
+            .iter_mut()
+            .find(|s| s.layer.wl_surface() == layer.wl_surface())
+        else {
+            return;
+        };
+
+        let stride = (w * 4) as i32;
         let (buffer, canvas) = match self
             .pool
             .create_buffer(w as i32, h as i32, stride, wl_shm::Format::Argb8888)
         {
             Ok(v) => v,
             Err(e) => {
-                eprintln!("failed to create shm buffer: {}", e);
+                eprintln!("failed to create shm buffer: {e}");
                 return;
             }
         };
 
-        canvas.copy_from_slice(&render(w as usize, h as usize));
+        let pattern = Pattern::new(w, h, self.cfg);
+        let full = pattern.downsample_full();
+        canvas.copy_from_slice(&full);
 
         if let Err(e) = buffer.attach_to(layer.wl_surface()) {
-            eprintln!("failed to attach buffer: {}", e);
+            eprintln!("failed to attach buffer: {e}");
             return;
         }
+        layer.wl_surface().damage_buffer(0, 0, w as i32, h as i32);
         layer.wl_surface().commit();
+
+        surface.buffer = Some(buffer);
+        surface.width = w;
+        surface.height = h;
+        surface.canvas = full;
+        surface.pattern = Some(pattern);
     }
 }
 
-// Use the toolkit's macros to handle registry and dispatch
+impl App {
+    fn tick(&mut self) {
+        if self.rate == 0 {
+            return;
+        }
+        for s in &mut self.surfaces {
+            let Some(pattern) = s.pattern.as_mut() else { continue; };
+            if s.buffer.is_none() || s.canvas.is_empty() { continue; }
+            let rects = pattern.rotate(self.rate);
+            if rects.is_empty() {
+                continue;
+            }
+
+            // Update shadow canvas for dirty rects, then copy to a fresh shm
+            // buffer. create_buffer() is the only way sctk exposes pool memory;
+            // the pool reuses released slots. A full-canvas memcpy per 1Hz tick
+            // (e.g. ~29MB @ 5120x1440) is trivial.
+            for &r in &rects {
+                pattern.downsample_into(&mut s.canvas, r);
+            }
+
+            let stride = (s.width * 4) as i32;
+            let (new_buf, canvas) = match self
+                .pool
+                .create_buffer(s.width as i32, s.height as i32, stride, wl_shm::Format::Argb8888)
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("failed to create shm buffer: {e}");
+                    continue;
+                }
+            };
+            canvas.copy_from_slice(&s.canvas);
+
+            if let Err(e) = new_buf.attach_to(s.layer.wl_surface()) {
+                eprintln!("failed to attach buffer: {e}");
+                continue;
+            }
+            for r in rects {
+                let x = r.x.min(s.width) as i32;
+                let y = r.y.min(s.height) as i32;
+                let rw = r.w.min(s.width.saturating_sub(r.x.min(s.width))) as i32;
+                let rh = r.h.min(s.height.saturating_sub(r.y.min(s.height))) as i32;
+                if rw > 0 && rh > 0 {
+                    s.layer.wl_surface().damage_buffer(x, y, rw, rh);
+                }
+            }
+            s.layer.wl_surface().commit();
+            s.buffer = Some(new_buf);
+        }
+    }
+}
+
 delegate_registry!(App);
 delegate_dispatch2!(App);
 
+fn make_timerfd(rate: usize) -> Option<OwnedFd> {
+    if rate == 0 {
+        return None;
+    }
+    unsafe {
+        let fd = libc::timerfd_create(libc::CLOCK_MONOTONIC, libc::TFD_CLOEXEC | libc::TFD_NONBLOCK);
+        if fd < 0 {
+            eprintln!("timerfd_create failed: {}", std::io::Error::last_os_error());
+            return None;
+        }
+        let spec = libc::itimerspec {
+            it_interval: libc::timespec { tv_sec: 1, tv_nsec: 0 },
+            it_value: libc::timespec { tv_sec: 1, tv_nsec: 0 },
+        };
+        if libc::timerfd_settime(fd, 0, &spec, std::ptr::null_mut()) < 0 {
+            eprintln!("timerfd_settime failed: {}", std::io::Error::last_os_error());
+            libc::close(fd);
+            return None;
+        }
+        Some(OwnedFd::from_raw_fd(fd))
+    }
+}
+
+fn drain_timerfd(fd: &OwnedFd) -> u64 {
+    let mut buf = [0u8; 8];
+    let n = unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr() as *mut _, 8) };
+    if n == 8 {
+        u64::from_ne_bytes(buf)
+    } else {
+        0
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Debug modes that render without a Wayland connection:
-    //   --sheet OUT.png          contact sheet of every tile motif
-    //   --dump OUT.png WxH       the full pattern at WxH (default 1920x1080)
-    let args: Vec<String> = std::env::args().collect();
-    match args.get(1).map(String::as_str) {
-        Some("--sheet") => {
-            let path = args.get(2).ok_or("--sheet needs an output path")?;
-            let (w, h, rgba) = truchet::sheet();
-            png::write(path, w, h, &png::from_shm(&rgba))?;
-            eprintln!("wrote {path} ({w}x{h})");
-            return Ok(());
-        }
-        Some("--dump") => {
-            let path = args.get(2).ok_or("--dump needs an output path")?;
-            let (w, h) = match args.get(3) {
-                Some(s) => {
-                    let mut parts = s.split('x');
-                    let w: usize = parts
-                        .next()
-                        .and_then(|v| v.parse().ok())
-                        .ok_or("bad size, expected WxH")?;
-                    let h: usize = parts
-                        .next()
-                        .and_then(|v| v.parse().ok())
-                        .ok_or("bad size, expected WxH")?;
-                    (w, h)
-                }
-                None => (1920, 1080),
-            };
-            let rgba = render(w, h);
-            png::write(path, w, h, &png::from_shm(&rgba))?;
-            eprintln!("wrote {path} ({w}x{h})");
-            return Ok(());
-        }
-        _ => {}
+    let args = Args::parse();
+    let cfg = Config {
+        base: args.tile_size.max(1),
+        passes: args.passes,
+        probability: args.probability.clamp(0.0, 1.0),
+        gradient: args.gradient.into(),
+        fg: parse_color(&args.fg)?,
+        bg: parse_color(&args.bg)?,
+        debug_tiles: args.debug_tiles,
+    };
+    let rate = args.rotation_rate.min(1000);
+
+    if let Some(path) = args.sheet.as_deref() {
+        let (w, h, rgba) = truchet::sheet();
+        png::write(path, w, h, &png::from_shm(&rgba))?;
+        eprintln!("wrote {path} ({w}x{h})");
+        return Ok(());
+    }
+    if let Some(path) = args.dump.as_deref() {
+        let w = args.width.max(1);
+        let h = args.height.max(1);
+        let rgba = truchet::render_with(w, h, cfg);
+        png::write(path, w, h, &png::from_shm(&rgba))?;
+        eprintln!("wrote {path} ({w}x{h})");
+        return Ok(());
     }
 
-    // Connect to the session compositor (niri sets WAYLAND_DISPLAY).
     let connection = Connection::connect_to_env()?;
     let (globals, mut event_queue) = registry_queue_init::<App>(&connection)?;
     let qh = event_queue.handle();
@@ -267,11 +450,98 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         layer_shell,
         pool,
         surfaces: Vec::new(),
+        cfg,
+        rate,
     };
 
-    // Daemon-style loop: block on the wayland socket and dispatch. When the
-    // compositor exits, dispatch fails and we shut down.
-    while event_queue.blocking_dispatch(&mut app).is_ok() {}
+    // Initial roundtrip so outputs/layer surfaces are created before we enter
+    // the steady-state loop.
+    event_queue.roundtrip(&mut app)?;
+
+    let timer = make_timerfd(rate);
+
+    // Event loop: mirror blocking_dispatch ordering (dispatch pending -> flush ->
+    // prepare_read -> block -> read -> dispatch). The timerfd wakes us once per
+    // second to rotate tiles when rate > 0.
+    loop {
+        event_queue.dispatch_pending(&mut app)?;
+        event_queue.flush()?;
+
+        let Some(read_guard) = event_queue.prepare_read() else {
+            // Events were queued while preparing; loop to dispatch them.
+            continue;
+        };
+
+        let wl_fd = read_guard.connection_fd();
+        let mut pollfds: Vec<libc::pollfd> = vec![libc::pollfd {
+            fd: wl_fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        if let Some(ref t) = timer {
+            pollfds.push(libc::pollfd {
+                fd: t.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+        }
+
+        let poll_rc = unsafe { libc::poll(pollfds.as_mut_ptr(), pollfds.len() as _, -1) };
+        if poll_rc < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                // Drop read_guard to cancel the prepared read, then retry.
+                drop(read_guard);
+                continue;
+            }
+            drop(read_guard);
+            return Err(err.into());
+        }
+
+        let wl_revents = pollfds[0].revents;
+        let timer_revents = if pollfds.len() > 1 { pollfds[1].revents } else { 0 };
+
+        if wl_revents != 0 {
+            // Wayland socket readable/hup/err: perform the prepared read.
+            match read_guard.read() {
+                Ok(_) => {
+                    // Dispatch everything the read just enqueued.
+                    event_queue.dispatch_pending(&mut app)?;
+                }
+                Err(wayland_client::backend::WaylandError::Io(e))
+                    if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        // Spurious readiness; just loop.
+                    }
+                Err(wayland_client::backend::WaylandError::Io(e))
+                    if e.kind() == std::io::ErrorKind::BrokenPipe
+                        || e.kind() == std::io::ErrorKind::ConnectionReset
+                        || e.kind() == std::io::ErrorKind::UnexpectedEof =>
+                {
+                    break;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        } else {
+            // Timer woke us; cancel the prepared read before dispatching.
+            drop(read_guard);
+        }
+
+        if timer_revents & libc::POLLIN != 0 {
+            if let Some(ref t) = timer {
+                let expirations = drain_timerfd(t);
+                if expirations > 0 {
+                    app.tick();
+                }
+            }
+        }
+
+        // If compositor hung up without surfacing as read error.
+        if wl_revents & (libc::POLLHUP | libc::POLLERR) != 0 {
+            // We already attempted read above when wl_revents != 0; if we get
+            // here via a lingering flag after a successful read, next loop will
+            // see BrokenPipe/EOF. Nothing to do.
+        }
+    }
 
     Ok(())
 }

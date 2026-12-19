@@ -2,14 +2,14 @@
 //! "Multi-Scale Truchet Patterns" (bridges 2018) and his reference package
 //! `MultiScaleTruchetPatterns.wl`.
 //!
-//! The screen is covered with a grid of 128x128 tiles. Then, three times:
-//! a random half of the tiles of the current scale is subdivided into
-//! four tiles at the next scale down (128 -> 64 -> 32 -> 16), giving four
-//! scale levels. Following the paper's recipe:
+//! The screen is covered with a grid of tiles. Then, for a number of passes,
+//! candidate tiles are subdivided (each into four) with a probability that is
+//! the product of a horizontal gradient factor and `--probability`. Following
+//! the paper's recipe:
 //!
 //! * larger tiles are drawn first, smaller tiles on top of them;
 //! * tiles one subdivision deeper have their colours swapped
-//!   (black curves <-> navy background);
+//!   (ink curves <-> background);
 //! * every tile is randomly rotated by 0, 90, 180 or 270 degrees around
 //!   its centre (the edge connection geometry is invariant under these,
 //!   so curves still join across tile boundaries).
@@ -24,18 +24,10 @@
 //! at an even-numbered point are filled with the ink colour, the rest are
 //! background colour.
 
-/// Edge length of the largest tile (level 0); levels are halved from there:
-/// 128, 64, 32, 16.
-const BASE: usize = 128;
-/// Number of scale levels (subdivisions performed on level 0 tiles).
-const LEVELS: usize = 4;
-
 /// Supersampling factor for antialiasing.
 const SS: usize = 2;
-/// Medium-dark navy background.
-const NAVY: u32 = 0xFF_22_30_4F;
-/// Black curve ink.
-const INK: u32 = 0xFF_00_00_00;
+const DEFAULT_BG: u32 = 0xFF_22_30_4F; // navy
+const DEFAULT_FG: u32 = 0xFF_00_00_00; // black
 
 /// The tile motif: internal connections between the 8 edge connection
 /// points (see module docs for the numbering).
@@ -43,12 +35,75 @@ const MOTIF: &[(usize, usize)] = &[(1, 4), (2, 3), (5, 8), (6, 7)];
 
 type Pt = (f64, f64);
 
-/// A final tile: top-left corner and subdivision depth (0 = largest).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gradient {
+    None,
+    Left,
+    Right,
+}
+
+impl std::str::FromStr for Gradient {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_ascii_lowercase().as_str() {
+            "none" => Ok(Self::None),
+            "left" => Ok(Self::Left),
+            "right" => Ok(Self::Right),
+            _ => Err(format!("unknown gradient '{s}' (expected none|left|right)")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    pub base: usize,
+    pub passes: usize,
+    pub probability: f64,
+    pub gradient: Gradient,
+    pub fg: u32,
+    pub bg: u32,
+    pub debug_tiles: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            base: 128,
+            passes: 3,
+            probability: 0.5,
+            gradient: Gradient::None,
+            fg: DEFAULT_FG,
+            bg: DEFAULT_BG,
+            debug_tiles: false,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
-struct Tile {
+pub struct Rect {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+}
+
+#[derive(Clone, Copy)]
+struct TileState {
     x: usize,
     y: usize,
     depth: usize,
+    rot: u8,
+    /// Set when rotation-rate animation has rotated this tile.
+    rotated: bool,
+}
+
+impl TileState {
+    fn size(&self, base: usize) -> usize {
+        base >> self.depth
+    }
+    fn rect(&self, base: usize) -> Rect {
+        Rect { x: self.x, y: self.y, w: self.size(base), h: self.size(base) }
+    }
 }
 
 /// The 8 edge connection points: (x, y, inward tangent x, inward tangent y)
@@ -65,15 +120,23 @@ const POINTS: [(f64, f64, f64, f64); 8] = [
 ];
 
 /// Deterministic PRNG (splitmix64) so the pattern is stable per resolution.
+#[derive(Clone)]
 struct Rng(u64);
 
 impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(seed)
+    }
     fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
+    }
+    fn next_f64(&mut self) -> f64 {
+        // [0, 1)
+        (self.next_u64() >> 11) as f64 / ((1u64 << 53) as f64)
     }
 }
 
@@ -193,8 +256,16 @@ fn tile_polygons(motif: &[(usize, usize)]) -> Vec<(bool, Vec<Pt>)> {
     polys
 }
 
-/// Even-odd scanline fill of a polygon into the canvas.
-fn fill(buf: &mut [u32], w: usize, h: usize, poly: &[(f64, f64)], color: u32) {
+#[derive(Clone, Copy)]
+struct Clip {
+    x0: usize,
+    y0: usize,
+    x1: usize, // exclusive
+    y1: usize, // exclusive
+}
+
+/// Even-odd scanline fill of a polygon into the canvas, clipped to `clip`.
+fn fill(buf: &mut [u32], w: usize, h: usize, poly: &[(f64, f64)], color: u32, clip: Clip) {
     if poly.len() < 3 {
         return;
     }
@@ -204,8 +275,8 @@ fn fill(buf: &mut [u32], w: usize, h: usize, poly: &[(f64, f64)], color: u32) {
         ymin = ymin.min(y);
         ymax = ymax.max(y);
     }
-    let first = (ymin.floor() as i64).max(0) as usize;
-    let last = (ymax.ceil() as i64).min(h as i64) as usize;
+    let first = (ymin.floor() as i64).max(clip.y0 as i64).max(0) as usize;
+    let last = (ymax.ceil() as i64).min(clip.y1 as i64).min(h as i64) as usize;
     let n = poly.len();
     let mut xs: Vec<f64> = Vec::new();
     for py in first..last {
@@ -224,10 +295,11 @@ fn fill(buf: &mut [u32], w: usize, h: usize, poly: &[(f64, f64)], color: u32) {
         }
         xs.sort_by(f64::total_cmp);
         for span in xs.chunks(2) {
-            let x0 = (span[0] - 0.5).ceil().max(0.0) as usize;
-            let x1 = (span[1] - 0.5).ceil().min(w as f64) as usize;
-            for px in x0..x1.min(w) {
-                buf[py * w + px] = color;
+            let x0 = (span[0] - 0.5).ceil().max(clip.x0 as f64).max(0.0) as usize;
+            let x1 = (span[1] - 0.5).ceil().min(clip.x1 as f64).min(w as f64) as usize;
+            let row = py * w;
+            for px in x0..x1 {
+                buf[row + px] = color;
             }
         }
     }
@@ -250,11 +322,14 @@ fn draw_tile(
     size: usize,
     invert: bool,
     rot: usize,
+    fg: u32,
+    bg: u32,
     polys: &[(bool, Vec<Pt>)],
+    clip: Clip,
 ) {
     for &(ink, ref poly) in polys {
         // Ink stays ink unless the tile's colours are swapped.
-        let color = if ink == invert { NAVY } else { INK };
+        let color = if ink == invert { bg } else { fg };
         let scaled: Vec<Pt> = poly
             .iter()
             .map(|&(x, y)| {
@@ -270,103 +345,305 @@ fn draw_tile(
                 )
             })
             .collect();
-        fill(buf, w * SS, h * SS, &scaled, color);
+        fill(buf, w * SS, h * SS, &scaled, color, clip);
     }
 }
 
-/// 2x2 box downsample of the supersampled canvas to shm Argb8888 bytes.
-/// On little-endian, `Argb8888` pixels sit in memory as B, G, R, A.
-fn downsample(buf: &[u32], w: usize, h: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(w * h * 4);
-    for y in 0..h {
-        for x in 0..w {
-            let i = (y * 2) * (w * 2) + x * 2;
+fn draw_tile_border(buf: &mut [u32], w: usize, h: usize, x0: usize, y0: usize, size: usize, color: u32, clip: Clip) {
+    let cw = w * SS;
+    let ch = h * SS;
+    let x_start = x0 * SS;
+    let y_start = y0 * SS;
+    let x_end = ((x0 + size) * SS).min(cw);
+    let y_end = ((y0 + size) * SS).min(ch);
+    if x_start >= x_end || y_start >= y_end {
+        return;
+    }
+    let thickness = SS; // 1 output pixel
+    // top/bottom
+    for t in 0..thickness {
+        let yt = y_start + t;
+        let yb = y_end - 1 - t;
+        if yt < y_end && yt >= clip.y0 && yt < clip.y1 {
+            let sx = x_start.max(clip.x0);
+            let ex = x_end.min(clip.x1);
+            for x in sx..ex { buf[yt * cw + x] = color; }
+        }
+        if yb < y_end && yb != yt && yb >= clip.y0 && yb < clip.y1 {
+            let sx = x_start.max(clip.x0);
+            let ex = x_end.min(clip.x1);
+            for x in sx..ex { buf[yb * cw + x] = color; }
+        }
+    }
+    // left/right
+    for y in y_start.max(clip.y0)..y_end.min(clip.y1) {
+        for t in 0..thickness {
+            let xl = x_start + t;
+            let xr = x_end - 1 - t;
+            if xl < x_end && xl >= clip.x0 && xl < clip.x1 { buf[y * cw + xl] = color; }
+            if xr < x_end && xr != xl && xr >= clip.x0 && xr < clip.x1 { buf[y * cw + xr] = color; }
+        }
+    }
+}
+
+fn rects_intersect(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+}
+
+/// Max geometric overhang of a tile's arcs outside its cell is size/3.
+/// Add 1px margin for raster/AA safety.
+fn overflow_margin(size: usize) -> usize {
+    size.div_ceil(3) + 1
+}
+
+fn expand_clamped(r: Rect, margin: usize, max_w: usize, max_h: usize) -> Rect {
+    let x0 = r.x.saturating_sub(margin);
+    let y0 = r.y.saturating_sub(margin);
+    let x1 = (r.x + r.w + margin).min(max_w);
+    let y1 = (r.y + r.h + margin).min(max_h);
+    Rect { x: x0, y: y0, w: x1.saturating_sub(x0), h: y1.saturating_sub(y0) }
+}
+
+fn downsample_rect(buf: &[u32], full_w: usize, rect: Rect, out: &mut [u8]) {
+    // out is the full canvas (full_w * full_h * 4), write only rect region.
+    for y in rect.y..rect.y + rect.h {
+        for x in rect.x..rect.x + rect.w {
+            let i = (y * 2) * (full_w * 2) + x * 2;
             let mut acc = [0u32; 3];
-            for p in [buf[i], buf[i + 1], buf[i + w * 2], buf[i + w * 2 + 1]] {
+            for p in [buf[i], buf[i + 1], buf[i + full_w * 2], buf[i + full_w * 2 + 1]] {
                 acc[0] += p >> 16 & 0xFF;
                 acc[1] += p >> 8 & 0xFF;
                 acc[2] += p & 0xFF;
             }
-            out.extend_from_slice(&[
-                (acc[2] / 4) as u8,
-                (acc[1] / 4) as u8,
-                (acc[0] / 4) as u8,
-                0xFF,
-            ]);
+            let o = (y * full_w + x) * 4;
+            out[o] = (acc[2] / 4) as u8;
+            out[o + 1] = (acc[1] / 4) as u8;
+            out[o + 2] = (acc[0] / 4) as u8;
+            out[o + 3] = 0xFF;
         }
     }
+}
+
+fn downsample_full_buf(buf: &[u32], w: usize, h: usize) -> Vec<u8> {
+    let mut out = vec![0u8; w * h * 4];
+    downsample_rect(buf, w, Rect { x: 0, y: 0, w, h }, &mut out);
     out
 }
 
-/// Render the full-screen pattern: `w` x `h` shm Argb8888 bytes.
-///
-/// The tile grid is sized up to whole base tiles (`ceil`), so it is always
-/// at least as large as the display; the excess is trimmed by the canvas
-/// bounds when the image is rasterised.
-pub fn render(w: usize, h: usize) -> Vec<u8> {
-    let polys = tile_polygons(MOTIF);
-    let cw = w * SS;
-    let ch = h * SS;
-    let mut buf = vec![NAVY; cw * ch];
-
-    let ncx = w.div_ceil(BASE);
-    let ncy = h.div_ceil(BASE);
-    let mut rng = Rng(0x0A24_BEEF_CAFE_F00D);
-
-    // Start from a grid of base-size tiles, then run the subdivision
-    // rounds: each round picks a random half of the tiles at the current
-    // scale and splits them into four at the next scale down.
-    let mut tiles: Vec<Tile> = Vec::with_capacity(ncx * ncy);
-    for gy in 0..ncy {
-        for gx in 0..ncx {
-            tiles.push(Tile {
-                x: gx * BASE,
-                y: gy * BASE,
-                depth: 0,
-            });
-        }
+fn gradient_factor(gradient: Gradient, tile_center_x: f64, total_w: f64) -> f64 {
+    let t = if total_w <= 0.0 { 0.5 } else { (tile_center_x / total_w).clamp(0.0, 1.0) };
+    match gradient {
+        Gradient::None => 1.0,
+        Gradient::Left => 1.0 - t,  // 100% at left, 0% at right
+        Gradient::Right => t,
     }
-    for round in 0..LEVELS - 1 {
-        let mut next = Vec::with_capacity(tiles.len());
-        for t in &tiles {
-            // Only tiles at this round's scale level are candidates.
-            if t.depth == round && rng.next_u64() & 1 == 0 {
-                let s = BASE >> (round + 1);
-                for dy in [0, s] {
-                    for dx in [0, s] {
-                        next.push(Tile {
-                            x: t.x + dx,
-                            y: t.y + dy,
-                            depth: round + 1,
-                        });
-                    }
-                }
-            } else {
-                next.push(*t);
+}
+
+pub struct Pattern {
+    w: usize,
+    h: usize,
+    cfg: Config,
+    tiles: Vec<TileState>,
+    polys: Vec<(bool, Vec<Pt>)>,
+    buf: Vec<u32>, // supersampled
+    rng: Rng,
+}
+
+impl Pattern {
+    pub fn new(w: usize, h: usize, cfg: Config) -> Self {
+        let base = cfg.base.max(1);
+        let max_passes = (base as f64).log2().floor().max(0.0) as usize;
+        let passes = cfg.passes.min(max_passes);
+        let polys = tile_polygons(MOTIF);
+        let cw = w * SS;
+        let ch = h * SS;
+        let mut buf = vec![cfg.bg; cw * ch];
+
+        let ncx = w.div_ceil(base);
+        let ncy = h.div_ceil(base);
+        let mut rng = Rng::new(0x0A24_BEEF_CAFE_F00D ^ ((w as u64) << 32) ^ h as u64);
+
+        let mut tiles: Vec<TileState> = Vec::with_capacity(ncx * ncy);
+        for gy in 0..ncy {
+            for gx in 0..ncx {
+                tiles.push(TileState {
+                    x: gx * base,
+                    y: gy * base,
+                    depth: 0,
+                    rot: 0,
+                    rotated: false,
+                });
             }
         }
-        tiles = next;
+
+        let total_w = (ncx * base) as f64;
+        for round in 0..passes {
+            let mut next = Vec::with_capacity(tiles.len());
+            for t in &tiles {
+                if t.depth == round {
+                    let size = base >> round;
+                    let center_x = t.x as f64 + size as f64 / 2.0;
+                    let factor = gradient_factor(cfg.gradient, center_x, total_w);
+                    let p = (cfg.probability * factor).clamp(0.0, 1.0);
+                    if rng.next_f64() < p {
+                        let s = base >> (round + 1);
+                        if s > 0 {
+                            for dy in [0, s] {
+                                for dx in [0, s] {
+                                    next.push(TileState {
+                                        x: t.x + dx,
+                                        y: t.y + dy,
+                                        depth: round + 1,
+                                        rot: 0,
+                                        rotated: false,
+                                    });
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                }
+                next.push(*t);
+            }
+            tiles = next;
+        }
+
+        // Assign random rotations and draw largest-first.
+        tiles.sort_by_key(|t| t.depth);
+        for t in &mut tiles {
+            t.rot = (rng.next_u64() & 3) as u8;
+        }
+        let full_clip = Clip { x0: 0, y0: 0, x1: cw, y1: ch };
+        for t in &tiles {
+            draw_tile(&mut buf, w, h, t.x, t.y, t.size(base), t.depth & 1 == 1, t.rot as usize, cfg.fg, cfg.bg, &polys, full_clip);
+            if cfg.debug_tiles && t.rotated {
+                draw_tile_border(&mut buf, w, h, t.x, t.y, t.size(base), 0xFFFF0000, full_clip);
+            }
+        }
+
+        Self { w, h, cfg: Config { base, passes, ..cfg }, tiles, polys, buf, rng }
     }
 
-    // Largest tiles first, smaller ones on top (paper: "place smaller
-    // tiles on top of larger tiles"). Every tile gets a random
-    // quarter-turn; odd depths swap ink and background.
-    tiles.sort_by_key(|t| t.depth);
-    for t in &tiles {
-        draw_tile(
-            &mut buf,
-            w,
-            h,
-            t.x,
-            t.y,
-            BASE >> t.depth,
-            t.depth & 1 == 1,
-            (rng.next_u64() & 3) as usize,
-            &polys,
-        );
+    pub fn downsample_full(&self) -> Vec<u8> {
+        downsample_full_buf(&self.buf, self.w, self.h)
     }
 
-    downsample(&buf, w, h)
+    fn repaint_rect(&mut self, rect: Rect) {
+        let base = self.cfg.base;
+        let cw = self.w * SS;
+        let ch = self.h * SS;
+        // Clear dirty rect to background in supersampled buffer.
+        let x0 = rect.x * SS;
+        let y0 = rect.y * SS;
+        let x1 = ((rect.x + rect.w) * SS).min(cw);
+        let y1 = ((rect.y + rect.h) * SS).min(ch);
+        for yy in y0..y1 {
+            let row = yy * cw;
+            for xx in x0..x1 {
+                self.buf[row + xx] = self.cfg.bg;
+            }
+        }
+        let clip = Clip { x0, y0, x1, y1 };
+        // Redraw intersecting tiles in depth order (largest first).
+        // Tile arcs intentionally overhang the tile cell (up to size/3), so
+        // include a tile when its overhang bounds intersect the dirty rect.
+        // Clip drawing to the dirty rect so a redrawn neighbor doesn't overwrite
+        // tiles outside this region (which would erase their on-top overhangs).
+        for t in &self.tiles {
+            let tr = expand_clamped(t.rect(base), overflow_margin(t.size(base)), self.w, self.h);
+            if rects_intersect(tr, rect) {
+                draw_tile(&mut self.buf, self.w, self.h, t.x, t.y, t.size(base), t.depth & 1 == 1, t.rot as usize, self.cfg.fg, self.cfg.bg, &self.polys, clip);
+                if self.cfg.debug_tiles && t.rotated {
+                    draw_tile_border(&mut self.buf, self.w, self.h, t.x, t.y, t.size(base), 0xFFFF0000, clip);
+                }
+            }
+        }
+    }
+
+    /// Rotate `n` random tiles by 90 degrees and return the dirty rects (canvas coords).
+    pub fn rotate(&mut self, n: usize) -> Vec<Rect> {
+        if n == 0 || self.tiles.is_empty() {
+            return Vec::new();
+        }
+        let mut rects: Vec<Rect> = Vec::with_capacity(n);
+        let base = self.cfg.base;
+        for _ in 0..n {
+            let idx = (self.rng.next_u64() as usize) % self.tiles.len();
+            self.tiles[idx].rot = (self.tiles[idx].rot + 1) & 3;
+            self.tiles[idx].rotated = true;
+            let r = self.tiles[idx].rect(base);
+            // Arcs overhang the tile by up to size/3; dirty the expanded area so
+            // overhang pixels and overlapping neighbors are cleared/redrawn.
+            rects.push(expand_clamped(r, overflow_margin(r.w), self.w, self.h));
+        }
+        // Repaint each rect. (N is small; duplicates are harmless.)
+        for &r in &rects {
+            if r.w == 0 || r.h == 0 { continue; }
+            self.repaint_rect(r);
+        }
+        rects
+    }
+
+    pub fn downsample_into(&self, canvas: &mut [u8], rect: Rect) {
+        let rect = Rect {
+            x: rect.x.min(self.w),
+            y: rect.y.min(self.h),
+            w: rect.w.min(self.w.saturating_sub(rect.x.min(self.w))),
+            h: rect.h.min(self.h.saturating_sub(rect.y.min(self.h))),
+        };
+        if rect.w == 0 || rect.h == 0 { return; }
+        downsample_rect(&self.buf, self.w, rect, canvas);
+    }
+
+    pub fn width(&self) -> usize { self.w }
+    pub fn height(&self) -> usize { self.h }
+}
+
+
+/// Render with explicit config.
+pub fn render_with(w: usize, h: usize, cfg: Config) -> Vec<u8> {
+    Pattern::new(w, h, cfg).downsample_full()
+}
+
+pub fn parse_color(s: &str) -> Result<u32, String> {
+    let named = match s.to_ascii_lowercase().as_str() {
+        "black" => Some(0x000000),
+        "white" => Some(0xFFFFFF),
+        "navy" => Some(0x22304F),
+        "red" => Some(0xCC3333),
+        "green" => Some(0x33AA55),
+        "blue" => Some(0x3366CC),
+        "yellow" => Some(0xDDCC33),
+        "orange" => Some(0xDD8833),
+        "purple" => Some(0x7744AA),
+        "magenta" => Some(0xCC4499),
+        "cyan" => Some(0x33AAAA),
+        "teal" => Some(0x227777),
+        "gray" | "grey" => Some(0x888888),
+        "darkgray" | "darkgrey" => Some(0x444444),
+        "lightgray" | "lightgrey" => Some(0xCCCCCC),
+        "brown" => Some(0x885533),
+        "pink" => Some(0xDD99AA),
+        "maroon" => Some(0x662222),
+        "olive" => Some(0x888833),
+        "beige" => Some(0xD8D0B8),
+        "cream" => Some(0xF0E8D0),
+        "slate" => Some(0x445566),
+        "indigo" => Some(0x334488),
+        "coral" => Some(0xDD6655),
+        "gold" => Some(0xCCAA44),
+        _ => None,
+    };
+    let rgb = if let Some(v) = named {
+        v
+    } else {
+        let hex = s.strip_prefix('#').unwrap_or(s);
+        if hex.len() != 6 {
+            return Err(format!("unknown color '{s}' (use #rrggbb or a named color)"));
+        }
+        u32::from_str_radix(hex, 16).map_err(|_| format!("invalid hex color '{s}'"))?
+    };
+    Ok(0xFF00_0000 | rgb)
 }
 
 /// All perfect matchings of the 8 connection points (the reference
@@ -382,8 +659,6 @@ fn all_matchings() -> Vec<Vec<(usize, usize)>> {
             return;
         }
         let p = (0..8).find(|&i| used & (1 << i) == 0).unwrap();
-        // The reference pairs the lowest free point with the points at
-        // offsets {1, 3, 5, 7} around the ring.
         for off in [1usize, 3, 5, 7] {
             let q = (p + off) % 8;
             if used & (1 << q) == 0 {
@@ -411,7 +686,7 @@ pub fn sheet() -> (usize, usize, Vec<u8>) {
     let h = rows * cell;
     let cw = w * SS;
     let ch = h * SS;
-    let mut buf = vec![NAVY; cw * ch];
+    let mut buf = vec![DEFAULT_BG; cw * ch];
     for (i, m) in tiles.iter().enumerate() {
         let polys = tile_polygons(m);
         draw_tile(
@@ -423,8 +698,11 @@ pub fn sheet() -> (usize, usize, Vec<u8>) {
             cell,
             false,
             0,
+            DEFAULT_FG,
+            DEFAULT_BG,
             &polys,
+            Clip { x0: 0, y0: 0, x1: cw, y1: ch },
         );
     }
-    (w, h, downsample(&buf, w, h))
+    (w, h, downsample_full_buf(&buf, w, h))
 }
