@@ -54,7 +54,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 
 ## CLI/config surface (current)
 - `--gradient`, `--probability`, `--tile-size`, `--passes`
-- `--fg`, `--bg`, `--theme` (named palettes; explicit `--fg`/`--bg` override theme)
+- `--fg`, `--bg`, `--theme` (named palettes, including themes imported from the dux-plugin-registry; explicit `--fg`/`--bg` override theme)
 - `--rotation-rate` / `--rotation-type` (`batch|continuous`)
 - `--mutation-rate` / `--mutation-type` (`batch|continuous`)
 - `--exclude <LIST>`: comma-separated contact-sheet tile names to omit from the shuffled deck (and their inverses); a leading comma is ignored so `--exclude ,-` excludes only `-`
