@@ -96,3 +96,10 @@ Options:
   -h, --help
           Print help (see a summary with '-h')
 ```
+
+## AI disclosure
+
+This project was developed with assistance from an LLM-based coding agent.
+
+- **Model:** Big Pickle (`opencode/big-pickle`)
+- **Harness/agent:** OpenCode
