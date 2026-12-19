@@ -57,6 +57,14 @@ enum ScheduleTypeArg {
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum ThemeArg {
     Nord,
+    NordDark,
+    NordLight,
+    CatppuccinMocha,
+    CatppuccinMacchiato,
+    CatppuccinFrappe,
+    CatppuccinLatte,
+    GruvboxDark,
+    GruvboxLight,
 }
 
 impl From<GradientArg> for Gradient {
@@ -497,7 +505,14 @@ fn drain_timerfd(fd: &OwnedFd) -> u64 {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let (default_fg, default_bg) = match args.theme {
-        Some(ThemeArg::Nord) => ("#2e3440", "#3b4252"),
+        Some(ThemeArg::Nord) | Some(ThemeArg::NordDark) => ("#2e3440", "#3b4252"),
+        Some(ThemeArg::NordLight) => ("#c2d0e7", "#e5e9f0"),
+        Some(ThemeArg::CatppuccinMocha) => ("#181825", "#1e1e2e"),
+        Some(ThemeArg::CatppuccinMacchiato) => ("#1e2030", "#24273a"),
+        Some(ThemeArg::CatppuccinFrappe) => ("#292c3c", "#303446"),
+        Some(ThemeArg::CatppuccinLatte) => ("#e6e9ef", "#eff1f5"),
+        Some(ThemeArg::GruvboxDark) => ("#d7a657", "#1d2021"),
+        Some(ThemeArg::GruvboxLight) => ("#f3eac7", "#f9f5d7"),
         None => ("black", "navy"),
     };
     let fg = parse_color(args.fg.as_deref().unwrap_or(default_fg))?;
