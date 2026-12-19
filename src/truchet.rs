@@ -15,7 +15,8 @@
 //!   rotated by 0, 90, 180 or 270 degrees around its centre (the edge
 //!   connection geometry is invariant under these, so curves still join
 //!   across tile boundaries). Motifs are dealt from a shuffled deck so all
-//!   fifteen appear before any motif repeats.
+//!   allowed motifs appear before any repeats; `--exclude` can remove named
+//!   motifs (and their colour inverses) from that deck.
 //!
 //! Tile geometry (from the reference package): each tile edge carries two
 //! connection points at 1/3 and 2/3 of the edge. Points are numbered
@@ -66,6 +67,16 @@ const CARLSON_MOTIFS: &[&[(usize, usize)]] = &[
     &[(1, 8), (2, 7), (3, 6), (4, 5)], // \
 ];
 
+/// The contact-sheet names, in the same order as `CARLSON_MOTIFS`.
+pub const CARLSON_MOTIF_NAMES: [&str; 15] = [
+    "+.", "fnw", "fne", "tn", "-", "fse", "/", "te", "|", "+", "x.", "ts", "tw", "fsw", "\\",
+];
+
+/// Index of a motif by its contact-sheet name.
+pub fn motif_index(name: &str) -> Option<usize> {
+    CARLSON_MOTIF_NAMES.iter().position(|&n| n == name)
+}
+
 type Pt = (f64, f64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +113,8 @@ pub struct Config {
     pub fg: u32,
     pub bg: u32,
     pub debug_tiles: bool,
+    /// Bit i excludes `CARLSON_MOTIFS[i]` (and its colour inverse).
+    pub excluded: u16,
 }
 
 impl Default for Config {
@@ -114,6 +127,7 @@ impl Default for Config {
             fg: DEFAULT_FG,
             bg: DEFAULT_BG,
             debug_tiles: false,
+            excluded: 0,
         }
     }
 }
@@ -182,21 +196,27 @@ impl Rng {
 }
 
 /// Deals motif indices from a shuffled deck. Each pass through the deck
-/// contains all fifteen Carlson motifs exactly once, so a live tiling uses
-/// every allowed motif before any of them repeats.
+/// contains every non-excluded Carlson motif exactly once, so a live tiling
+/// uses all allowed motifs before any of them repeats.
 struct MotifPicker {
+    /// Motif indices that are still allowed to be drawn.
+    allowed: Vec<u8>,
     deck: Vec<u8>,
     pos: usize,
 }
 
 impl MotifPicker {
-    fn new() -> Self {
-        Self { deck: Vec::new(), pos: 0 }
+    fn new(excluded: u16) -> Self {
+        let allowed: Vec<u8> = (0..CARLSON_MOTIFS.len() as u8)
+            .filter(|&i| excluded & (1u16 << i) == 0)
+            .collect();
+        assert!(!allowed.is_empty(), "all Carlson motifs were excluded");
+        Self { allowed, deck: Vec::new(), pos: 0 }
     }
 
     fn next(&mut self, rng: &mut Rng) -> u8 {
         if self.pos >= self.deck.len() {
-            self.deck = (0..CARLSON_MOTIFS.len() as u8).collect();
+            self.deck = self.allowed.clone();
             for i in (1..self.deck.len()).rev() {
                 let j = (rng.next_u64() as usize) % (i + 1);
                 self.deck.swap(i, j);
@@ -576,7 +596,7 @@ impl Pattern {
         let ncx = w.div_ceil(base);
         let ncy = h.div_ceil(base);
         let mut rng = Rng::new(0x0A24_BEEF_CAFE_F00D ^ ((w as u64) << 32) ^ h as u64);
-        let mut motif_picker = MotifPicker::new();
+        let mut motif_picker = MotifPicker::new(cfg.excluded);
 
         let mut tiles: Vec<TileState> = Vec::with_capacity(ncx * ncy);
         for gy in 0..ncy {
@@ -916,7 +936,9 @@ pub fn sheet() -> (usize, usize, Vec<u8>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, Pattern, CARLSON_MOTIFS};
+    use super::{
+        Config, MotifPicker, Pattern, Rng, CARLSON_MOTIF_NAMES, CARLSON_MOTIFS,
+    };
 
     fn canonical(m: &[(usize, usize)]) -> Vec<(usize, usize)> {
         let mut v: Vec<_> = m.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
@@ -935,6 +957,35 @@ mod tests {
                 })
                 .collect::<Vec<_>>(),
         )
+    }
+
+    #[test]
+    fn names_match_motifs() {
+        assert_eq!(CARLSON_MOTIF_NAMES.len(), CARLSON_MOTIFS.len());
+    }
+
+    #[test]
+    fn motif_picker_omits_excluded_tiles() {
+        let excluded = (1u16 << 4) | (1u16 << 9); // "-" and "+"
+        let mut rng = Rng::new(123);
+        let mut picker = MotifPicker::new(excluded);
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..100 {
+            seen.insert(picker.next(&mut rng));
+        }
+        assert!(!seen.contains(&4));
+        assert!(!seen.contains(&9));
+        assert_eq!(seen.len(), CARLSON_MOTIFS.len() - 2);
+    }
+
+    #[test]
+    fn live_pattern_honors_exclusions() {
+        let excluded = (1u16 << 4) | (1u16 << 9); // "-" and "+"
+        let mut pattern = Pattern::new(1920, 1080, Config { excluded, ..Config::default() });
+        for _ in 0..3 {
+            assert!(pattern.tiles.iter().all(|t| t.motif != 4 && t.motif != 9));
+            pattern.mutate(200);
+        }
     }
 
     #[test]

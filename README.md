@@ -93,6 +93,11 @@ Options:
       --debug-tiles
           Draw a 1px red border around tiles that have been rotated
 
+      --exclude <EXCLUDE>
+          Comma-separated tile names to exclude from the background (and their inverses).
+          
+          A leading comma is ignored, so `--exclude ,-` excludes only the `-` tile.
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -103,7 +108,7 @@ Based on Christopher Carlson's [Multi-Scale Truchet Patterns](https://christophe
 
 ## Tile motifs
 
-The 15 motifs used by the wallpaper, labeled with Carlson's ASCII short names (generated with `--sheet`):
+The 15 motifs used by the wallpaper, labeled with Carlson's ASCII short names (generated with `--sheet`). These are the names accepted by `--exclude`:
 
 ![Carlson's 15 tile motifs with names](media/contact-sheet.png)
 

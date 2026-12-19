@@ -57,4 +57,5 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - `--fg`, `--bg`, `--theme` (named palettes; explicit `--fg`/`--bg` override theme)
 - `--rotation-rate` / `--rotation-type` (`batch|continuous`)
 - `--mutation-rate` / `--mutation-type` (`batch|continuous`)
+- `--exclude <LIST>`: comma-separated contact-sheet tile names to omit from the shuffled deck (and their inverses); a leading comma is ignored so `--exclude ,-` excludes only `-`
 - `--debug-tiles`, `--dump`/`--sheet` (`--width`/`--height` for dump)

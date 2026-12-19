@@ -1,7 +1,9 @@
 use clap::{Parser, ValueEnum};
 
 use crate::app::ScheduleTypeArg;
-use crate::truchet::{parse_color, Config, Gradient};
+use crate::truchet::{
+    motif_index, parse_color, Config, Gradient, CARLSON_MOTIF_NAMES,
+};
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum GradientArg {
@@ -120,6 +122,12 @@ pub struct Args {
     /// Draw a 1px red border around tiles that have been rotated.
     #[arg(long, default_value_t = false)]
     pub debug_tiles: bool,
+
+    /// Comma-separated tile names to exclude from the background (and their inverses).
+    ///
+    /// A leading comma is ignored, so `--exclude ,-` excludes only the `-` tile.
+    #[arg(long)]
+    pub exclude: Option<String>,
 }
 
 impl Args {
@@ -133,6 +141,32 @@ impl Args {
         Ok((fg, bg))
     }
 
+    pub fn resolve_excluded(&self) -> Result<u16, String> {
+        let Some(list) = self.exclude.as_deref() else {
+            return Ok(0);
+        };
+        let mut mask = 0u16;
+        for raw in list.split(',') {
+            let name = raw.trim();
+            if name.is_empty() {
+                // Allows `--exclude ,-` so the `-` tile is not parsed as a flag.
+                continue;
+            }
+            let index = motif_index(name).ok_or_else(|| {
+                format!(
+                    "unknown tile name '{name}' in --exclude (expected one of: {})",
+                    CARLSON_MOTIF_NAMES.join(", ")
+                )
+            })?;
+            mask |= 1u16 << index;
+        }
+        let all = (1u16 << CARLSON_MOTIF_NAMES.len()) - 1;
+        if mask == all {
+            return Err("cannot exclude all tile motifs".to_string());
+        }
+        Ok(mask)
+    }
+
     pub fn to_config(&self) -> Result<Config, String> {
         let (fg, bg) = self.resolve_colors()?;
         Ok(Config {
@@ -143,6 +177,35 @@ impl Args {
             fg,
             bg,
             debug_tiles: self.debug_tiles,
+            excluded: self.resolve_excluded()?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Args;
+    use clap::Parser;
+
+    #[test]
+    fn exclude_supports_lists_and_a_leading_comma() {
+        let args = Args::parse_from(["prog", "--exclude", ",-"]);
+        assert_eq!(args.resolve_excluded().unwrap(), 1u16 << 4); // "-"
+
+        let args = Args::parse_from(["prog", "--exclude", "+,-"]);
+        assert_eq!(args.resolve_excluded().unwrap(), (1u16 << 9) | (1u16 << 4));
+
+        let args = Args::parse_from(["prog", "--exclude", "fnw,,fse,"]);
+        assert_eq!(args.resolve_excluded().unwrap(), (1u16 << 1) | (1u16 << 5));
+    }
+
+    #[test]
+    fn exclude_rejects_unknown_names_and_excluding_everything() {
+        let args = Args::parse_from(["prog", "--exclude", "bogus"]);
+        assert!(args.resolve_excluded().is_err());
+
+        let all = super::CARLSON_MOTIF_NAMES.join(",");
+        let args = Args::parse_from(["prog", "--exclude", all.as_str()]);
+        assert!(args.resolve_excluded().is_err());
     }
 }
