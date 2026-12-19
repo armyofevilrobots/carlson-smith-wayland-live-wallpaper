@@ -584,6 +584,113 @@ impl Pattern {
         rects
     }
 
+    /// Mutate `n` random tiles: subdivide or join based on the same
+    /// gradient/probability rule as initial generation.
+    pub fn mutate(&mut self, n: usize) -> Vec<Rect> {
+        if n == 0 || self.tiles.is_empty() {
+            return Vec::new();
+        }
+        let mut rects: Vec<Rect> = Vec::new();
+        let base = self.cfg.base;
+        let max_depth = self.cfg.passes;
+        let total_w = (self.w.div_ceil(base) * base) as f64;
+
+        for _ in 0..n {
+            if self.tiles.is_empty() {
+                break;
+            }
+            let idx = (self.rng.next_u64() as usize) % self.tiles.len();
+            let t = self.tiles[idx];
+            let size = t.size(base);
+            let center_x = t.x as f64 + size as f64 / 2.0;
+            let factor = gradient_factor(self.cfg.gradient, center_x, total_w);
+            let p = (self.cfg.probability * factor).clamp(0.0, 1.0);
+            let roll = self.rng.next_f64();
+
+            if roll < p {
+                // Subdivide (only if not smaller than min size / beyond max depth).
+                if t.depth >= max_depth {
+                    continue;
+                }
+                let child_depth = t.depth + 1;
+                let s = base >> child_depth;
+                if s == 0 {
+                    continue;
+                }
+                let old = self.tiles.swap_remove(idx);
+                let dirty = expand_clamped(old.rect(base), overflow_margin(old.size(base)), self.w, self.h);
+                for dy in [0, s] {
+                    for dx in [0, s] {
+                        self.tiles.push(TileState {
+                            x: old.x + dx,
+                            y: old.y + dy,
+                            depth: child_depth,
+                            rot: (self.rng.next_u64() & 3) as u8,
+                            rotated: false,
+                        });
+                    }
+                }
+                self.tiles.sort_by_key(|tt| tt.depth);
+                rects.push(dirty);
+                self.repaint_rect(dirty);
+            } else {
+                // Join with the 3 siblings it was previously subdivided from.
+                if t.depth == 0 {
+                    continue;
+                }
+                let parent_depth = t.depth - 1;
+                let parent_size = base >> parent_depth;
+                let px = (t.x / parent_size) * parent_size;
+                let py = (t.y / parent_size) * parent_size;
+                let s = base >> t.depth; // child size
+
+                // Find the exact 4 sibling quadrants.
+                let mut siblings: Vec<usize> = Vec::with_capacity(4);
+                for (i, tt) in self.tiles.iter().enumerate() {
+                    if tt.depth == t.depth
+                        && (tt.x == px || tt.x == px + s)
+                        && (tt.y == py || tt.y == py + s)
+                    {
+                        siblings.push(i);
+                    }
+                }
+                if siblings.len() != 4 {
+                    continue;
+                }
+                let mut found = [false; 4];
+                for &si in &siblings {
+                    let tt = self.tiles[si];
+                    let qx = if tt.x == px { 0usize } else { 1usize };
+                    let qy = if tt.y == py { 0usize } else { 1usize };
+                    found[qy * 2 + qx] = true;
+                }
+                if !found.iter().all(|&v| v) {
+                    continue;
+                }
+
+                // Remove siblings (descending) so indices remain valid.
+                siblings.sort_unstable();
+                siblings.dedup();
+                for &si in siblings.iter().rev() {
+                    self.tiles.remove(si);
+                }
+                let new_tile = TileState {
+                    x: px,
+                    y: py,
+                    depth: parent_depth,
+                    rot: (self.rng.next_u64() & 3) as u8,
+                    rotated: false,
+                };
+                let dirty = expand_clamped(new_tile.rect(base), overflow_margin(new_tile.size(base)), self.w, self.h);
+                self.tiles.push(new_tile);
+                self.tiles.sort_by_key(|tt| tt.depth);
+                rects.push(dirty);
+                self.repaint_rect(dirty);
+            }
+        }
+        rects
+    }
+
     pub fn downsample_into(&self, canvas: &mut [u8], rect: Rect) {
         let rect = Rect {
             x: rect.x.min(self.w),

@@ -47,10 +47,10 @@ enum GradientArg {
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
-enum RotationTypeArg {
-    /// Rotate `rotation-rate` tiles in one batch each second (default).
+enum ScheduleTypeArg {
+    /// Apply `*-rate` operations in one batch each second (default).
     Batch,
-    /// Rotate one tile at a time, spaced evenly to match `rotation-rate` per second.
+    /// Apply one operation at a time, spaced evenly to match `*-rate` per second.
     Continuous,
 }
 
@@ -114,8 +114,16 @@ struct Args {
 
     /// How rotations are scheduled: `batch` (all per second at once) or
     /// `continuous` (one tile at a time, evenly spaced).
-    #[arg(long, value_enum, default_value_t = RotationTypeArg::Batch)]
-    rotation_type: RotationTypeArg,
+    #[arg(long, value_enum, default_value_t = ScheduleTypeArg::Batch)]
+    rotation_type: ScheduleTypeArg,
+
+    /// Tiles to mutate per second (subdivide or rejoin; 0 = disabled).
+    #[arg(long, default_value_t = 0)]
+    mutation_rate: usize,
+
+    /// How mutations are scheduled: `batch` or `continuous`.
+    #[arg(long, value_enum, default_value_t = ScheduleTypeArg::Batch)]
+    mutation_type: ScheduleTypeArg,
 
     /// Draw a 1px red border around tiles that have been rotated.
     #[arg(long, default_value_t = false)]
@@ -143,7 +151,9 @@ struct App {
     surfaces: Vec<SurfaceState>,
     cfg: Config,
     rate: usize,
-    rotation_type: RotationTypeArg,
+    rotation_type: ScheduleTypeArg,
+    mutation_rate: usize,
+    mutation_type: ScheduleTypeArg,
 }
 
 impl ProvidesRegistryState for App {
@@ -329,6 +339,53 @@ impl LayerShellHandler for App {
 }
 
 impl App {
+    fn tick_mutations(&mut self, count: usize) {
+        if count == 0 || self.mutation_rate == 0 {
+            return;
+        }
+        for s in &mut self.surfaces {
+            let Some(pattern) = s.pattern.as_mut() else { continue; };
+            if s.buffer.is_none() || s.canvas.is_empty() { continue; }
+            let rects = pattern.mutate(count);
+            if rects.is_empty() {
+                continue;
+            }
+
+            for &r in &rects {
+                pattern.downsample_into(&mut s.canvas, r);
+            }
+
+            let stride = (s.width * 4) as i32;
+            let (new_buf, canvas) = match self
+                .pool
+                .create_buffer(s.width as i32, s.height as i32, stride, wl_shm::Format::Argb8888)
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("failed to create shm buffer: {e}");
+                    continue;
+                }
+            };
+            canvas.copy_from_slice(&s.canvas);
+
+            if let Err(e) = new_buf.attach_to(s.layer.wl_surface()) {
+                eprintln!("failed to attach buffer: {e}");
+                continue;
+            }
+            for r in rects {
+                let x = r.x.min(s.width) as i32;
+                let y = r.y.min(s.height) as i32;
+                let rw = r.w.min(s.width.saturating_sub(r.x.min(s.width))) as i32;
+                let rh = r.h.min(s.height.saturating_sub(r.y.min(s.height))) as i32;
+                if rw > 0 && rh > 0 {
+                    s.layer.wl_surface().damage_buffer(x, y, rw, rh);
+                }
+            }
+            s.layer.wl_surface().commit();
+            s.buffer = Some(new_buf);
+        }
+    }
+
     fn tick(&mut self, count: usize) {
         if count == 0 || self.rate == 0 {
             return;
@@ -384,7 +441,7 @@ impl App {
 delegate_registry!(App);
 delegate_dispatch2!(App);
 
-fn make_timerfd(rate: usize, mode: RotationTypeArg) -> Option<OwnedFd> {
+fn make_timerfd(rate: usize, mode: ScheduleTypeArg) -> Option<OwnedFd> {
     if rate == 0 {
         return None;
     }
@@ -395,8 +452,8 @@ fn make_timerfd(rate: usize, mode: RotationTypeArg) -> Option<OwnedFd> {
             return None;
         }
         let interval = match mode {
-            RotationTypeArg::Batch => libc::timespec { tv_sec: 1, tv_nsec: 0 },
-            RotationTypeArg::Continuous => {
+            ScheduleTypeArg::Batch => libc::timespec { tv_sec: 1, tv_nsec: 0 },
+            ScheduleTypeArg::Continuous => {
                 // Space rotations evenly: one tile every 1/rate seconds.
                 let ns = (1_000_000_000u64 / rate as u64).max(1);
                 libc::timespec {
@@ -441,6 +498,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let rate = args.rotation_rate.min(1000);
     let rotation_type = args.rotation_type;
+    let mutation_rate = args.mutation_rate.min(1000);
+    let mutation_type = args.mutation_type;
 
     if let Some(path) = args.sheet.as_deref() {
         let (w, h, rgba) = truchet::sheet();
@@ -479,13 +538,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         cfg,
         rate,
         rotation_type,
+        mutation_rate,
+        mutation_type,
     };
 
     // Initial roundtrip so outputs/layer surfaces are created before we enter
     // the steady-state loop.
     event_queue.roundtrip(&mut app)?;
 
-    let timer = make_timerfd(rate, rotation_type);
+    let rotation_timer = make_timerfd(rate, rotation_type);
+    let mutation_timer = make_timerfd(mutation_rate, mutation_type);
 
     // Event loop: mirror blocking_dispatch ordering (dispatch pending -> flush ->
     // prepare_read -> block -> read -> dispatch). The timerfd wakes us once per
@@ -505,7 +567,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             events: libc::POLLIN,
             revents: 0,
         }];
-        if let Some(ref t) = timer {
+        if let Some(ref t) = rotation_timer {
+            pollfds.push(libc::pollfd {
+                fd: t.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+        }
+        if let Some(ref t) = mutation_timer {
             pollfds.push(libc::pollfd {
                 fd: t.as_raw_fd(),
                 events: libc::POLLIN,
@@ -526,7 +595,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         let wl_revents = pollfds[0].revents;
-        let timer_revents = if pollfds.len() > 1 { pollfds[1].revents } else { 0 };
+        let mut idx = 1usize;
+        let rotation_revents = if rotation_timer.is_some() {
+            let r = pollfds[idx].revents;
+            idx += 1;
+            r
+        } else {
+            0
+        };
+        let mutation_revents = if mutation_timer.is_some() {
+            pollfds[idx].revents
+        } else {
+            0
+        };
 
         if wl_revents != 0 {
             // Wayland socket readable/hup/err: perform the prepared read.
@@ -553,20 +634,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             drop(read_guard);
         }
 
-        if timer_revents & libc::POLLIN != 0 {
-            if let Some(ref t) = timer {
+        if rotation_revents & libc::POLLIN != 0 {
+            if let Some(ref t) = rotation_timer {
                 let expirations = drain_timerfd(t);
                 if expirations > 0 {
                     match rotation_type {
-                        RotationTypeArg::Batch => {
-                            // One batch per second, as before.
+                        ScheduleTypeArg::Batch => {
                             app.tick(rate);
                         }
-                        RotationTypeArg::Continuous => {
-                            // One tile per timer tick, evenly spaced. Coalesce if we
-                            // fell behind to avoid a catch-up storm.
+                        ScheduleTypeArg::Continuous => {
                             let n = (expirations as usize).min(rate.max(1)).min(1000);
                             app.tick(n);
+                        }
+                    }
+                }
+            }
+        }
+        if mutation_revents & libc::POLLIN != 0 {
+            if let Some(ref t) = mutation_timer {
+                let expirations = drain_timerfd(t);
+                if expirations > 0 {
+                    match mutation_type {
+                        ScheduleTypeArg::Batch => {
+                            app.tick_mutations(mutation_rate);
+                        }
+                        ScheduleTypeArg::Continuous => {
+                            let n = (expirations as usize).min(mutation_rate.max(1)).min(1000);
+                            app.tick_mutations(n);
                         }
                     }
                 }
