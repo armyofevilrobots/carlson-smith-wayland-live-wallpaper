@@ -380,14 +380,14 @@ mod tests {
     #[test]
     fn settings_toml_round_trip() {
         let mut s = Settings::default();
-        s.theme = Some("nord".into());
+        s.theme = Some("nord-dark".into());
         s.probability = 0.75;
         s.exclude = vec!["+".into(), "-".into()];
         s.gui.size = Some([420.0, 620.0]);
         s.gui.positions.insert("DP-1".into(), [10.0, 20.0]);
         let text = toml::to_string_pretty(&s).unwrap();
         let back: Settings = toml::from_str(&text).unwrap();
-        assert_eq!(back.theme.as_deref(), Some("nord"));
+        assert_eq!(back.theme.as_deref(), Some("nord-dark"));
         assert_eq!(back.probability, 0.75);
         assert_eq!(back.exclude, vec!["+", "-"]);
         assert_eq!(back.gui.size, Some([420.0, 620.0]));
@@ -415,7 +415,7 @@ mod tests {
     #[test]
     fn to_config_resolves_theme_and_exclude() {
         let mut s = Settings::default();
-        s.theme = Some("nord".into());
+        s.theme = Some("nord-dark".into());
         s.exclude = vec!["+".into()];
         let cfg = s.to_config().unwrap();
         assert_eq!(cfg.excluded, 1u16 << 9); // "+"

@@ -4,8 +4,6 @@ use clap::ValueEnum;
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum ThemeArg {
-    #[value(name = "nord")]
-    Nord,
     #[value(name = "nord-dark")]
     NordDark,
     #[value(name = "nord-light")]
@@ -295,7 +293,6 @@ pub enum ThemeArg {
 impl ThemeArg {
     pub fn colors(self) -> (&'static str, &'static str) {
         match self {
-            Self::Nord => ("#2e3440", "#3b4252"),
             Self::NordDark => ("#2e3440", "#3b4252"),
             Self::NordLight => ("#c2d0e7", "#e5e9f0"),
             Self::CatppuccinMocha => ("#181825", "#1e1e2e"),
@@ -675,7 +672,7 @@ mod tests {
     #[test]
     fn known_spot_checks() {
         // nord: theme's own surfaceText pairs with its surface.
-        let p = resolve_palette(Some("nord"));
+        let p = resolve_palette(Some("nord-dark"));
         assert_eq!(p.surface, 0x3B_42_52);
         assert_eq!(p.text, 0xEC_EF_F4);
         assert_eq!(p.widget_hover, 0x4C_56_6A);
