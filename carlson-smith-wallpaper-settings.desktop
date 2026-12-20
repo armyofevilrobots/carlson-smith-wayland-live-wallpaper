@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CSW-wallpaper-settings
+GenericName=Wallpaper Settings
+Comment=Settings for the Carlson-Smith animated Wayland wallpaper
+Exec=carlson-smith-wallpaper-settings
+Icon=csw-wallpaper-settings
+Terminal=false
+Categories=Settings;
+Keywords=wallpaper;settings;theme;truchet;carlson;smith;
+StartupNotify=false

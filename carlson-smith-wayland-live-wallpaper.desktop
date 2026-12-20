@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CSW-wallpaper
+GenericName=Animated Wallpaper
+Comment=Carlson-Smith multi-scale Truchet animated wallpaper for Wayland
+Exec=carlson-smith-wayland-live-wallpaper
+Icon=csw-live-wallpaper
+Terminal=false
+Categories=Graphics;
+Keywords=wallpaper;background;wayland;truchet;carlson;smith;
+StartupNotify=false

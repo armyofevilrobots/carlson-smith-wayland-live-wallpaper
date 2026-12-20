@@ -977,6 +977,39 @@ pub fn tile_shm(
     (w, h, downsample_full_buf(&buf, w, h))
 }
 
+/// One tile placed on a shared mosaic canvas (see [`render_mosaic`]).
+#[derive(Clone, Copy, Debug)]
+pub struct MosaicTile {
+    pub x: usize,
+    pub y: usize,
+    pub size: usize,
+    /// Index into `CARLSON_MOTIFS`.
+    pub motif: usize,
+    /// Swap ink and background (subdivision parity).
+    pub invert: bool,
+    /// Quarter-turn rotation, 0..=3.
+    pub rot: u8,
+}
+
+/// Render several tiles into one `w`×`h` canvas (for icons and other media):
+/// returns shm Argb8888 bytes. Tiles are drawn in the given order, so list
+/// larger tiles first and subdivided children after (as the wallpaper does);
+/// winged overhangs blend across neighbours and are clipped to the canvas.
+pub fn render_mosaic(w: usize, h: usize, tiles: &[MosaicTile], fg: u32, bg: u32) -> Vec<u8> {
+    let cw = w * SS;
+    let ch = h * SS;
+    let mut buf = vec![bg; cw * ch];
+    let clip = Clip { x0: 0, y0: 0, x1: cw, y1: ch };
+    let polys: Vec<_> = CARLSON_MOTIFS.iter().map(|m| tile_polygons(m)).collect();
+    for t in tiles {
+        draw_tile(
+            &mut buf, w, h, t.x, t.y, t.size, t.invert, (t.rot & 3) as usize,
+            fg, bg, &polys[t.motif], clip,
+        );
+    }
+    downsample_full_buf(&buf, w, h)
+}
+
 /// Debug contact sheet of Carlson's fifteen tile motifs: returns
 /// (width, height, shm Argb8888 bytes).
 ///
@@ -1166,6 +1199,25 @@ mod tests {
             let ink = shm.chunks_exact(4).filter(|p| p[0] < 128).count();
             assert!(ink > 0, "motif {motif} rendered nothing");
         }
+    }
+
+    #[test]
+    fn render_mosaic_draws_into_one_canvas() {
+        use super::{render_mosaic, MosaicTile};
+        let tiles = [
+            MosaicTile { x: 0, y: 0, size: 128, motif: 0, invert: false, rot: 0 },
+            MosaicTile { x: 128, y: 0, size: 128, motif: 3, invert: false, rot: 1 },
+            MosaicTile { x: 0, y: 128, size: 128, motif: 6, invert: false, rot: 2 },
+            // Bottom-right decomposed one level (inverted by parity).
+            MosaicTile { x: 128, y: 128, size: 64, motif: 9, invert: true, rot: 0 },
+            MosaicTile { x: 192, y: 128, size: 64, motif: 1, invert: true, rot: 0 },
+            MosaicTile { x: 128, y: 192, size: 64, motif: 11, invert: true, rot: 0 },
+            MosaicTile { x: 192, y: 192, size: 64, motif: 14, invert: true, rot: 0 },
+        ];
+        let shm = render_mosaic(256, 256, &tiles, 0xFF00_0000, 0xFF_22_30_4F);
+        assert_eq!(shm.len(), 256 * 256 * 4);
+        let ink = shm.chunks_exact(4).filter(|p| p[0] < 64).count();
+        assert!(ink > 0, "mosaic rendered no ink");
     }
 
     #[test]
