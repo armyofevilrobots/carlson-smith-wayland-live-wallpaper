@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Regenerate media/animated.gif and all media/screen-*.png theme thumbnails.
+"""Regenerate media/animated.gif and all media/screen-*.gif theme screenshots.
 
-Thumbnails are the truchet pattern with the egui Settings UI composited on
-top (via examples/theme_shot), labeled with the theme name like before.
+Each theme screenshot is an animated, seamless ping-pong loop (forward then
+backward, so the last frame is adjacent to the first): the truchet pattern
+animates behind the egui Settings UI, which is composited on top by
+examples/theme_shot and labeled with the theme name.
 
 Usage: python3 tools/gen_media.py
 """
@@ -21,21 +23,26 @@ FONT = "/usr/share/fonts/adobe-source-code-pro/SourceCodePro-Medium.otf"
 # Patterns and the settings UI render at these sizes; the README shows 256 wide.
 PATTERN_W, PATTERN_H = 1024, 768
 UI_W, UI_H = 420, 620
-UI_MARGIN = 24
+
+# Forward frames per screenshot; the GIF plays them forward then backward.
+SHOT_FRAMES = 8
+SHOT_MS = 120
+# One palette for all frames (no per-frame flicker), no dithering (small files).
+SHOT_COLORS = 64
 
 GIF_W, GIF_H, GIF_FRAMES = 800, 600, 50
 
 
 def theme_names() -> list[str]:
-    """CLI theme names, parsed from the generated palette table (skips 'default')."""
+    """CLI theme names, parsed from the ThemeArg enum (the authoritative list)."""
     import re
-    text = (REPO / "src" / "settings" / "theme_palette.rs").read_text()
-    names = re.findall(r'^    \("([^"]+)", &\[', text, re.M)
-    return [n for n in names if n != "default"]
+    text = (REPO / "src" / "settings" / "theme.rs").read_text()
+    return re.findall(r'#\[value\(name = "([^"]+)"\)\]', text)
 
 
-def label(path: Path, text: str) -> None:
-    base = Image.open(path).convert("RGBA")
+def draw_label(image: Image.Image, text: str) -> Image.Image:
+    """Return `image` with the theme-name caption in the bottom-left corner."""
+    base = image.convert("RGBA")
     overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
     font = ImageFont.truetype(FONT, 40)
@@ -48,7 +55,7 @@ def label(path: Path, text: str) -> None:
         radius=10, fill=(0, 0, 0, 170),
     )
     draw.text((x + pad_x - box[0], y + pad_y - box[1]), text, font=font, fill=(255, 255, 255, 255))
-    Image.alpha_composite(base, overlay).convert("RGB").save(path, optimize=True)
+    return Image.alpha_composite(base, overlay).convert("RGB")
 
 
 def display_name(theme: str) -> str:
@@ -72,30 +79,57 @@ def gen_gif(fg: str, bg: str) -> None:
     print(f"wrote {out} ({len(palindrome)} frames)")
 
 
+def gen_theme_shot(theme: str) -> None:
+    """Render one theme's animated screenshot (seamless ping-pong GIF)."""
+    out = MEDIA / f"screen-{theme}.gif"
+    frames_dir = Path("/tmp/opencode/shot-frames") / theme
+    if frames_dir.exists():
+        for f in frames_dir.glob("frame*.png"):
+            f.unlink()
+    cmd = [
+        str(BIN / "examples/theme_shot"), theme, str(frames_dir),
+        str(PATTERN_W), str(PATTERN_H), str(UI_W), str(UI_H), str(SHOT_FRAMES),
+    ]
+    try:
+        subprocess.run(cmd, check=True, cwd=REPO, stderr=subprocess.PIPE)
+    except subprocess.CalledProcessError as e:
+        sys.stderr.write(e.stderr.decode(errors="replace"))
+        subprocess.run(cmd, check=True, cwd=REPO)
+
+    forward = [
+        draw_label(Image.open(p).convert("RGB"), display_name(theme))
+        for p in sorted(frames_dir.glob("frame*.png"))
+    ]
+    loop = forward + list(reversed(forward[1:-1]))
+    # Global palette from the first frame so colors don't flicker between frames.
+    palette = loop[0].quantize(
+        colors=SHOT_COLORS, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE
+    )
+    quantized = [
+        f.quantize(palette=palette, dither=Image.Dither.NONE) for f in loop
+    ]
+    quantized[0].save(
+        out,
+        save_all=True,
+        append_images=quantized[1:],
+        duration=SHOT_MS,
+        loop=0,
+        optimize=True,
+    )
+    for f in frames_dir.glob("frame*.png"):
+        f.unlink()
+    frames_dir.rmdir()
+
+
 def main() -> None:
     names = theme_names()
     print(f"{len(names)} themes")
-    fg, bg = ("#2e3440", "#3b4252")  # nord-dark, matching the daemon's theme
-
-    gen_gif(fg, bg)
-
+    gen_gif("#2e3440", "#3b4252")  # nord-dark
     for i, theme in enumerate(sorted(names), 1):
-        out = MEDIA / f"screen-{theme}.png"
-        cmd = [
-            str(BIN / "examples/theme_shot"), theme, str(out),
-            str(PATTERN_W), str(PATTERN_H), str(UI_W), str(UI_H),
-        ]
-        # Headless EGL can flake under GPU load; retry once with stderr visible.
-        try:
-            subprocess.run(cmd, check=True, cwd=REPO, stderr=subprocess.PIPE)
-        except subprocess.CalledProcessError as e:
-            sys.stderr.write(e.stderr.decode(errors="replace"))
-            subprocess.run(cmd, check=True, cwd=REPO)
-        label(out, display_name(theme))
+        gen_theme_shot(theme)
         if i % 20 == 0:
             print(f"  {i}/{len(names)}")
-
-    print(f"wrote {len(names)} thumbnails in {MEDIA}")
+    print(f"wrote {len(names)} theme screenshots in {MEDIA}")
 
 
 if __name__ == "__main__":

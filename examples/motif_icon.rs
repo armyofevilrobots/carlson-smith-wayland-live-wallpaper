@@ -2,7 +2,9 @@
 //! Carlson tiles whose bottom-right tile is decomposed one subdivision level
 //! (its four children are drawn inverted, per the paper's parity rule).
 //!
-//! Usage: motif_icon <out.png> [fg] [bg] [seed]
+//! Usage: motif_icon <out.png> [fg] [bg] [turn] [seed]
+//!
+//! `turn` rotates every tile by that many quarter-turns (for the animated icon).
 //!
 //! Selection is seeded, so the same icon is reproduced every run.
 
@@ -32,8 +34,11 @@ fn main() {
     let fg = parse_color(args.get(2).map(String::as_str).unwrap_or("#000000")).expect("fg color");
     let bg = parse_color(args.get(3).map(String::as_str).unwrap_or("#22304f")).expect("bg color");
 
+    // Quarter-turn applied to every tile, used to animate the icon.
+    let turn: u8 = args.get(4).and_then(|v| v.parse().ok()).unwrap_or(0);
+
     // Shuffled deck: the three outer tiles and four sub-tiles are all distinct.
-    let seed = args.get(4).and_then(|v| v.parse().ok()).unwrap_or(SEED);
+    let seed = args.get(5).and_then(|v| v.parse().ok()).unwrap_or(SEED);
     let mut rng = Rng(seed);
     let mut deck: Vec<usize> = (0..CARLSON_MOTIFS.len()).collect();
     for i in (1..deck.len()).rev() {
@@ -44,9 +49,9 @@ fn main() {
     let half = 128;
     let quarter = half / 2;
     let mut tiles = vec![
-        MosaicTile { x: 0, y: 0, size: half, motif: deck[0], invert: false, rot: 0 },
-        MosaicTile { x: half, y: 0, size: half, motif: deck[1], invert: false, rot: 0 },
-        MosaicTile { x: 0, y: half, size: half, motif: deck[2], invert: false, rot: 0 },
+        MosaicTile { x: 0, y: 0, size: half, motif: deck[0], invert: false, rot: turn },
+        MosaicTile { x: half, y: 0, size: half, motif: deck[1], invert: false, rot: turn },
+        MosaicTile { x: 0, y: half, size: half, motif: deck[2], invert: false, rot: turn },
     ];
     // Bottom-right tile decomposed one level: four children, inverted by parity.
     let mut sub = 3;
@@ -57,7 +62,7 @@ fn main() {
             size: quarter,
             motif: deck[sub],
             invert: true,
-            rot: 0,
+            rot: turn,
         });
         sub += 1;
     }
@@ -65,7 +70,7 @@ fn main() {
     let shm = render_mosaic(256, 256, &tiles, fg, bg);
     png::write(out, 256, 256, &png::from_shm(&shm)).expect("write icon");
     eprintln!(
-        "wrote {out} (256x256; motifs {:?})",
+        "wrote {out} (256x256, turn {turn}; motifs {:?})",
         &deck[..7]
     );
 }

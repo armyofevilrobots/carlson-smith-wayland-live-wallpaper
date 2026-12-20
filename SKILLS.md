@@ -71,10 +71,18 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - App identity: `.desktop` files at the repo root (`carlson-smith-wayland-live-wallpaper.desktop` -> `Name=CSW-wallpaper`,
   `carlson-smith-wallpaper-settings.desktop` -> `Name=CSW-wallpaper-settings`); `Exec` is the bare binary name (found
   on `$PATH`), `Icon=` matches the `csw-*` icon names in `media/icons/`.
+- Packaging: `PKGBUILD` builds from the checkout (`$startdir`) with `CARGO_TARGET_DIR=$srcdir/target` and installs via
+  `make install PREFIX=$pkgdir/usr`; `make archinstall` runs `makepkg -si`. **Whenever the Cargo version differs from
+  the PKGBUILD, update the PKGBUILD to match it** (`pkgver` = `Cargo.toml` `version`, and bump `pkgrel` for repackaging
+  the same version).
 - Icon generation: `examples/motif_icon.rs` renders the 256px 2x2 mosaic (seeded random motifs; bottom-right tile
   decomposed one level with parity inversion) via `truchet::render_mosaic`, then `tools/gen_icons.py` adds the gear
-  overlay (4x supersampled) for the settings icon and LANCZOS-downscales both to 128/64/32 into `media/icons/`.
+  overlay (4x supersampled) for the settings icon, LANCZOS-downscales both to 128/64/32, and assembles seamless
+  ping-pong GIF loops (tiles rotate 0->270->0, gear rocks 0->45->0) into `media/icons/`.
 - Build/media entry points: `Makefile` with `release`, `test`, `screenshots` (gen_media.py; depends on `release`), `install` (`/usr/local/...` as root, else `~/.local/...`; `PREFIX=` override; binaries via temp-file+rename so it works while a daemon runs; also installs icons to `share/icons/hicolor/<size>x<size>/apps/` and the `.desktop` files to `share/applications/`), `all`, `clean`.
+- Theme screenshots are animated ping-pong GIFs (`media/screen-<theme>.gif`): `examples/theme_shot` can write a frame
+  directory (pattern ticks rotate(4)+mutate(2) between frames, UI static), and gen_media assembles them with a global
+  64-color palette and no dithering (per-frame palettes flicker; dithering triples the file size).
 - Media regeneration: `examples/theme_shot.rs` (pattern + headless egui settings UI composite, EGL/GLES
   surfaceless -> FBO -> glReadPixels; first egui pass is the invisible sizing pass, run 3) and
   `examples/animate.rs` (pattern frames with rotate(4)+mutate(2) per tick) — both reuse the bin's `ui.rs`/

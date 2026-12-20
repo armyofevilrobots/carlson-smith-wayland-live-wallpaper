@@ -13,7 +13,7 @@ DESKTOPS := carlson-smith-wayland-live-wallpaper.desktop carlson-smith-wallpaper
 ICON_NAMES := csw-live-wallpaper csw-wallpaper-settings
 ICON_SIZES := 256 128 64 32
 
-.PHONY: all release test screenshots install clean
+.PHONY: all release test screenshots install archinstall clean
 
 all: release test screenshots
 
@@ -54,6 +54,11 @@ install: release
 		gtk-update-icon-cache -q -t "$(ICONDIR)" 2>/dev/null || true
 	@command -v update-desktop-database >/dev/null 2>&1 && \
 		update-desktop-database -q "$(APPSDIR)" 2>/dev/null || true
+
+# Build and install the Arch package from the included PKGBUILD. The build dir
+# is kept out of the project's own src/ tree.
+archinstall:
+	BUILDDIR="$(CURDIR)/target/makepkg" makepkg -si
 
 clean:
 	$(CARGO) clean

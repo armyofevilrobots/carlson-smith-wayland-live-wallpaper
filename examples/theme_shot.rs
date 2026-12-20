@@ -31,7 +31,9 @@ fn main() {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
-        eprintln!("usage: theme_shot <theme> <out.png> [pattern_w pattern_h] [ui_w ui_h]");
+        eprintln!(
+            "usage: theme_shot <theme> <out.png|frames_dir> [pattern_w pattern_h] [ui_w ui_h] [frames]"
+        );
         std::process::exit(2);
     }
     let theme = &args[1];
@@ -40,12 +42,41 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         |i: usize, default: usize| args.get(i).and_then(|v| v.parse().ok()).unwrap_or(default);
     let (pw, ph) = (num(3, 1024), num(4, 768));
     let (uw, uh) = (num(5, 420), num(6, 620));
+    let frames = num(7, 1);
 
-    let pattern = render_pattern(theme, pw, ph)?;
+    let mut pattern = make_pattern(theme, pw, ph)?;
     let panel = render_settings_ui(theme, uw, uh).expect("headless egui render failed");
 
-    // Composite: settings panel in the top-right corner, pattern behind it.
-    let mut canvas = pattern;
+    if frames <= 1 {
+        let canvas = composite(&mut pattern, &panel, pw, ph, uw, uh);
+        png::write(out, pw, ph, &canvas)?;
+        eprintln!("wrote {out} ({pw}x{ph}, ui {uw}x{uh})");
+    } else {
+        // Write frameNNN.png with the pattern animating behind the static UI.
+        std::fs::create_dir_all(out)?;
+        for frame in 0..frames {
+            let canvas = composite(&mut pattern, &panel, pw, ph, uw, uh);
+            let path = format!("{out}/frame{frame:03}.png");
+            png::write(&path, pw, ph, &canvas)?;
+            // Advance the animation like the live daemon does.
+            pattern.rotate(4);
+            pattern.mutate(2);
+        }
+        eprintln!("wrote {frames} frames to {out} ({pw}x{ph}, ui {uw}x{uh})");
+    }
+    Ok(())
+}
+
+/// Composite the Settings UI panel into the top-right corner of a pattern frame.
+fn composite(
+    pattern: &mut Pattern,
+    panel: &[u8],
+    pw: usize,
+    ph: usize,
+    uw: usize,
+    uh: usize,
+) -> Vec<u8> {
+    let mut canvas = png::from_shm(&pattern.downsample_full());
     let x0 = pw.saturating_sub(uw + 24);
     let y0 = 24usize;
     for row in 0..uh.min(ph.saturating_sub(y0)) {
@@ -61,13 +92,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             d[3] = 255;
         }
     }
-
-    png::write(out, pw, ph, &canvas)?;
-    eprintln!("wrote {out} ({pw}x{ph}, ui {uw}x{uh})");
-    Ok(())
+    canvas
 }
 
-fn render_pattern(theme: &str, w: usize, h: usize) -> Result<Vec<u8>, String> {
+fn make_pattern(theme: &str, w: usize, h: usize) -> Result<Pattern, String> {
     let Some(arg) = <ThemeArg as ValueEnum>::from_str(theme, true).ok() else {
         eprintln!("unknown theme '{theme}'");
         std::process::exit(2);
@@ -85,9 +113,7 @@ fn render_pattern(theme: &str, w: usize, h: usize) -> Result<Vec<u8>, String> {
         debug_tiles: false,
         excluded: 0,
     };
-    let rgba = png::from_shm(&Pattern::new(w, h, cfg).downsample_full());
-    assert_eq!(rgba.len(), w * h * 4);
-    Ok(rgba)
+    Ok(Pattern::new(w, h, cfg))
 }
 
 /// The exclusion-accordion thumbnails, drawn like the real Settings window.
@@ -122,6 +148,14 @@ fn render_settings_ui(theme: &str, w: usize, h: usize) -> Result<Vec<u8>, String
     ctx.set_visuals(visuals::visuals_for(&palette));
 
     let mut settings = Settings::default();
+    // Make the UI preview roughly match the animation: the pattern frames tick
+    // rotate(4) + mutate(2) every 120 ms (~8.3 fps), and the shown theme is the
+    // one actually rendered (its colors then fill the fg/bg swatches).
+    settings.theme = Some(theme.to_string());
+    settings.rotation_rate = 32;
+    settings.rotation_type = "continuous".into();
+    settings.mutation_rate = 16;
+    settings.mutation_type = "continuous".into();
     let theme_names = carlson_wallpaper::settings::theme::all_theme_names();
     let mut rgba = vec![0u8; w * h * 4];
 
