@@ -196,6 +196,8 @@ impl Args {
     /// command line (so CLI *defaults* don't clobber the config file).
     pub fn apply_cli(&self, s: &mut Settings, matches: &clap::ArgMatches) {
         use clap::parser::ValueSource;
+        // Argument ids are the struct field names (underscored), not the
+        // long flag spellings.
         let explicit = |name: &str| matches.value_source(name) == Some(ValueSource::CommandLine);
 
         if explicit("theme") {
@@ -213,28 +215,28 @@ impl Args {
         if explicit("probability") {
             s.probability = self.probability;
         }
-        if explicit("tile-size") {
+        if explicit("tile_size") {
             s.tile_size = self.tile_size;
         }
         if explicit("passes") {
             s.passes = self.passes;
         }
-        if explicit("rotation-rate") {
+        if explicit("rotation_rate") {
             s.rotation_rate = self.rotation_rate;
         }
-        if explicit("rotation-type") {
+        if explicit("rotation_type") {
             s.rotation_type = schedule_name(self.rotation_type.into());
         }
-        if explicit("resorption-rate") {
+        if explicit("resorption_rate") {
             s.resorption_rate = self.resorption_rate;
         }
-        if explicit("resorption-type") {
+        if explicit("resorption_type") {
             s.resorption_type = schedule_name(self.resorption_type.into());
         }
-        if explicit("mutation-rate") {
+        if explicit("mutation_rate") {
             s.mutation_rate = self.mutation_rate;
         }
-        if explicit("mutation-type") {
+        if explicit("mutation_type") {
             s.mutation_type = schedule_name(self.mutation_type.into());
         }
         if explicit("exclude") {
@@ -247,7 +249,7 @@ impl Args {
                 .filter(|x| !x.is_empty())
                 .collect();
         }
-        if explicit("debug-tiles") {
+        if explicit("debug_tiles") {
             s.debug_tiles = self.debug_tiles;
         }
     }
@@ -286,10 +288,12 @@ mod tests {
     fn cli_overrides_only_explicit_args() {
         let mut s = Settings::default();
         s.probability = 0.9;
-        let matches = Args::command().get_matches_from(["prog", "--passes", "5"]);
+        let matches =
+            Args::command().get_matches_from(["prog", "--passes", "5", "--tile-size", "64"]);
         let args = Args::from_arg_matches(&matches).unwrap();
         args.apply_cli(&mut s, &matches);
         assert_eq!(s.passes, 5);
+        assert_eq!(s.tile_size, 64, "multi-word flags must override too");
         assert_eq!(s.probability, 0.9, "CLI default must not clobber config");
     }
 

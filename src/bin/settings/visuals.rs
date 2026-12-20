@@ -114,8 +114,8 @@ fn contrast(a: Color32, b: Color32) -> f32 {
 mod tests {
     use super::*;
     use carlson_wallpaper::settings::theme::resolve_palette;
-    use carlson_wallpaper::settings::theme::theme_name;
-    use carlson_wallpaper::settings::theme::ThemeArg;
+    //use carlson_wallpaper::settings::theme::theme_name;
+    //use carlson_wallpaper::settings::theme::ThemeArg;
 
     /// Every theme's palette must build without panicking.
     #[test]

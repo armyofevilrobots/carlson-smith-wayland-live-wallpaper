@@ -240,7 +240,6 @@ fn exclude_grid(ui: &mut egui::Ui, settings: &mut Settings, tiles: &[egui::Textu
 
 #[cfg(test)]
 mod tests {
-    use super::show;
     use super::*;
     use carlson_wallpaper::settings::Settings;
 
@@ -267,7 +266,9 @@ mod tests {
                 egui::UiBuilder::new(),
             );
             let _ = exclude_grid(&mut root, &mut settings, &[]);
-            let out = ctx.end_pass();
+            let mut out = ctx.end_pass();
+            // No renderer here to apply font/texture uploads.
+            out.textures_delta.clear();
 
             // Count button frames per distinct y coordinate.
             let mut rows: std::collections::BTreeMap<i64, usize> = Default::default();
