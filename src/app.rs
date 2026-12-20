@@ -28,7 +28,7 @@ use wayland_client::{
 };
 
 use crate::dbus::GuiCommand;
-use crate::truchet::{Pattern, Rect};
+use carlson_wallpaper::truchet::{Pattern, Rect};
 
 /// Namespace used by niri's `layer-rule` matching (e.g. for
 /// `place-within-backdrop`).

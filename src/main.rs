@@ -27,14 +27,13 @@ mod app;
 mod args;
 mod dbus;
 mod gui_manager;
-mod png;
 mod timerfd;
-mod truchet;
 
 use app::App;
 use args::Args;
 use std::sync::{Arc, Mutex};
 use carlson_wallpaper::settings::{ScheduleType, Settings};
+use carlson_wallpaper::{png, truchet};
 use dbus::GuiCommand;
 use timerfd::{drain_timerfd, make_poll_timerfd, make_timerfd};
 

@@ -29,7 +29,7 @@
 //! background colour.
 //!
 //! Only Carlson's fifteen Figure 7 motifs are used (`CARLSON_MOTIFS`, shared
-//! with the Settings GUI via `carlson_wallpaper::settings`). The package can
+//! with the Settings GUI via `settings`). The package can
 //! generate 24 matchings and there are 105 perfect matchings in all, but the
 //! paper deliberately restricts itself to the fourteen whose internal
 //! connections do not cross, plus the `+` tile. Quarter-turn rotations of the
@@ -42,7 +42,7 @@ const SHEET_FG: u32 = 0xFF_00_00_00;
 const SHEET_TILE_BG: u32 = 0xFF_FF_FF_FF;
 const SHEET_CANVAS_BG: u32 = 0xFF_80_80_80;
 
-use carlson_wallpaper::settings::{CARLSON_MOTIFS, Config, Gradient};
+use crate::settings::{CARLSON_MOTIFS, Config, Gradient};
 
 type Pt = (f64, f64);
 
@@ -809,7 +809,7 @@ pub fn sheet() -> (usize, usize, Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::{MotifPicker, Pattern, Rng, CARLSON_MOTIFS};
-    use carlson_wallpaper::settings::{Config, CARLSON_MOTIF_NAMES};
+    use crate::settings::{Config, CARLSON_MOTIF_NAMES};
 
     fn canonical(m: &[(usize, usize)]) -> Vec<(usize, usize)> {
         let mut v: Vec<_> = m.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();
