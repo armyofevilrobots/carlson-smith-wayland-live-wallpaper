@@ -184,7 +184,12 @@ impl App {
             let full = pattern.downsample_full();
             s.canvas = full;
             s.pattern = Some(pattern);
-            let rects = [Rect { x: 0, y: 0, w: s.width, h: s.height }];
+            let rects = [Rect {
+                x: 0,
+                y: 0,
+                w: s.width,
+                h: s.height,
+            }];
             Self::commit_surface_canvas(&mut self.pool, s, &rects);
         }
     }
@@ -196,8 +201,12 @@ impl App {
             return;
         }
         for s in &mut self.surfaces {
-            let Some(pattern) = s.pattern.as_mut() else { continue; };
-            if s.buffer.is_none() || s.canvas.is_empty() { continue; }
+            let Some(pattern) = s.pattern.as_mut() else {
+                continue;
+            };
+            if s.buffer.is_none() || s.canvas.is_empty() {
+                continue;
+            }
             let rects = pattern.resorb(count);
             if rects.is_empty() {
                 continue;
@@ -215,8 +224,12 @@ impl App {
             return;
         }
         for s in &mut self.surfaces {
-            let Some(pattern) = s.pattern.as_mut() else { continue; };
-            if s.buffer.is_none() || s.canvas.is_empty() { continue; }
+            let Some(pattern) = s.pattern.as_mut() else {
+                continue;
+            };
+            if s.buffer.is_none() || s.canvas.is_empty() {
+                continue;
+            }
             let rects = pattern.mutate(count);
             if rects.is_empty() {
                 continue;
@@ -233,8 +246,12 @@ impl App {
             return;
         }
         for s in &mut self.surfaces {
-            let Some(pattern) = s.pattern.as_mut() else { continue; };
-            if s.buffer.is_none() || s.canvas.is_empty() { continue; }
+            let Some(pattern) = s.pattern.as_mut() else {
+                continue;
+            };
+            if s.buffer.is_none() || s.canvas.is_empty() {
+                continue;
+            }
             let rects = pattern.rotate(count);
             if rects.is_empty() {
                 continue;
@@ -250,7 +267,10 @@ impl App {
     fn commit_surface_canvas(pool: &mut SlotPool, s: &mut SurfaceState, rects: &[Rect]) {
         let stride = (s.width * 4) as i32;
         let (new_buf, canvas) = match pool.create_buffer(
-            s.width as i32, s.height as i32, stride, wl_shm::Format::Argb8888,
+            s.width as i32,
+            s.height as i32,
+            stride,
+            wl_shm::Format::Argb8888,
         ) {
             Ok(v) => v,
             Err(e) => {
@@ -400,7 +420,8 @@ impl OutputHandler for App {
 
 impl LayerShellHandler for App {
     fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, layer: &LayerSurface) {
-        self.surfaces.retain(|s| s.layer.wl_surface() != layer.wl_surface());
+        self.surfaces
+            .retain(|s| s.layer.wl_surface() != layer.wl_surface());
     }
 
     fn configure(
@@ -425,13 +446,17 @@ impl LayerShellHandler for App {
             return;
         };
         let stride = (w * 4) as i32;
-        let (buffer, canvas) = match self.pool.create_buffer(w as i32, h as i32, stride, wl_shm::Format::Argb8888) {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("failed to create shm buffer: {e}");
-                return;
-            }
-        };
+        let (buffer, canvas) =
+            match self
+                .pool
+                .create_buffer(w as i32, h as i32, stride, wl_shm::Format::Argb8888)
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("failed to create shm buffer: {e}");
+                    return;
+                }
+            };
         let pattern = Pattern::new(w, h, self.cfg);
         let full = pattern.downsample_full();
         canvas.copy_from_slice(&full);
@@ -486,7 +511,8 @@ impl SeatHandler for App {
             }
         }
     }
-    fn remove_seat(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _seat: wl_seat::WlSeat) {}
+    fn remove_seat(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _seat: wl_seat::WlSeat) {
+    }
 }
 
 impl KeyboardHandler for App {

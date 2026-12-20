@@ -185,7 +185,10 @@ impl Args {
         // Default: a sibling of this daemon binary (both are installed together).
         std::env::current_exe()
             .ok()
-            .and_then(|p| p.parent().map(|d| d.join("carlson-smith-wallpaper-settings")))
+            .and_then(|p| {
+                p.parent()
+                    .map(|d| d.join("carlson-smith-wallpaper-settings"))
+            })
             .unwrap_or_else(|| PathBuf::from("carlson-smith-wallpaper-settings"))
     }
 

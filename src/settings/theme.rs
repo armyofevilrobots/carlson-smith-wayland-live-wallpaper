@@ -505,7 +505,10 @@ fn hex_rgb(s: &str) -> Option<u32> {
 }
 
 fn role(pairs: &[(&str, &str)], role: &str) -> Option<u32> {
-    pairs.iter().find(|(r, _)| *r == role).and_then(|(_, h)| hex_rgb(h))
+    pairs
+        .iter()
+        .find(|(r, _)| *r == role)
+        .and_then(|(_, h)| hex_rgb(h))
 }
 
 fn rgb_lum(c: u32) -> f32 {
@@ -517,7 +520,11 @@ fn rgb_lum(c: u32) -> f32 {
 fn rgb_shift(c: u32, amt: f32) -> u32 {
     let f = |v: u32| {
         let v = v as f32;
-        let out = if amt >= 0.0 { v + (255.0 - v) * amt } else { v * (1.0 + amt) };
+        let out = if amt >= 0.0 {
+            v + (255.0 - v) * amt
+        } else {
+            v * (1.0 + amt)
+        };
         out.round().clamp(0.0, 255.0) as u32
     };
     (f((c >> 16) & 0xFF) << 16) | (f((c >> 8) & 0xFF) << 8) | f(c & 0xFF)
@@ -570,7 +577,9 @@ pub fn resolve_palette(theme: Option<&str>) -> PaletteColors {
         .map(|(_, pairs)| *pairs)
         .unwrap_or(&[]);
 
-    let background = role(pairs, "background").or_else(|| role(pairs, "surface")).unwrap_or(FALLBACK_BG);
+    let background = role(pairs, "background")
+        .or_else(|| role(pairs, "surface"))
+        .unwrap_or(FALLBACK_BG);
     let dark = rgb_lum(background) < 0.5;
 
     let surface = role(pairs, "surface").unwrap_or(background);
@@ -580,10 +589,8 @@ pub fn resolve_palette(theme: Option<&str>) -> PaletteColors {
             .unwrap_or(if dark { 0xFF_FF_FF } else { 0x00_00_00 }),
         surface,
     );
-    let background_text = ensure_text_contrast(
-        role(pairs, "backgroundText").unwrap_or(text),
-        background,
-    );
+    let background_text =
+        ensure_text_contrast(role(pairs, "backgroundText").unwrap_or(text), background);
 
     let container = role(pairs, "surfaceContainer").unwrap_or(surface);
     let variant = role(pairs, "surfaceVariant").unwrap_or(container);
@@ -596,8 +603,7 @@ pub fn resolve_palette(theme: Option<&str>) -> PaletteColors {
     let container_highest = role(pairs, "surfaceContainerHighest")
         .unwrap_or(rgb_shift(container_high, if dark { 0.08 } else { -0.08 }));
 
-    let primary = role(pairs, "primary")
-        .unwrap_or(if dark { 0x81_A1_C1 } else { 0x3B_6E_A8 });
+    let primary = role(pairs, "primary").unwrap_or(if dark { 0x81_A1_C1 } else { 0x3B_6E_A8 });
     let outline = role(pairs, "outline").unwrap_or(rgb_mix(text, surface, 0.45));
     let warning = role(pairs, "warning").unwrap_or(if dark { 0xD0_87_70 } else { 0xAC_44_26 });
     let error = role(pairs, "error").unwrap_or(if dark { 0xBF_61_6A } else { 0x99_32_4B });
@@ -641,7 +647,11 @@ mod tests {
                 p.surface
             );
             // Widget fills must separate from the surface.
-            for (label, fill) in [("rest", p.widget_rest), ("hover", p.widget_hover), ("active", p.widget_active)] {
+            for (label, fill) in [
+                ("rest", p.widget_rest),
+                ("hover", p.widget_hover),
+                ("active", p.widget_active),
+            ] {
                 assert!(
                     (rgb_lum(fill) - rgb_lum(p.surface)).abs() > 0.05,
                     "{name}: {label} fill {:06x} too close to surface {:06x}",
@@ -654,19 +664,27 @@ mod tests {
 
     #[test]
     fn registry_and_theme_arg_names_agree() {
-        let arg_names: std::collections::HashSet<String> = <ThemeArg as clap::ValueEnum>::value_variants()
-            .iter()
-            .map(|&t| theme_name(t))
-            .collect();
+        let arg_names: std::collections::HashSet<String> =
+            <ThemeArg as clap::ValueEnum>::value_variants()
+                .iter()
+                .map(|&t| theme_name(t))
+                .collect();
         let mut count = 0;
         for (name, _) in REGISTRY_PALETTES {
             if *name == "default" {
                 continue;
             }
-            assert!(arg_names.contains(*name), "palette without a ThemeArg variant: {name}");
+            assert!(
+                arg_names.contains(*name),
+                "palette without a ThemeArg variant: {name}"
+            );
             count += 1;
         }
-        assert_eq!(count, arg_names.len(), "ThemeArg variants without a palette");
+        assert_eq!(
+            count,
+            arg_names.len(),
+            "ThemeArg variants without a palette"
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! The Settings window UI, drawn inside the eframe root viewport.
 
-use carlson_wallpaper::settings::{Settings, CARLSON_MOTIF_GROUPS, CARLSON_MOTIF_NAMES};use eframe::egui;
+use carlson_wallpaper::settings::{Settings, CARLSON_MOTIF_GROUPS, CARLSON_MOTIF_NAMES};
+use eframe::egui;
 
 /// Build the settings UI inside the root viewport's `ui`.
 /// Returns (settings_changed, close_requested).
@@ -53,7 +54,9 @@ pub fn show(
             });
 
             // Foreground / background colors --------------------------------
-            let (fg, bg) = settings.resolve_colors().unwrap_or((0xFF000000, 0xFF22304F));
+            let (fg, bg) = settings
+                .resolve_colors()
+                .unwrap_or((0xFF000000, 0xFF22304F));
             ui.horizontal(|ui| {
                 ui.label("Foreground");
                 let mut c = [(fg >> 16) as u8, (fg >> 8) as u8, fg as u8];
@@ -180,7 +183,10 @@ pub fn show(
                     changed |= exclude_grid(ui, settings, tiles);
                 });
 
-            if ui.checkbox(&mut settings.debug_tiles, "Debug tile borders").changed() {
+            if ui
+                .checkbox(&mut settings.debug_tiles, "Debug tile borders")
+                .changed()
+            {
                 changed = true;
             }
 
@@ -199,7 +205,6 @@ pub fn show(
 
     (changed, close)
 }
-
 
 /// The exclusion thumbnails, one row per tile family (frowns, T-junctions,
 /// slash/backslash, bars, then the rest). Returns true if an exclusion changed.
@@ -235,8 +240,8 @@ fn exclude_grid(ui: &mut egui::Ui, settings: &mut Settings, tiles: &[egui::Textu
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::show;
+    use super::*;
     use carlson_wallpaper::settings::Settings;
 
     /// The exclusion thumbnails must be laid out one tile family per row:

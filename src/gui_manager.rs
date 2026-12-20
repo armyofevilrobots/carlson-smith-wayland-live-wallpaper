@@ -36,7 +36,11 @@ pub struct GuiManager {
 impl GuiManager {
     pub fn spawn(settings_bin: PathBuf, rx: Receiver<GuiCommand>) {
         std::thread::spawn(move || {
-            let mut manager = Self { settings_bin, rx, children: Vec::new() };
+            let mut manager = Self {
+                settings_bin,
+                rx,
+                children: Vec::new(),
+            };
             manager.run();
         });
     }

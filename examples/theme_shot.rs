@@ -36,7 +36,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let theme = &args[1];
     let out = &args[2];
-    let num = |i: usize, default: usize| args.get(i).and_then(|v| v.parse().ok()).unwrap_or(default);
+    let num =
+        |i: usize, default: usize| args.get(i).and_then(|v| v.parse().ok()).unwrap_or(default);
     let (pw, ph) = (num(3, 1024), num(4, 768));
     let (uw, uh) = (num(5, 420), num(6, 620));
 
@@ -94,11 +95,19 @@ fn motif_tiles(ctx: &egui::Context, palette: &PaletteColors) -> Vec<egui::Textur
     (0..carlson_wallpaper::settings::CARLSON_MOTIF_NAMES.len())
         .map(|motif| {
             let (w, h, shm) = carlson_wallpaper::truchet::tile_shm(
-                motif, 40, palette.surface, palette.background, false,
+                motif,
+                40,
+                palette.surface,
+                palette.background,
+                false,
             );
             let rgba = carlson_wallpaper::png::from_shm(&shm);
             let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
-            ctx.load_texture(format!("motif-{motif}"), image, egui::TextureOptions::LINEAR)
+            ctx.load_texture(
+                format!("motif-{motif}"),
+                image,
+                egui::TextureOptions::LINEAR,
+            )
         })
         .collect()
 }
@@ -138,7 +147,16 @@ fn render_settings_ui(theme: &str, w: usize, h: usize) -> Result<Vec<u8>, String
         let ppp = full.pixels_per_point;
         let clipped = ctx.tessellate(full.shapes, ppp);
         let mut textures_delta = full.textures_delta;
-        renderer.paint(w as u32, h as u32, ppp, &clipped, &mut textures_delta, &mut rgba).ok_or("paint failed")?;
+        renderer
+            .paint(
+                w as u32,
+                h as u32,
+                ppp,
+                &clipped,
+                &mut textures_delta,
+                &mut rgba,
+            )
+            .ok_or("paint failed")?;
     }
     Ok(rgba)
 }
@@ -157,9 +175,14 @@ struct HeadlessRenderer {
 
 impl HeadlessRenderer {
     fn new() -> Option<Self> {
-        let egl = unsafe { khronos_egl::DynamicInstance::<khronos_egl::EGL1_5>::load_required() }.ok()?;
+        let egl =
+            unsafe { khronos_egl::DynamicInstance::<khronos_egl::EGL1_5>::load_required() }.ok()?;
         let display = match unsafe {
-            egl.get_platform_display(0x31DD /* SURFACELESS_MESA */, khronos_egl::DEFAULT_DISPLAY, &[khronos_egl::ATTRIB_NONE])
+            egl.get_platform_display(
+                0x31DD, /* SURFACELESS_MESA */
+                khronos_egl::DEFAULT_DISPLAY,
+                &[khronos_egl::ATTRIB_NONE],
+            )
         } {
             Ok(d) => d,
             Err(_) => unsafe { egl.get_display(khronos_egl::DEFAULT_DISPLAY) }?,
@@ -167,31 +190,70 @@ impl HeadlessRenderer {
         egl.initialize(display).ok()?;
         egl.bind_api(khronos_egl::OPENGL_ES_API).ok()?;
         let config = egl
-            .choose_first_config(display, &[
-                khronos_egl::SURFACE_TYPE, khronos_egl::PBUFFER_BIT,
-                khronos_egl::RENDERABLE_TYPE, khronos_egl::OPENGL_ES2_BIT,
-                khronos_egl::RED_SIZE, 8, khronos_egl::GREEN_SIZE, 8,
-                khronos_egl::BLUE_SIZE, 8, khronos_egl::ALPHA_SIZE, 8,
-                khronos_egl::NONE,
-            ])
+            .choose_first_config(
+                display,
+                &[
+                    khronos_egl::SURFACE_TYPE,
+                    khronos_egl::PBUFFER_BIT,
+                    khronos_egl::RENDERABLE_TYPE,
+                    khronos_egl::OPENGL_ES2_BIT,
+                    khronos_egl::RED_SIZE,
+                    8,
+                    khronos_egl::GREEN_SIZE,
+                    8,
+                    khronos_egl::BLUE_SIZE,
+                    8,
+                    khronos_egl::ALPHA_SIZE,
+                    8,
+                    khronos_egl::NONE,
+                ],
+            )
             .ok()
             .flatten()?;
         let pbuffer = egl
-            .create_pbuffer_surface(display, config, &[khronos_egl::WIDTH, 1, khronos_egl::HEIGHT, 1, khronos_egl::NONE])
+            .create_pbuffer_surface(
+                display,
+                config,
+                &[
+                    khronos_egl::WIDTH,
+                    1,
+                    khronos_egl::HEIGHT,
+                    1,
+                    khronos_egl::NONE,
+                ],
+            )
             .ok()?;
         let context = egl
-            .create_context(display, config, None, &[khronos_egl::CONTEXT_CLIENT_VERSION, 2, khronos_egl::NONE])
+            .create_context(
+                display,
+                config,
+                None,
+                &[khronos_egl::CONTEXT_CLIENT_VERSION, 2, khronos_egl::NONE],
+            )
             .ok()?;
-        egl.make_current(display, Some(pbuffer), Some(pbuffer), Some(context)).ok()?;
+        egl.make_current(display, Some(pbuffer), Some(pbuffer), Some(context))
+            .ok()?;
 
         let gl = std::sync::Arc::new(unsafe {
             egui_glow::glow::Context::from_loader_function(|name| {
-                egl.get_proc_address(name).map(|f| f as *const std::ffi::c_void).unwrap_or(std::ptr::null())
+                egl.get_proc_address(name)
+                    .map(|f| f as *const std::ffi::c_void)
+                    .unwrap_or(std::ptr::null())
             })
         });
         let painter = egui_glow::Painter::new(gl.clone(), "", None, false).ok()?;
         let (fbo, tex) = unsafe { create_fbo(&gl, 1, 1) }?;
-        Some(Self { egl, display, _pbuffer: pbuffer, context, gl, painter, fbo, tex, size: (1, 1) })
+        Some(Self {
+            egl,
+            display,
+            _pbuffer: pbuffer,
+            context,
+            gl,
+            painter,
+            fbo,
+            tex,
+            size: (1, 1),
+        })
     }
 
     fn paint(
@@ -209,8 +271,15 @@ impl HeadlessRenderer {
             unsafe {
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.tex));
                 gl.tex_image_2d(
-                    glow::TEXTURE_2D, 0, glow::RGBA as i32, w as i32, h as i32, 0,
-                    glow::RGBA, glow::UNSIGNED_BYTE, egui_glow::glow::PixelUnpackData::Slice(None),
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA as i32,
+                    w as i32,
+                    h as i32,
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    egui_glow::glow::PixelUnpackData::Slice(None),
                 );
                 gl.bind_texture(glow::TEXTURE_2D, None);
             }
@@ -224,13 +293,19 @@ impl HeadlessRenderer {
             gl.clear_color(0.0, 0.0, 0.0, 0.0);
             gl.clear(glow::COLOR_BUFFER_BIT);
         }
-        self.painter.paint_and_update_textures([w, h], ppp, primitives, textures_delta);
+        self.painter
+            .paint_and_update_textures([w, h], ppp, primitives, textures_delta);
 
         let mut raw = vec![0u8; (w * h * 4) as usize];
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
             gl.read_pixels(
-                0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE,
+                0,
+                0,
+                w as i32,
+                h as i32,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
                 glow::PixelPackData::Slice(Some(&mut raw)),
             );
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
@@ -283,18 +358,47 @@ unsafe fn create_fbo(
     let tex = gl.create_texture().ok()?;
     gl.bind_texture(glow::TEXTURE_2D, Some(tex));
     gl.tex_image_2d(
-        glow::TEXTURE_2D, 0, glow::RGBA as i32, w as i32, h as i32, 0,
-        glow::RGBA, glow::UNSIGNED_BYTE, egui_glow::glow::PixelUnpackData::Slice(None),
+        glow::TEXTURE_2D,
+        0,
+        glow::RGBA as i32,
+        w as i32,
+        h as i32,
+        0,
+        glow::RGBA,
+        glow::UNSIGNED_BYTE,
+        egui_glow::glow::PixelUnpackData::Slice(None),
     );
-    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
-    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
-    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
-    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+    gl.tex_parameter_i32(
+        glow::TEXTURE_2D,
+        glow::TEXTURE_MIN_FILTER,
+        glow::LINEAR as i32,
+    );
+    gl.tex_parameter_i32(
+        glow::TEXTURE_2D,
+        glow::TEXTURE_MAG_FILTER,
+        glow::LINEAR as i32,
+    );
+    gl.tex_parameter_i32(
+        glow::TEXTURE_2D,
+        glow::TEXTURE_WRAP_S,
+        glow::CLAMP_TO_EDGE as i32,
+    );
+    gl.tex_parameter_i32(
+        glow::TEXTURE_2D,
+        glow::TEXTURE_WRAP_T,
+        glow::CLAMP_TO_EDGE as i32,
+    );
     gl.bind_texture(glow::TEXTURE_2D, None);
 
     let fbo = gl.create_framebuffer().ok()?;
     gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-    gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
+    gl.framebuffer_texture_2d(
+        glow::FRAMEBUFFER,
+        glow::COLOR_ATTACHMENT0,
+        glow::TEXTURE_2D,
+        Some(tex),
+        0,
+    );
     let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
     gl.bind_framebuffer(glow::FRAMEBUFFER, None);
     if status != glow::FRAMEBUFFER_COMPLETE {

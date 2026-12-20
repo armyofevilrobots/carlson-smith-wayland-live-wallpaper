@@ -37,9 +37,8 @@ impl SettingsApp {
     fn apply_theme(&mut self) {
         // Match the egui colorscheme to the theme name, using the theme's full
         // registry palette (not just the pattern's fg/bg pair).
-        let palette = carlson_wallpaper::settings::theme::resolve_palette(
-            self.settings.theme.as_deref(),
-        );
+        let palette =
+            carlson_wallpaper::settings::theme::resolve_palette(self.settings.theme.as_deref());
         if self.last_colors != Some(palette.surface) {
             self.last_colors = Some(palette.surface);
             self.ctx.set_visuals(visuals_for(&palette));
@@ -48,10 +47,10 @@ impl SettingsApp {
 
     /// (Re)build the motif thumbnails when the theme's pattern colors change.
     fn update_tiles(&mut self) {
-        let (fg, bg) = self
-            .settings
-            .resolve_colors()
-            .unwrap_or((carlson_wallpaper::settings::DEFAULT_FG, carlson_wallpaper::settings::DEFAULT_BG));
+        let (fg, bg) = self.settings.resolve_colors().unwrap_or((
+            carlson_wallpaper::settings::DEFAULT_FG,
+            carlson_wallpaper::settings::DEFAULT_BG,
+        ));
         if self.tiles_colors == Some((fg, bg)) && !self.tiles.is_empty() {
             return;
         }

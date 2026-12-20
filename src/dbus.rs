@@ -19,7 +19,9 @@ pub const DAEMON_BUS_NAME: &str = "org.carlsonsmith.Wallpaper";
 pub const DAEMON_OBJECT_PATH: &str = "/org/carlsonsmith/Wallpaper";
 pub const DAEMON_INTERFACE: &str = "org.carlsonsmith.Wallpaper.Control";
 
-pub use {DAEMON_BUS_NAME as BUS_NAME, DAEMON_INTERFACE as INTERFACE, DAEMON_OBJECT_PATH as OBJECT_PATH};
+pub use {
+    DAEMON_BUS_NAME as BUS_NAME, DAEMON_INTERFACE as INTERFACE, DAEMON_OBJECT_PATH as OBJECT_PATH,
+};
 
 struct ControlInterface {
     tx: Sender<GuiCommand>,
@@ -67,7 +69,8 @@ pub fn spawn_service(tx: Sender<GuiCommand>, shared: Arc<Mutex<Settings>>) {
         let result = (|| -> zbus::Result<()> {
             let conn = zbus::blocking::Connection::session()?;
             conn.request_name(BUS_NAME)?;
-            conn.object_server().at(OBJECT_PATH, ControlInterface { tx, shared })?;
+            conn.object_server()
+                .at(OBJECT_PATH, ControlInterface { tx, shared })?;
             // Keep the connection (and its internal executor) alive forever so
             // incoming method calls keep being dispatched.
             loop {

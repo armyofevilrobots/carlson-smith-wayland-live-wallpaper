@@ -47,13 +47,9 @@ pub fn fetch_daemon_config() -> Option<Settings> {
     if !owns_bus(&conn, DAEMON_BUS_NAME) {
         return None;
     }
-    let proxy = zbus::blocking::Proxy::new(
-        &conn,
-        DAEMON_BUS_NAME,
-        DAEMON_OBJECT_PATH,
-        DAEMON_INTERFACE,
-    )
-    .ok()?;
+    let proxy =
+        zbus::blocking::Proxy::new(&conn, DAEMON_BUS_NAME, DAEMON_OBJECT_PATH, DAEMON_INTERFACE)
+            .ok()?;
     let reply = proxy.call_method("GetEffectiveConfig", &()).ok()?;
     let body: String = reply.body().deserialize().ok()?;
     Settings::from_toml_str(&body)
@@ -75,7 +71,8 @@ pub fn spawn_service(ctx: egui::Context) {
         let result = (|| -> zbus::Result<()> {
             let conn = zbus::blocking::Connection::session()?;
             conn.request_name(GUI_BUS_NAME)?;
-            conn.object_server().at(GUI_OBJECT_PATH, CloseInterface { ctx })?;
+            conn.object_server()
+                .at(GUI_OBJECT_PATH, CloseInterface { ctx })?;
             // Keep the connection (and its internal executor) alive forever.
             loop {
                 std::thread::park();

@@ -104,7 +104,9 @@ pub fn parse_color(s: &str) -> Result<u32, String> {
     } else {
         let hex = s.strip_prefix('#').unwrap_or(s);
         if hex.len() != 6 {
-            return Err(format!("unknown color '{s}' (use #rrggbb or a named color)"));
+            return Err(format!(
+                "unknown color '{s}' (use #rrggbb or a named color)"
+            ));
         }
         u32::from_str_radix(hex, 16).map_err(|_| format!("invalid hex color '{s}'"))?
     };
@@ -116,21 +118,21 @@ pub fn parse_color(s: &str) -> Result<u32, String> {
 /// is deliberately excluded; colour inverses are produced at render time by
 /// parity, not by extra motifs.
 pub const CARLSON_MOTIFS: &[&[(usize, usize)]] = &[
-    &[(1, 2), (3, 4), (5, 6), (7, 8)],  // +.
-    &[(1, 2), (3, 4), (5, 8), (6, 7)],  // fnw
-    &[(1, 2), (3, 6), (4, 5), (7, 8)],  // fne
-    &[(1, 2), (3, 8), (4, 5), (6, 7)],  // tn
-    &[(1, 2), (3, 8), (4, 7), (5, 6)],  // -
-    &[(1, 4), (2, 3), (5, 6), (7, 8)],  // fse
-    &[(1, 4), (2, 3), (5, 8), (6, 7)],  // /
-    &[(1, 6), (2, 3), (4, 5), (7, 8)],  // te
-    &[(1, 6), (2, 5), (3, 4), (7, 8)],  // |
-    &[(1, 6), (2, 5), (3, 8), (4, 7)],  // +
-    &[(1, 8), (2, 3), (4, 5), (6, 7)],  // x.
-    &[(1, 8), (2, 3), (4, 7), (5, 6)],  // ts
-    &[(1, 8), (2, 5), (3, 4), (6, 7)],  // tw
-    &[(1, 8), (2, 7), (3, 4), (5, 6)],  // fsw
-    &[(1, 8), (2, 7), (3, 6), (4, 5)],  // \
+    &[(1, 2), (3, 4), (5, 6), (7, 8)], // +.
+    &[(1, 2), (3, 4), (5, 8), (6, 7)], // fnw
+    &[(1, 2), (3, 6), (4, 5), (7, 8)], // fne
+    &[(1, 2), (3, 8), (4, 5), (6, 7)], // tn
+    &[(1, 2), (3, 8), (4, 7), (5, 6)], // -
+    &[(1, 4), (2, 3), (5, 6), (7, 8)], // fse
+    &[(1, 4), (2, 3), (5, 8), (6, 7)], // /
+    &[(1, 6), (2, 3), (4, 5), (7, 8)], // te
+    &[(1, 6), (2, 5), (3, 4), (7, 8)], // |
+    &[(1, 6), (2, 5), (3, 8), (4, 7)], // +
+    &[(1, 8), (2, 3), (4, 5), (6, 7)], // x.
+    &[(1, 8), (2, 3), (4, 7), (5, 6)], // ts
+    &[(1, 8), (2, 5), (3, 4), (6, 7)], // tw
+    &[(1, 8), (2, 7), (3, 4), (5, 6)], // fsw
+    &[(1, 8), (2, 7), (3, 6), (4, 5)], // \
 ];
 
 /// The contact-sheet names, in the same order as `CARLSON_MOTIFS`.
@@ -149,14 +151,17 @@ pub fn motif_index(name: &str) -> Option<usize> {
 pub const CARLSON_MOTIF_GROUPS: [&[usize]; 5] = [
     &[1, 2, 5, 13],  // fnw, fne, fse, fsw
     &[3, 7, 11, 12], // tn, te, ts, tw
-    &[6, 14],       // /, \
-    &[4, 8],        // -, |
-    &[0, 9, 10],    // +., +, x.
+    &[6, 14],        // /, \
+    &[4, 8],         // -, |
+    &[0, 9, 10],     // +., +, x.
 ];
 
 /// Motif indices in display order (groups flattened).
 pub fn motif_display_order() -> Vec<usize> {
-    CARLSON_MOTIF_GROUPS.iter().flat_map(|g| g.iter().copied()).collect()
+    CARLSON_MOTIF_GROUPS
+        .iter()
+        .flat_map(|g| g.iter().copied())
+        .collect()
 }
 
 /// Where the Settings window was last placed, per output, plus last-used output.
@@ -272,7 +277,10 @@ impl Settings {
             Ok(text) => match toml::from_str::<Settings>(&text) {
                 Ok(s) => s,
                 Err(e) => {
-                    eprintln!("warning: could not parse {}: {e}; using defaults", path.display());
+                    eprintln!(
+                        "warning: could not parse {}: {e}; using defaults",
+                        path.display()
+                    );
                     Self::default()
                 }
             },
@@ -283,7 +291,10 @@ impl Settings {
     /// Atomically write the settings to disk (temp file + rename).
     pub fn save(&self) -> std::io::Result<()> {
         let Some(dir) = config_dir() else {
-            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no config dir"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no config dir",
+            ));
         };
         std::fs::create_dir_all(&dir)?;
         let path = dir.join("config.toml");
@@ -432,10 +443,9 @@ mod tests {
 
     #[test]
     fn old_position_fields_are_ignored_gracefully() {
-        let s: Settings = toml::from_str(
-            "[gui]\nlast_output = \"DP-1\"\n\n[gui.positions]\nDP-1 = [1.0, 2.0]\n",
-        )
-        .unwrap();
+        let s: Settings =
+            toml::from_str("[gui]\nlast_output = \"DP-1\"\n\n[gui.positions]\nDP-1 = [1.0, 2.0]\n")
+                .unwrap();
         assert_eq!(s.gui.last_output.as_deref(), Some("DP-1"));
         assert_eq!(s.gui.size, None);
     }
@@ -468,11 +478,11 @@ mod tests {
         for group in CARLSON_MOTIF_GROUPS {
             let names: Vec<&str> = group.iter().map(|&i| CARLSON_MOTIF_NAMES[i]).collect();
             assert!(
-                names.iter().all(|n| n.starts_with('f')) ||
-                names.iter().all(|n| n.starts_with('t')) ||
-                names.iter().all(|n| *n == "/" || *n == "\\") ||
-                names.iter().all(|n| *n == "-" || *n == "|") ||
-                names.iter().all(|n| ["+.", "+", "x."].contains(n)),
+                names.iter().all(|n| n.starts_with('f'))
+                    || names.iter().all(|n| n.starts_with('t'))
+                    || names.iter().all(|n| *n == "/" || *n == "\\")
+                    || names.iter().all(|n| *n == "-" || *n == "|")
+                    || names.iter().all(|n| ["+.", "+", "x."].contains(n)),
                 "mixed family in group {names:?}"
             );
         }

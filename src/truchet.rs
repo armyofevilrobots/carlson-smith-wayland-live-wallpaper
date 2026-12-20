@@ -42,7 +42,7 @@ const SHEET_FG: u32 = 0xFF_00_00_00;
 const SHEET_TILE_BG: u32 = 0xFF_FF_FF_FF;
 const SHEET_CANVAS_BG: u32 = 0xFF_80_80_80;
 
-use crate::settings::{CARLSON_MOTIFS, Config, Gradient};
+use crate::settings::{Config, Gradient, CARLSON_MOTIFS};
 
 type Pt = (f64, f64);
 
@@ -71,21 +71,26 @@ impl TileState {
         base >> self.depth
     }
     fn rect(&self, base: usize) -> Rect {
-        Rect { x: self.x, y: self.y, w: self.size(base), h: self.size(base) }
+        Rect {
+            x: self.x,
+            y: self.y,
+            w: self.size(base),
+            h: self.size(base),
+        }
     }
 }
 
 /// The 8 edge connection points: (x, y, inward tangent x, inward tangent y)
 /// in unit-square coordinates, for points 1..8.
 const POINTS: [(f64, f64, f64, f64); 8] = [
-    (1.0 / 3.0, 0.0, 0.0, 1.0),        // 1 top
-    (2.0 / 3.0, 0.0, 0.0, 1.0),        // 2 top
-    (1.0, 1.0 / 3.0, -1.0, 0.0),       // 3 right
-    (1.0, 2.0 / 3.0, -1.0, 0.0),       // 4 right
-    (2.0 / 3.0, 1.0, 0.0, -1.0),       // 5 bottom
-    (1.0 / 3.0, 1.0, 0.0, -1.0),       // 6 bottom
-    (0.0, 2.0 / 3.0, 1.0, 0.0),        // 7 left
-    (0.0, 1.0 / 3.0, 1.0, 0.0),        // 8 left
+    (1.0 / 3.0, 0.0, 0.0, 1.0),  // 1 top
+    (2.0 / 3.0, 0.0, 0.0, 1.0),  // 2 top
+    (1.0, 1.0 / 3.0, -1.0, 0.0), // 3 right
+    (1.0, 2.0 / 3.0, -1.0, 0.0), // 4 right
+    (2.0 / 3.0, 1.0, 0.0, -1.0), // 5 bottom
+    (1.0 / 3.0, 1.0, 0.0, -1.0), // 6 bottom
+    (0.0, 2.0 / 3.0, 1.0, 0.0),  // 7 left
+    (0.0, 1.0 / 3.0, 1.0, 0.0),  // 8 left
 ];
 
 /// Deterministic PRNG (splitmix64) so the pattern is stable per resolution.
@@ -125,13 +130,22 @@ impl MotifPicker {
             .filter(|&i| excluded & (1u16 << i) == 0)
             .collect();
         assert!(!allowed.is_empty(), "all Carlson motifs were excluded");
-        Self { allowed, deck: Vec::new(), pos: 0 }
+        Self {
+            allowed,
+            deck: Vec::new(),
+            pos: 0,
+        }
     }
 
     /// A random allowed motif other than `current`, uniform over the allowed
     /// set (returns `current` unchanged if it is the only allowed motif).
     fn random_other(&self, rng: &mut Rng, current: u8) -> u8 {
-        let choices: Vec<u8> = self.allowed.iter().copied().filter(|&m| m != current).collect();
+        let choices: Vec<u8> = self
+            .allowed
+            .iter()
+            .copied()
+            .filter(|&m| m != current)
+            .collect();
         if choices.is_empty() {
             return current;
         }
@@ -217,8 +231,7 @@ fn arc(p1: Pt, t1: Pt, p2: Pt, t2: Pt) -> Vec<Pt> {
         // Centre on the line through p1 perpendicular to t1, chosen so the
         // circle is also tangent to t2 at p2.
         let n1 = (-t1.1, t1.0);
-        let s = ((p2.0 - p1.0) * t2.0 + (p2.1 - p1.1) * t2.1)
-            / (n1.0 * t2.0 + n1.1 * t2.1);
+        let s = ((p2.0 - p1.0) * t2.0 + (p2.1 - p1.1) * t2.1) / (n1.0 * t2.0 + n1.1 * t2.1);
         (p1.0 + n1.0 * s, p1.1 + n1.1 * s)
     };
     let r = (p1.0 - c.0).hypot(p1.1 - c.1);
@@ -380,7 +393,16 @@ fn draw_tile(
     }
 }
 
-fn draw_tile_border(buf: &mut [u32], w: usize, h: usize, x0: usize, y0: usize, size: usize, color: u32, clip: Clip) {
+fn draw_tile_border(
+    buf: &mut [u32],
+    w: usize,
+    h: usize,
+    x0: usize,
+    y0: usize,
+    size: usize,
+    color: u32,
+    clip: Clip,
+) {
     let cw = w * SS;
     let ch = h * SS;
     let x_start = x0 * SS;
@@ -391,19 +413,23 @@ fn draw_tile_border(buf: &mut [u32], w: usize, h: usize, x0: usize, y0: usize, s
         return;
     }
     let thickness = SS; // 1 output pixel
-    // top/bottom
+                        // top/bottom
     for t in 0..thickness {
         let yt = y_start + t;
         let yb = y_end - 1 - t;
         if yt < y_end && yt >= clip.y0 && yt < clip.y1 {
             let sx = x_start.max(clip.x0);
             let ex = x_end.min(clip.x1);
-            for x in sx..ex { buf[yt * cw + x] = color; }
+            for x in sx..ex {
+                buf[yt * cw + x] = color;
+            }
         }
         if yb < y_end && yb != yt && yb >= clip.y0 && yb < clip.y1 {
             let sx = x_start.max(clip.x0);
             let ex = x_end.min(clip.x1);
-            for x in sx..ex { buf[yb * cw + x] = color; }
+            for x in sx..ex {
+                buf[yb * cw + x] = color;
+            }
         }
     }
     // left/right
@@ -411,8 +437,12 @@ fn draw_tile_border(buf: &mut [u32], w: usize, h: usize, x0: usize, y0: usize, s
         for t in 0..thickness {
             let xl = x_start + t;
             let xr = x_end - 1 - t;
-            if xl < x_end && xl >= clip.x0 && xl < clip.x1 { buf[y * cw + xl] = color; }
-            if xr < x_end && xr != xl && xr >= clip.x0 && xr < clip.x1 { buf[y * cw + xr] = color; }
+            if xl < x_end && xl >= clip.x0 && xl < clip.x1 {
+                buf[y * cw + xl] = color;
+            }
+            if xr < x_end && xr != xl && xr >= clip.x0 && xr < clip.x1 {
+                buf[y * cw + xr] = color;
+            }
         }
     }
 }
@@ -432,7 +462,12 @@ fn expand_clamped(r: Rect, margin: usize, max_w: usize, max_h: usize) -> Rect {
     let y0 = r.y.saturating_sub(margin);
     let x1 = (r.x + r.w + margin).min(max_w);
     let y1 = (r.y + r.h + margin).min(max_h);
-    Rect { x: x0, y: y0, w: x1.saturating_sub(x0), h: y1.saturating_sub(y0) }
+    Rect {
+        x: x0,
+        y: y0,
+        w: x1.saturating_sub(x0),
+        h: y1.saturating_sub(y0),
+    }
 }
 
 fn downsample_rect(buf: &[u32], full_w: usize, rect: Rect, out: &mut [u8]) {
@@ -441,7 +476,12 @@ fn downsample_rect(buf: &[u32], full_w: usize, rect: Rect, out: &mut [u8]) {
         for x in rect.x..rect.x + rect.w {
             let i = (y * 2) * (full_w * 2) + x * 2;
             let mut acc = [0u32; 3];
-            for p in [buf[i], buf[i + 1], buf[i + full_w * 2], buf[i + full_w * 2 + 1]] {
+            for p in [
+                buf[i],
+                buf[i + 1],
+                buf[i + full_w * 2],
+                buf[i + full_w * 2 + 1],
+            ] {
                 acc[0] += p >> 16 & 0xFF;
                 acc[1] += p >> 8 & 0xFF;
                 acc[2] += p & 0xFF;
@@ -472,8 +512,16 @@ fn gradient_factor(
     match gradient {
         Gradient::None => 1.0,
         Gradient::Left | Gradient::Right => {
-            let t = if total_w <= 0.0 { 0.5 } else { (tile_center_x / total_w).clamp(0.0, 1.0) };
-            if gradient == Gradient::Left { 1.0 - t } else { t }
+            let t = if total_w <= 0.0 {
+                0.5
+            } else {
+                (tile_center_x / total_w).clamp(0.0, 1.0)
+            };
+            if gradient == Gradient::Left {
+                1.0 - t
+            } else {
+                t
+            }
         }
         Gradient::Radius | Gradient::RadiusInv => {
             // Ramp linearly with distance from screen centre, normalised so the
@@ -489,7 +537,11 @@ fn gradient_factor(
                 0.0
             } else {
                 let t = (dist / corner).clamp(0.0, 1.0);
-                if gradient == Gradient::Radius { t } else { 1.0 - t }
+                if gradient == Gradient::Radius {
+                    t
+                } else {
+                    1.0 - t
+                }
             }
         }
     }
@@ -544,7 +596,14 @@ impl Pattern {
                     let size = base >> round;
                     let center_x = t.x as f64 + size as f64 / 2.0;
                     let center_y = t.y as f64 + size as f64 / 2.0;
-                    let factor = gradient_factor(cfg.gradient, center_x, center_y, total_w, w as f64, h as f64);
+                    let factor = gradient_factor(
+                        cfg.gradient,
+                        center_x,
+                        center_y,
+                        total_w,
+                        w as f64,
+                        h as f64,
+                    );
                     let p = (cfg.probability * factor).clamp(0.0, 1.0);
                     if rng.next_f64() < p {
                         let s = base >> (round + 1);
@@ -575,15 +634,55 @@ impl Pattern {
         for t in &mut tiles {
             t.rot = (rng.next_u64() & 3) as u8;
         }
-        let full_clip = Clip { x0: 0, y0: 0, x1: cw, y1: ch };
+        let full_clip = Clip {
+            x0: 0,
+            y0: 0,
+            x1: cw,
+            y1: ch,
+        };
         for t in &tiles {
-            draw_tile(&mut buf, w, h, t.x, t.y, t.size(base), t.depth & 1 == 1, t.rot as usize, cfg.fg, cfg.bg, &polys[t.motif as usize], full_clip);
+            draw_tile(
+                &mut buf,
+                w,
+                h,
+                t.x,
+                t.y,
+                t.size(base),
+                t.depth & 1 == 1,
+                t.rot as usize,
+                cfg.fg,
+                cfg.bg,
+                &polys[t.motif as usize],
+                full_clip,
+            );
             if cfg.debug_tiles && t.rotated {
-                draw_tile_border(&mut buf, w, h, t.x, t.y, t.size(base), 0xFFFF0000, full_clip);
+                draw_tile_border(
+                    &mut buf,
+                    w,
+                    h,
+                    t.x,
+                    t.y,
+                    t.size(base),
+                    0xFFFF0000,
+                    full_clip,
+                );
             }
         }
 
-        Self { w, h, cfg: Config { base, passes, ..cfg }, tiles, polys, motif_picker, buf, rng }
+        Self {
+            w,
+            h,
+            cfg: Config {
+                base,
+                passes,
+                ..cfg
+            },
+            tiles,
+            polys,
+            motif_picker,
+            buf,
+            rng,
+        }
     }
 
     pub fn downsample_full(&self) -> Vec<u8> {
@@ -614,9 +713,31 @@ impl Pattern {
         for t in &self.tiles {
             let tr = expand_clamped(t.rect(base), overflow_margin(t.size(base)), self.w, self.h);
             if rects_intersect(tr, rect) {
-                draw_tile(&mut self.buf, self.w, self.h, t.x, t.y, t.size(base), t.depth & 1 == 1, t.rot as usize, self.cfg.fg, self.cfg.bg, &self.polys[t.motif as usize], clip);
+                draw_tile(
+                    &mut self.buf,
+                    self.w,
+                    self.h,
+                    t.x,
+                    t.y,
+                    t.size(base),
+                    t.depth & 1 == 1,
+                    t.rot as usize,
+                    self.cfg.fg,
+                    self.cfg.bg,
+                    &self.polys[t.motif as usize],
+                    clip,
+                );
                 if self.cfg.debug_tiles && t.rotated {
-                    draw_tile_border(&mut self.buf, self.w, self.h, t.x, t.y, t.size(base), 0xFFFF0000, clip);
+                    draw_tile_border(
+                        &mut self.buf,
+                        self.w,
+                        self.h,
+                        t.x,
+                        t.y,
+                        t.size(base),
+                        0xFFFF0000,
+                        clip,
+                    );
                 }
             }
         }
@@ -640,7 +761,9 @@ impl Pattern {
         }
         // Repaint each rect. (N is small; duplicates are harmless.)
         for &r in &rects {
-            if r.w == 0 || r.h == 0 { continue; }
+            if r.w == 0 || r.h == 0 {
+                continue;
+            }
             self.repaint_rect(r);
         }
         rects
@@ -670,7 +793,9 @@ impl Pattern {
         }
         // Repaint each rect. (N is small; duplicates are harmless.)
         for &r in &rects {
-            if r.w == 0 || r.h == 0 { continue; }
+            if r.w == 0 || r.h == 0 {
+                continue;
+            }
             self.repaint_rect(r);
         }
         rects
@@ -696,7 +821,14 @@ impl Pattern {
             let size = t.size(base);
             let center_x = t.x as f64 + size as f64 / 2.0;
             let center_y = t.y as f64 + size as f64 / 2.0;
-            let factor = gradient_factor(self.cfg.gradient, center_x, center_y, total_w, self.w as f64, self.h as f64);
+            let factor = gradient_factor(
+                self.cfg.gradient,
+                center_x,
+                center_y,
+                total_w,
+                self.w as f64,
+                self.h as f64,
+            );
             let p = (self.cfg.probability * factor).clamp(0.0, 1.0);
             let roll = self.rng.next_f64();
 
@@ -711,7 +843,12 @@ impl Pattern {
                     continue;
                 }
                 let old = self.tiles.swap_remove(idx);
-                let dirty = expand_clamped(old.rect(base), overflow_margin(old.size(base)), self.w, self.h);
+                let dirty = expand_clamped(
+                    old.rect(base),
+                    overflow_margin(old.size(base)),
+                    self.w,
+                    self.h,
+                );
                 for dy in [0, s] {
                     for dx in [0, s] {
                         self.tiles.push(TileState {
@@ -776,7 +913,12 @@ impl Pattern {
                     rot: (self.rng.next_u64() & 3) as u8,
                     rotated: false,
                 };
-                let dirty = expand_clamped(new_tile.rect(base), overflow_margin(new_tile.size(base)), self.w, self.h);
+                let dirty = expand_clamped(
+                    new_tile.rect(base),
+                    overflow_margin(new_tile.size(base)),
+                    self.w,
+                    self.h,
+                );
                 self.tiles.push(new_tile);
                 self.tiles.sort_by_key(|tt| tt.depth);
                 rects.push(dirty);
@@ -793,23 +935,28 @@ impl Pattern {
             w: rect.w.min(self.w.saturating_sub(rect.x.min(self.w))),
             h: rect.h.min(self.h.saturating_sub(rect.y.min(self.h))),
         };
-        if rect.w == 0 || rect.h == 0 { return; }
+        if rect.w == 0 || rect.h == 0 {
+            return;
+        }
         downsample_rect(&self.buf, self.w, rect, canvas);
     }
-
 }
-
 
 /// Render with explicit config.
 pub fn render_with(w: usize, h: usize, cfg: Config) -> Vec<u8> {
     Pattern::new(w, h, cfg).downsample_full()
 }
 
-
 /// Render one motif tile (including its wing overhang) at `size` px in the
 /// given colors: returns (width, height, shm Argb8888 bytes). Used by the
 /// Settings GUI for its exclusion thumbnails.
-pub fn tile_shm(motif: usize, size: usize, fg: u32, bg: u32, invert: bool) -> (usize, usize, Vec<u8>) {
+pub fn tile_shm(
+    motif: usize,
+    size: usize,
+    fg: u32,
+    bg: u32,
+    invert: bool,
+) -> (usize, usize, Vec<u8>) {
     let size = size.max(8);
     let margin = overflow_margin(size);
     let w = size + 2 * margin;
@@ -818,8 +965,15 @@ pub fn tile_shm(motif: usize, size: usize, fg: u32, bg: u32, invert: bool) -> (u
     let ch = h * SS;
     let mut buf = vec![bg; cw * ch];
     let polys = tile_polygons(CARLSON_MOTIFS[motif]);
-    let clip = Clip { x0: 0, y0: 0, x1: cw, y1: ch };
-    draw_tile(&mut buf, w, h, margin, margin, size, invert, 0, fg, bg, &polys, clip);
+    let clip = Clip {
+        x0: 0,
+        y0: 0,
+        x1: cw,
+        y1: ch,
+    };
+    draw_tile(
+        &mut buf, w, h, margin, margin, size, invert, 0, fg, bg, &polys, clip,
+    );
     (w, h, downsample_full_buf(&buf, w, h))
 }
 
@@ -848,21 +1002,31 @@ pub fn sheet() -> (usize, usize, Vec<u8>) {
     let mut buf = vec![SHEET_CANVAS_BG; cw * ch];
     for (row, group) in groups.iter().enumerate() {
         for (col, &i) in group.iter().enumerate() {
-        let m = CARLSON_MOTIFS[i];
-        let polys = tile_polygons(m);
-        let x0 = margin + col * cell;
-        let y0 = margin + row * cell;
-        // Include the full arc overhang, but never spill into another tile.
-        let clip = Clip {
-            x0: x0.saturating_sub(margin) * SS,
-            y0: y0.saturating_sub(margin) * SS,
-            x1: ((x0 + tile + margin) * SS).min(cw),
-            y1: ((y0 + tile + margin) * SS).min(ch),
-        };
-        draw_tile(
-            &mut buf, w, h, x0, y0, tile,
-            false, 0, SHEET_FG, SHEET_TILE_BG, &polys, clip,
-        );
+            let m = CARLSON_MOTIFS[i];
+            let polys = tile_polygons(m);
+            let x0 = margin + col * cell;
+            let y0 = margin + row * cell;
+            // Include the full arc overhang, but never spill into another tile.
+            let clip = Clip {
+                x0: x0.saturating_sub(margin) * SS,
+                y0: y0.saturating_sub(margin) * SS,
+                x1: ((x0 + tile + margin) * SS).min(cw),
+                y1: ((y0 + tile + margin) * SS).min(ch),
+            };
+            draw_tile(
+                &mut buf,
+                w,
+                h,
+                x0,
+                y0,
+                tile,
+                false,
+                0,
+                SHEET_FG,
+                SHEET_TILE_BG,
+                &polys,
+                clip,
+            );
         }
     }
     (w, h, downsample_full_buf(&buf, w, h))
@@ -882,12 +1046,7 @@ mod tests {
     fn rotate(m: &[(usize, usize)], turns: usize) -> Vec<(usize, usize)> {
         canonical(
             &m.iter()
-                .map(|&(a, b)| {
-                    (
-                        (a - 1 + 2 * turns) % 8 + 1,
-                        (b - 1 + 2 * turns) % 8 + 1,
-                    )
-                })
+                .map(|&(a, b)| ((a - 1 + 2 * turns) % 8 + 1, (b - 1 + 2 * turns) % 8 + 1))
                 .collect::<Vec<_>>(),
         )
     }
@@ -916,7 +1075,14 @@ mod tests {
     #[test]
     fn shape_mutations_replace_motifs_within_allowed_set() {
         let excluded = 1u16 << 9; // "+"
-        let mut pattern = Pattern::new(1920, 1080, Config { excluded, ..Config::default() });
+        let mut pattern = Pattern::new(
+            1920,
+            1080,
+            Config {
+                excluded,
+                ..Config::default()
+            },
+        );
         let before: Vec<(usize, usize, usize, u8, u8)> = pattern
             .tiles
             .iter()
@@ -944,7 +1110,14 @@ mod tests {
     #[test]
     fn shape_mutations_respect_exclusions_over_time() {
         let excluded = (1u16 << 9) | (1u16 << 4); // "+" and "-"
-        let mut pattern = Pattern::new(1920, 1080, Config { excluded, ..Config::default() });
+        let mut pattern = Pattern::new(
+            1920,
+            1080,
+            Config {
+                excluded,
+                ..Config::default()
+            },
+        );
         for _ in 0..20 {
             pattern.mutate(200);
             for t in &pattern.tiles {
@@ -958,7 +1131,14 @@ mod tests {
     #[test]
     fn live_pattern_honors_exclusions() {
         let excluded = (1u16 << 4) | (1u16 << 9); // "-" and "+"
-        let mut pattern = Pattern::new(1920, 1080, Config { excluded, ..Config::default() });
+        let mut pattern = Pattern::new(
+            1920,
+            1080,
+            Config {
+                excluded,
+                ..Config::default()
+            },
+        );
         for _ in 0..3 {
             assert!(pattern.tiles.iter().all(|t| t.motif != 4 && t.motif != 9));
             pattern.resorb(200);

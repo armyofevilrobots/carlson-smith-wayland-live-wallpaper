@@ -7,7 +7,11 @@ use eframe::egui::{Color32, CornerRadius, Stroke, Visuals};
 
 /// `0x00RRGGBB` (lib palette) -> egui color.
 fn color32(c: u32) -> Color32 {
-    Color32::from_rgb(((c >> 16) & 0xFF) as u8, ((c >> 8) & 0xFF) as u8, (c & 0xFF) as u8)
+    Color32::from_rgb(
+        ((c >> 16) & 0xFF) as u8,
+        ((c >> 8) & 0xFF) as u8,
+        (c & 0xFF) as u8,
+    )
 }
 
 fn luminance(c: Color32) -> f32 {
@@ -36,7 +40,11 @@ pub fn visuals_for(p: &PaletteColors) -> Visuals {
     let warning = color32(p.warning);
     let error = color32(p.error);
 
-    let mut v = if luminance(surface) < 0.5 { Visuals::dark() } else { Visuals::light() };
+    let mut v = if luminance(surface) < 0.5 {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    };
 
     // Panels and menus sit on the theme's `surface`; `background` shows through
     // in subtle fills so both roles of the theme are used.

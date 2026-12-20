@@ -31,10 +31,10 @@ mod timerfd;
 
 use app::App;
 use args::Args;
-use std::sync::{Arc, Mutex};
 use carlson_wallpaper::settings::{ScheduleType, Settings};
 use carlson_wallpaper::{png, truchet};
 use dbus::GuiCommand;
+use std::sync::{Arc, Mutex};
 use timerfd::{drain_timerfd, make_poll_timerfd, make_timerfd};
 
 /// Initial size of the shm slot pool; it grows on demand.
@@ -59,7 +59,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // D-Bus client mode: talk to a running instance and exit without any
     // graphical initialization.
     if args.gui_show || args.gui_hide {
-        let cmd = if args.gui_show { GuiCommand::Show } else { GuiCommand::Hide };
+        let cmd = if args.gui_show {
+            GuiCommand::Show
+        } else {
+            GuiCommand::Hide
+        };
         if let Err(e) = dbus::send_client(cmd) {
             eprintln!("error: {e}");
             std::process::exit(1);
@@ -153,7 +157,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut pollfds: Vec<libc::pollfd> = Vec::new();
         let mut roles: Vec<Role> = Vec::new();
         let mut push = |fd: i32, role: Role| {
-            pollfds.push(libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+            pollfds.push(libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
             roles.push(role);
         };
         push(wl_fd.as_raw_fd(), Role::Wl);
