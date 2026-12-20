@@ -41,20 +41,51 @@ def theme_names() -> list[str]:
 
 
 def draw_label(image: Image.Image, text: str) -> Image.Image:
-    """Return `image` with the theme-name caption in the bottom-left corner."""
+    """Return `image` with the theme-name caption in the bottom-left corner.
+
+    The caption wraps onto a second line when it would not fit, and the
+    bubble grows to fit it (equal left/right padding). It is drawn on top of
+    everything else, including the Settings UI.
+    """
     base = image.convert("RGBA")
     overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
-    font = ImageFont.truetype(FONT, 40)
-    box = draw.textbbox((0, 0), text, font=font)
+    # Caption for the 128px-wide README previews (1/8 scale).
+    font = ImageFont.truetype(FONT, 56)
+    pad_x, pad_y = 31, 20
+    margin = 22
+    spacing = 6
+
+    max_text_w = base.width - 2 * margin - 2 * pad_x
+    lines: list[str] = []
+    current = ""
+    for word in text.split():
+        candidate = f"{current} {word}".strip()
+        box = draw.textbbox((0, 0), candidate, font=font)
+        if current and box[2] - box[0] > max_text_w:
+            lines.append(current)
+            current = word
+        else:
+            current = candidate
+    if current:
+        lines.append(current)
+
+    joined = "\n".join(lines)
+    box = draw.multiline_textbbox((0, 0), joined, font=font, spacing=spacing)
     tw, th = box[2] - box[0], box[3] - box[1]
-    pad_x, pad_y = 22, 14
-    x, y = 24, base.height - 24 - th - 2 * pad_y
+    x = margin
+    y = base.height - margin - th - 2 * pad_y
     draw.rounded_rectangle(
         (x, y, x + tw + 2 * pad_x, y + th + 2 * pad_y),
-        radius=10, fill=(0, 0, 0, 170),
+        radius=14, fill=(0, 0, 0, 170),
     )
-    draw.text((x + pad_x - box[0], y + pad_y - box[1]), text, font=font, fill=(255, 255, 255, 255))
+    draw.multiline_text(
+        (x + pad_x - box[0], y + pad_y - box[1]),
+        joined,
+        font=font,
+        fill=(255, 255, 255, 255),
+        spacing=spacing,
+    )
     return Image.alpha_composite(base, overlay).convert("RGB")
 
 
