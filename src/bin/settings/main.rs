@@ -24,20 +24,21 @@ struct SettingsApp {
     settings: Settings,
     theme_names: Vec<String>,
     ctx: egui::Context,
-    last_colors: Option<(u32, u32)>,
+    last_colors: Option<u32>,
     /// Window size seen this frame, persisted on exit.
     last_size: Option<[f32; 2]>,
 }
 
 impl SettingsApp {
     fn apply_theme(&mut self) {
-        let colors = self
-            .settings
-            .resolve_colors()
-            .unwrap_or(visuals::theme_colors(self.settings.theme.as_deref()));
-        if self.last_colors != Some(colors) {
-            self.last_colors = Some(colors);
-            self.ctx.set_visuals(visuals_for(colors.0, colors.1));
+        // Match the egui colorscheme to the theme name, using the theme's full
+        // registry palette (not just the pattern's fg/bg pair).
+        let palette = carlson_wallpaper::settings::theme::resolve_palette(
+            self.settings.theme.as_deref(),
+        );
+        if self.last_colors != Some(palette.surface) {
+            self.last_colors = Some(palette.surface);
+            self.ctx.set_visuals(visuals_for(&palette));
         }
     }
 }

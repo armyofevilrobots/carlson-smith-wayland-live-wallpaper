@@ -1,10 +1,11 @@
-//! Derive an egui visual style from the active wallpaper theme so the Settings
-//! window matches the background's foreground/background colors.
+//! Build the egui visual style from a theme's **full** registry palette
+//! (surface, containers, primary, outline, error/warning — not just the fg/bg
+//! pair the wallpaper pattern uses), so every theme stays legible.
 
-use carlson_wallpaper::settings::theme::ThemeArg;
+use carlson_wallpaper::settings::theme::PaletteColors;
 use eframe::egui::{Color32, CornerRadius, Stroke, Visuals};
 
-/// truchet colors are `0xAARRGGBB`; egui wants straight RGBA.
+/// `0x00RRGGBB` (lib palette) -> egui color.
 fn color32(c: u32) -> Color32 {
     Color32::from_rgb(((c >> 16) & 0xFF) as u8, ((c >> 8) & 0xFF) as u8, (c & 0xFF) as u8)
 }
@@ -14,87 +15,126 @@ fn luminance(c: Color32) -> f32 {
     (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) / 255.0
 }
 
-/// Lighten (amt > 0) or darken (amt < 0) a color by a fraction of its distance
-/// to white/black.
-fn shift(c: Color32, amt: f32) -> Color32 {
-    let [r, g, b, a] = c.to_array();
-    let f = |v: u8| {
-        let v = v as f32;
-        let out = if amt >= 0.0 { v + (255.0 - v) * amt } else { v * (1.0 + amt) };
-        out.clamp(0.0, 255.0) as u8
-    };
-    Color32::from_rgba_premultiplied(f(r), f(g), f(b), a)
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    let [ar, ag, ab, _] = a.to_array();
+    let [br, bg_, bb, _] = b.to_array();
+    Color32::from_rgb(mix(ar, br), mix(ag, bg_), mix(ab, bb))
 }
 
-/// Resolve the theme's ink/background colors, falling back to the defaults.
-pub fn theme_colors(theme: Option<&str>) -> (u32, u32) {
-    let (default_fg, default_bg) = match theme.and_then(|t| {
-        <ThemeArg as clap::ValueEnum>::from_str(t, true).ok()
-    }) {
-        Some(t) => t.colors(),
-        None => ("black", "navy"),
-    };
-    // Theme colors are always valid hex/named colors.
-    let fg = carlson_wallpaper::settings::parse_color(default_fg).unwrap_or(0xFF00_0000);
-    let bg = carlson_wallpaper::settings::parse_color(default_bg).unwrap_or(0xFF_22_30_4F);
-    (fg, bg)
-}
+pub fn visuals_for(p: &PaletteColors) -> Visuals {
+    let surface = color32(p.surface);
+    let text = color32(p.text);
+    let background = color32(p.background);
+    let background_text = color32(p.background_text);
+    let rest = color32(p.widget_rest);
+    let hovered = color32(p.widget_hover);
+    let active = color32(p.widget_active);
+    let field = color32(p.field);
+    let primary = color32(p.primary);
+    let outline = color32(p.outline);
+    let warning = color32(p.warning);
+    let error = color32(p.error);
 
-pub fn visuals_for(fg: u32, bg: u32) -> Visuals {
-    let fg = color32(fg);
-    let bg = color32(bg);
-    let dark = luminance(bg) < 0.5;
+    let mut v = if luminance(surface) < 0.5 { Visuals::dark() } else { Visuals::light() };
 
-    let mut v = if dark { Visuals::dark() } else { Visuals::light() };
+    // Panels and menus sit on the theme's `surface`; `background` shows through
+    // in subtle fills so both roles of the theme are used.
+    v.window_fill = surface;
+    v.panel_fill = surface;
+    v.faint_bg_color = mix(surface, background, 0.4);
+    v.extreme_bg_color = field;
 
-    // Surface colors come straight from the theme.
-    v.window_fill = bg;
-    v.panel_fill = bg;
-    v.faint_bg_color = shift(bg, if dark { 0.04 } else { -0.04 });
-    v.extreme_bg_color = shift(bg, if dark { -0.25 } else { 0.35 });
+    v.override_text_color = Some(text);
+    v.hyperlink_color = primary;
+    v.warn_fg_color = warning;
+    v.error_fg_color = error;
 
-    v.override_text_color = Some(fg);
-    v.hyperlink_color = fg;
-    v.warn_fg_color = if dark { Color32::from_rgb(255, 200, 90) } else { Color32::from_rgb(160, 110, 0) };
-    v.error_fg_color = if dark { Color32::from_rgb(255, 120, 120) } else { Color32::from_rgb(180, 40, 40) };
+    let border = mix(outline, surface, 0.35);
+    v.widgets.noninteractive.bg_fill = surface;
+    v.widgets.noninteractive.weak_bg_fill = surface;
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, text);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, border);
 
-    // Widget fills: a slightly raised/lowered variant of the theme background.
-    let inactive = shift(bg, if dark { 0.08 } else { -0.08 });
-    let hovered = shift(bg, if dark { 0.16 } else { -0.16 });
-    let active = shift(bg, if dark { 0.24 } else { -0.24 });
-    let stroke = Stroke::new(1.0, shift(fg, if dark { -0.2 } else { 0.2 }));
-
-    v.widgets.noninteractive.bg_fill = bg;
-    v.widgets.noninteractive.weak_bg_fill = bg;
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, fg);
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, shift(bg, if dark { 0.12 } else { -0.12 }));
-
-    v.widgets.inactive.bg_fill = inactive;
-    v.widgets.inactive.weak_bg_fill = inactive;
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0, fg);
-    v.widgets.inactive.bg_stroke = stroke;
+    v.widgets.inactive.bg_fill = rest;
+    v.widgets.inactive.weak_bg_fill = rest;
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0, text);
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0, mix(outline, surface, 0.55));
 
     v.widgets.hovered.bg_fill = hovered;
     v.widgets.hovered.weak_bg_fill = hovered;
-    v.widgets.hovered.fg_stroke = Stroke::new(1.5, fg);
-    v.widgets.hovered.bg_stroke = Stroke::new(1.5, fg);
+    v.widgets.hovered.fg_stroke = Stroke::new(1.5, text);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.5, mix(outline, text, 0.4));
 
     v.widgets.active.bg_fill = active;
     v.widgets.active.weak_bg_fill = active;
-    v.widgets.active.fg_stroke = Stroke::new(1.5, fg);
-    v.widgets.active.bg_stroke = Stroke::new(1.5, fg);
+    v.widgets.active.fg_stroke = Stroke::new(1.5, text);
+    v.widgets.active.bg_stroke = Stroke::new(1.5, primary);
 
-    v.widgets.open.bg_fill = inactive;
-    v.widgets.open.weak_bg_fill = inactive;
-    v.widgets.open.fg_stroke = Stroke::new(1.0, fg);
-    v.widgets.open.bg_stroke = stroke;
+    v.widgets.open.bg_fill = rest;
+    v.widgets.open.weak_bg_fill = rest;
+    v.widgets.open.fg_stroke = Stroke::new(1.0, text);
+    v.widgets.open.bg_stroke = Stroke::new(1.0, mix(outline, surface, 0.55));
 
-    v.selection.bg_fill = fg.linear_multiply(0.35);
-    v.selection.stroke = Stroke::new(1.0, fg);
+    v.selection.bg_fill = primary.linear_multiply(0.35);
+    v.selection.stroke = Stroke::new(1.0, primary);
 
-    v.window_stroke = Stroke::new(1.0, shift(bg, if dark { 0.18 } else { -0.18 }));
+    v.window_stroke = Stroke::new(1.0, border);
     v.window_corner_radius = CornerRadius::same(8);
     v.menu_corner_radius = CornerRadius::same(6);
 
+    // Menu/popup text: the theme pairs `backgroundText` with `background`, and
+    // egui menus use the window fill (surface) — keep whichever contrasts.
+    if contrast(background_text, surface) < contrast(text, surface) {
+        // keep `text`
+    } else {
+        v.override_text_color = Some(background_text);
+    }
+
     v
+}
+
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let lum = |c: Color32| {
+        let [r, g, b, _] = c.to_array();
+        (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) / 255.0
+    };
+    (lum(a) - lum(b)).abs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use carlson_wallpaper::settings::theme::resolve_palette;
+    use carlson_wallpaper::settings::theme::theme_name;
+    use carlson_wallpaper::settings::theme::ThemeArg;
+
+    /// Every theme's palette must build without panicking.
+    #[test]
+    fn visuals_build_for_all_palettes() {
+        for &(name, _) in carlson_wallpaper::settings::theme_palette::REGISTRY_PALETTES {
+            let _ = visuals_for(&resolve_palette(Some(name)));
+        }
+        let _ = visuals_for(&resolve_palette(None));
+    }
+
+    /// Legibility: on dark themes the text must be light, on light themes dark.
+    #[test]
+    fn text_contrasts_with_surface_for_all_themes() {
+        for &(name, _) in carlson_wallpaper::settings::theme_palette::REGISTRY_PALETTES {
+            let p = resolve_palette(Some(name));
+            let v = visuals_for(&p);
+            let override_color = v.override_text_color.expect("override text color");
+            let lum = |c: Color32| {
+                let [r, g, b, _] = c.to_array();
+                (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) / 255.0
+            };
+            assert!(
+                (lum(override_color) - lum(color32(p.surface))).abs() > 0.18,
+                "{name}: override text {:?} too close to surface {:06x}",
+                override_color,
+                p.surface
+            );
+        }
+    }
 }

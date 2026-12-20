@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::settings::theme::theme_from_name;
 
 pub mod theme;
+pub mod theme_palette;
 
 /// Animation scheduling: everything per second in one batch, or spread evenly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -132,7 +132,9 @@ next to itself (override with `--settings-bin`).
       open-floating true;
   }
   ```
-- It is themed to match the daemon's effective config (including CLI overrides); every edit is
+- It is themed from the selected theme's **full registry palette** (surface, containers, primary, outline,
+  error/warning — not just the fg/bg pair the pattern uses), so controls stay legible on every theme.
+- It matches the daemon's effective config (including CLI overrides); every edit is
   written to `~/.config/carlson-smith-wayland-live-wallpaper/config.toml` and the daemon
   live-applies it within a second. After an external config edit the file becomes the source of
   truth (CLI overrides no longer re-apply for that session).

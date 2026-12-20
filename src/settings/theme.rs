@@ -462,3 +462,238 @@ pub fn all_theme_names() -> Vec<String> {
         .map(|&t| theme_name(t))
         .collect()
 }
+
+// ---------------------------------------------------------------------------
+// Full-palette resolution for the egui Settings colorscheme.
+//
+// `ThemeArg::colors` yields only the (surface, background) pair the wallpaper
+// pattern needs. The Settings GUI instead uses the complete palette from the
+// duxlabs registry (see `theme_palette`), resolved here with fallbacks so
+// themes that omit roles still produce a legible scheme.
+// ---------------------------------------------------------------------------
+
+use super::theme_palette::REGISTRY_PALETTES;
+
+/// Fully resolved color roles (0x00RRGGBB), ready for an egui colorscheme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaletteColors {
+    /// App/window surface the UI text sits on.
+    pub surface: u32,
+    /// Text color paired with `surface` by the theme.
+    pub text: u32,
+    /// Window/menu fill (`background` role).
+    pub background: u32,
+    /// Gradations for widgets: rest, hover, press.
+    pub widget_rest: u32,
+    pub widget_hover: u32,
+    pub widget_active: u32,
+    /// Text-field / code background.
+    pub field: u32,
+    /// Accent (hyperlinks, selection, focus).
+    pub primary: u32,
+    /// Border strokes.
+    pub outline: u32,
+    pub warning: u32,
+    pub error: u32,
+    /// Text paired with `background` (for menus/popups on the window fill).
+    pub background_text: u32,
+}
+
+fn hex_rgb(s: &str) -> Option<u32> {
+    let h = s.strip_prefix('#').unwrap_or(s);
+    if h.len() != 6 {
+        return None;
+    }
+    u32::from_str_radix(h, 16).ok()
+}
+
+fn role(pairs: &[(&str, &str)], role: &str) -> Option<u32> {
+    pairs.iter().find(|(r, _)| *r == role).and_then(|(_, h)| hex_rgb(h))
+}
+
+fn rgb_lum(c: u32) -> f32 {
+    let (r, g, b) = ((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
+    (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) / 255.0
+}
+
+/// Lighten (`amt > 0`) or darken (`amt < 0`) by a fraction toward white/black.
+fn rgb_shift(c: u32, amt: f32) -> u32 {
+    let f = |v: u32| {
+        let v = v as f32;
+        let out = if amt >= 0.0 { v + (255.0 - v) * amt } else { v * (1.0 + amt) };
+        out.round().clamp(0.0, 255.0) as u32
+    };
+    (f((c >> 16) & 0xFF) << 16) | (f((c >> 8) & 0xFF) << 8) | f(c & 0xFF)
+}
+
+fn rgb_mix(a: u32, b: u32, t: f32) -> u32 {
+    let mix = |x: u32, y: u32| {
+        let v = x as f32 + (y as f32 - x as f32) * t;
+        v.round().clamp(0.0, 255.0) as u32
+    };
+    (mix((a >> 16) & 0xFF, (b >> 16) & 0xFF) << 16)
+        | (mix((a >> 8) & 0xFF, (b >> 8) & 0xFF) << 8)
+        | mix(a & 0xFF, b & 0xFF)
+}
+
+/// Text must be readable on its background; themes occasionally pair a text
+/// role with a background it doesn't suit (e.g. the built-in default's black
+/// text on navy). Fall back to white/black by background luminance.
+fn ensure_text_contrast(text: u32, bg: u32) -> u32 {
+    if (rgb_lum(text) - rgb_lum(bg)).abs() > 0.18 {
+        text
+    } else if rgb_lum(bg) < 0.5 {
+        0xFF_FF_FF
+    } else {
+        0x00_00_00
+    }
+}
+
+/// Widget fills that sit on top of `bg` must not disappear into it (several
+/// themes set every container to the same color as the background). Nudge such
+/// fills toward the text color until they separate.
+fn ensure_fill_contrast(fill: u32, bg: u32, text: u32) -> u32 {
+    let mut out = fill;
+    for _ in 0..4 {
+        if (rgb_lum(out) - rgb_lum(bg)).abs() > 0.06 {
+            return out;
+        }
+        out = rgb_mix(out, text, 0.22);
+    }
+    out
+}
+
+const FALLBACK_BG: u32 = 0x22_30_4F; // navy, the pre-registry default
+
+/// Resolve the egui colorscheme for a theme name (as in `Settings::theme`).
+/// `None` (or an unknown name) resolves the built-in default palette.
+pub fn resolve_palette(theme: Option<&str>) -> PaletteColors {
+    let pairs = theme
+        .and_then(|name| REGISTRY_PALETTES.iter().find(|(n, _)| *n == name))
+        .map(|(_, pairs)| *pairs)
+        .unwrap_or(&[]);
+
+    let background = role(pairs, "background").or_else(|| role(pairs, "surface")).unwrap_or(FALLBACK_BG);
+    let dark = rgb_lum(background) < 0.5;
+
+    let surface = role(pairs, "surface").unwrap_or(background);
+    let text = ensure_text_contrast(
+        role(pairs, "surfaceText")
+            .or_else(|| role(pairs, "backgroundText"))
+            .unwrap_or(if dark { 0xFF_FF_FF } else { 0x00_00_00 }),
+        surface,
+    );
+    let background_text = ensure_text_contrast(
+        role(pairs, "backgroundText").unwrap_or(text),
+        background,
+    );
+
+    let container = role(pairs, "surfaceContainer").unwrap_or(surface);
+    let variant = role(pairs, "surfaceVariant").unwrap_or(container);
+    let container_lowest = role(pairs, "surfaceContainerLowest")
+        .unwrap_or(rgb_shift(surface, if dark { -0.12 } else { 0.10 }));
+    let container_low = role(pairs, "surfaceContainerLow").unwrap_or(variant);
+    let container_high = role(pairs, "surfaceContainerHigh")
+        .or_else(|| role(pairs, "surfaceVariant"))
+        .unwrap_or(rgb_shift(surface, if dark { 0.10 } else { -0.10 }));
+    let container_highest = role(pairs, "surfaceContainerHighest")
+        .unwrap_or(rgb_shift(container_high, if dark { 0.08 } else { -0.08 }));
+
+    let primary = role(pairs, "primary")
+        .unwrap_or(if dark { 0x81_A1_C1 } else { 0x3B_6E_A8 });
+    let outline = role(pairs, "outline").unwrap_or(rgb_mix(text, surface, 0.45));
+    let warning = role(pairs, "warning").unwrap_or(if dark { 0xD0_87_70 } else { 0xAC_44_26 });
+    let error = role(pairs, "error").unwrap_or(if dark { 0xBF_61_6A } else { 0x99_32_4B });
+
+    PaletteColors {
+        surface,
+        text,
+        background,
+        widget_rest: ensure_fill_contrast(container_low, surface, text),
+        widget_hover: ensure_fill_contrast(container_high, surface, text),
+        widget_active: ensure_fill_contrast(container_highest, surface, text),
+        field: ensure_fill_contrast(container_lowest, surface, text),
+        primary,
+        outline,
+        warning,
+        error,
+        // exposed so the GUI can tone panels/menus differently where useful
+        background_text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::theme_palette::REGISTRY_PALETTES;
+
+    #[test]
+    fn every_theme_arg_name_resolves() {
+        let names = <ThemeArg as clap::ValueEnum>::value_variants()
+            .iter()
+            .map(|&t| theme_name(t))
+            .chain(["default"].map(str::to_string));
+        for name in names {
+            let p = resolve_palette(Some(&name));
+            assert_ne!(p.surface, u32::MAX);
+            // Text must be legible on its surface everywhere.
+            assert!(
+                (rgb_lum(p.text) - rgb_lum(p.surface)).abs() > 0.18,
+                "{name}: text {:06x} too close to surface {:06x}",
+                p.text,
+                p.surface
+            );
+            // Widget fills must separate from the surface.
+            for (label, fill) in [("rest", p.widget_rest), ("hover", p.widget_hover), ("active", p.widget_active)] {
+                assert!(
+                    (rgb_lum(fill) - rgb_lum(p.surface)).abs() > 0.05,
+                    "{name}: {label} fill {:06x} too close to surface {:06x}",
+                    fill,
+                    p.surface
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn registry_and_theme_arg_names_agree() {
+        let arg_names: std::collections::HashSet<String> = <ThemeArg as clap::ValueEnum>::value_variants()
+            .iter()
+            .map(|&t| theme_name(t))
+            .collect();
+        let mut count = 0;
+        for (name, _) in REGISTRY_PALETTES {
+            if *name == "default" {
+                continue;
+            }
+            assert!(arg_names.contains(*name), "palette without a ThemeArg variant: {name}");
+            count += 1;
+        }
+        assert_eq!(count, arg_names.len(), "ThemeArg variants without a palette");
+    }
+
+    #[test]
+    fn known_spot_checks() {
+        // nord: theme's own surfaceText pairs with its surface.
+        let p = resolve_palette(Some("nord"));
+        assert_eq!(p.surface, 0x3B_42_52);
+        assert_eq!(p.text, 0xEC_EF_F4);
+        assert_eq!(p.widget_hover, 0x4C_56_6A);
+        assert_eq!(p.primary, 0x81_A1_C1);
+
+        // The pre-registry default had black text on navy — must be corrected.
+        let p = resolve_palette(None);
+        assert_eq!(p.surface, 0x22_30_4F);
+        assert_eq!(p.text, 0xFF_FF_FF);
+
+        // amoled-black: every container is #000000, so fills must be nudged.
+        let p = resolve_palette(Some("amoled-black-dark"));
+        assert_eq!(p.surface, 0x00_00_00);
+        assert_ne!(p.widget_rest, 0x00_00_00);
+
+        // catppuccin-latte is a light theme: dark text on a light surface.
+        let p = resolve_palette(Some("catppuccin-latte"));
+        assert_eq!(p.surface, 0xE6_E9_EF);
+        assert_eq!(p.text, 0x4C_4F_69);
+    }
+}
