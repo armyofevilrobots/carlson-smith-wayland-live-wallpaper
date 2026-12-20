@@ -77,7 +77,8 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   the same version).
 - Icon generation: `examples/motif_icon.rs` renders the 256px 2x2 mosaic (seeded random motifs; bottom-right tile
   decomposed one level with parity inversion) via `truchet::render_mosaic`, then `tools/gen_icons.py` adds the gear
-  overlay (4x supersampled) for the settings icon, LANCZOS-downscales both to 128/64/32, and assembles seamless
+  overlay for the settings icon (the iconsdb.com "settings" glyph, vendored at `tools/assets/settings-25-xxl.png`;
+  rotated at full resolution then LANCZOS-scaled), downscales both to 128/64/32, and assembles seamless
   ping-pong GIF loops (tiles rotate 0->270->0, gear rocks 0->45->0) into `media/icons/`.
 - Build/media entry points: `Makefile` with `release`, `test`, `screenshots` (gen_media.py; depends on `release`), `install` (`/usr/local/...` as root, else `~/.local/...`; `PREFIX=` override; binaries via temp-file+rename so it works while a daemon runs; also installs icons to `share/icons/hicolor/<size>x<size>/apps/` and the `.desktop` files to `share/applications/`), `all`, `clean`.
 - Theme screenshots are animated ping-pong GIFs (`media/screen-<theme>.gif`): `examples/theme_shot` can write a frame

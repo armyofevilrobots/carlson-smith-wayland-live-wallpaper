@@ -8,12 +8,12 @@ pattern engine: `examples/motif_icon.rs`.
 Static icons, for both applications:
   csw-live-wallpaper.png          (256, used by Icon= in the .desktop file)
   csw-live-wallpaper-{128,64,32}.png
-  csw-wallpaper-settings.png     (same mosaic + a gear over the top-right corner)
+  csw-wallpaper-settings.png     (same mosaic + the settings glyph top-right)
   csw-wallpaper-settings-{128,64,32}.png
 
 Animated icons (256, seamless ping-pong loops like media/animated.gif):
   csw-live-wallpaper.gif          (tiles rotate 0->90->180->270->180->90->0)
-  csw-wallpaper-settings.gif     (same, gear rocking in step)
+  csw-wallpaper-settings.gif     (same, settings glyph rocking in step)
 
 Usage: python3 tools/gen_icons.py
 """
@@ -39,50 +39,25 @@ SIZES = (128, 64, 32)
 TURNS = (0, 1, 2, 3, 2, 1)
 FRAME_MS = 120
 
-GEAR_FILL = (215, 166, 87, 255)     # warm amber
-GEAR_OUTLINE = (20, 22, 25, 255)    # near-black
-GEAR_HOLE = (29, 32, 33, 255)       # dark hub
+# Settings glyph drawn over the top-right corner. Source: the "settings"
+# icon from iconsdb.com (gray), vendored as an asset so builds need no network.
+SETTINGS_SRC = REPO / "tools" / "assets" / "settings-25-xxl.png"
+SETTINGS_SIZE = 112
+SETTINGS_CENTER = (256 - 58, 58)
 
 
 def draw_gear(icon: Image.Image, angle_deg: float = 0.0) -> Image.Image:
-    """Overlay a gear on the top-right corner with 4x supersampling."""
-    ss = 4
-    size = icon.width
-    layer = Image.new("RGBA", (size * ss, size * ss), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(layer)
+    """Overlay the settings glyph on the top-right corner."""
+    src = Image.open(SETTINGS_SRC).convert("RGBA")
+    if angle_deg:
+        # Rotate at full resolution, then downscale for a smooth edge.
+        src = src.rotate(angle_deg, resample=Image.BICUBIC)
+    src = src.resize((SETTINGS_SIZE, SETTINGS_SIZE), Image.LANCZOS)
 
-    cx, cy = (size - 58) * ss, 58 * ss
-    teeth = 8
-    body, tooth, hole = 34 * ss, 50 * ss, 13 * ss
-    half_w = 9 * ss
-    offset = math.radians(angle_deg)
-
-    def gear(r_in: int, r_out: int, half: int, fill) -> None:
-        draw.ellipse((cx - r_in, cy - r_in, cx + r_in, cy + r_in), fill=fill)
-        for k in range(teeth):
-            a = offset + k * math.tau / teeth
-            ca, sa = math.cos(a), math.sin(a)
-            # Tooth quad: inner edge along the radial direction, rounded tip.
-            pts = [
-                (cx + ca * r_in - sa * half, cy + sa * r_in + ca * half),
-                (cx + ca * r_out - sa * half, cy + sa * r_out + ca * half),
-                (cx + ca * r_out + sa * half, cy + sa * r_out - ca * half),
-                (cx + ca * r_in + sa * half, cy + sa * r_in - ca * half),
-            ]
-            draw.polygon(pts, fill=fill)
-            draw.ellipse(
-                (cx + ca * r_out - half, cy + sa * r_out - half,
-                 cx + ca * r_out + half, cy + sa * r_out + half),
-                fill=fill,
-            )
-
-    # Outline, then fill, then the hub hole.
-    gear(body + 3 * ss, tooth + 3 * ss, half_w + 2 * ss, GEAR_OUTLINE)
-    gear(body, tooth, half_w, GEAR_FILL)
-    draw.ellipse((cx - hole, cy - hole, cx + hole, cy + hole), fill=GEAR_HOLE)
-
-    layer = layer.resize((size, size), Image.LANCZOS)
     out = icon.convert("RGBA").copy()
+    layer = Image.new("RGBA", out.size, (0, 0, 0, 0))
+    cx, cy = SETTINGS_CENTER
+    layer.paste(src, (cx - SETTINGS_SIZE // 2, cy - SETTINGS_SIZE // 2), src)
     out.alpha_composite(layer)
     return out.convert("RGB")
 
