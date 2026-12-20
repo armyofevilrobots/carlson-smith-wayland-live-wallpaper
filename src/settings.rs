@@ -1,27 +1,160 @@
-//! Persistent configuration for the wallpaper and its Settings GUI.
+//! Shared configuration and types used by **both** halves of this project:
 //!
-//! Stored as TOML at `~/.config/carlson-smith-wayland-live-wallpaper/config.toml`.
-//! Precedence at startup is: built-in defaults < config file < explicit CLI args.
-//! The Settings GUI edits these values and writes them back, so they become the
-//! new defaults for future invocations.
+//! * the wallpaper daemon (`carlson-smith-wayland-live-wallpaper`), and
+//! * the independent Settings GUI process (`carlson-smith-wallpaper-settings`).
+//!
+//! The two processes are otherwise independent: the GUI owns the config file
+//! (it is the only one that writes it), and the daemon only reads it.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::args::{theme_from_name, theme_name, Args, ScheduleTypeArg};
-use crate::truchet::{motif_index, parse_color, Config, Gradient, CARLSON_MOTIF_NAMES};
+use crate::settings::theme::theme_from_name;
 
-/// Where the GUI window was last placed, per output, plus the last-used output.
+pub mod theme;
+
+/// Animation scheduling: everything per second in one batch, or spread evenly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduleType {
+    /// Apply `*-rate` operations in one batch each second (default).
+    Batch,
+    /// Apply one operation at a time, spaced evenly.
+    Continuous,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gradient {
+    None,
+    Left,
+    Right,
+    /// 0 at the centre of the screen, 1 at the four corners.
+    Radius,
+    /// 1 at the centre of the screen, 0 at the four corners.
+    RadiusInv,
+}
+
+/// Default background: navy.
+pub const DEFAULT_BG: u32 = 0xFF_22_30_4F;
+/// Default foreground: black.
+pub const DEFAULT_FG: u32 = 0xFF_00_00_00;
+
+/// Pattern rendering configuration (shared contract between GUI and daemon).
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    pub base: usize,
+    pub passes: usize,
+    pub probability: f64,
+    pub gradient: Gradient,
+    pub fg: u32,
+    pub bg: u32,
+    pub debug_tiles: bool,
+    /// Bit i excludes `CARLSON_MOTIFS[i]` (and its colour inverse).
+    pub excluded: u16,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            base: 128,
+            passes: 3,
+            probability: 0.5,
+            gradient: Gradient::None,
+            fg: DEFAULT_FG,
+            bg: DEFAULT_BG,
+            debug_tiles: false,
+            excluded: 0,
+        }
+    }
+}
+
+pub fn parse_color(s: &str) -> Result<u32, String> {
+    let named = match s.to_ascii_lowercase().as_str() {
+        "black" => Some(0x000000),
+        "white" => Some(0xFFFFFF),
+        "navy" => Some(0x22304F),
+        "red" => Some(0xCC3333),
+        "green" => Some(0x33AA55),
+        "blue" => Some(0x3366CC),
+        "yellow" => Some(0xDDCC33),
+        "orange" => Some(0xDD8833),
+        "purple" => Some(0x7744AA),
+        "magenta" => Some(0xCC4499),
+        "cyan" => Some(0x33AAAA),
+        "teal" => Some(0x227777),
+        "gray" | "grey" => Some(0x888888),
+        "darkgray" | "darkgrey" => Some(0x444444),
+        "lightgray" | "lightgrey" => Some(0xCCCCCC),
+        "brown" => Some(0x885533),
+        "pink" => Some(0xDD99AA),
+        "maroon" => Some(0x662222),
+        "olive" => Some(0x888833),
+        "beige" => Some(0xD8D0B8),
+        "cream" => Some(0xF0E8D0),
+        "slate" => Some(0x445566),
+        "indigo" => Some(0x334488),
+        "coral" => Some(0xDD6655),
+        "gold" => Some(0xCCAA44),
+        _ => None,
+    };
+    let rgb = if let Some(v) = named {
+        v
+    } else {
+        let hex = s.strip_prefix('#').unwrap_or(s);
+        if hex.len() != 6 {
+            return Err(format!("unknown color '{s}' (use #rrggbb or a named color)"));
+        }
+        u32::from_str_radix(hex, 16).map_err(|_| format!("invalid hex color '{s}'"))?
+    };
+    Ok(0xFF00_0000 | rgb)
+}
+
+/// Carlson's fifteen winged tile motifs (Figure 7 of the Bridges 2018 paper),
+/// in the package's `SquareTileNameMapping` order. Every other perfect matching
+/// is deliberately excluded; colour inverses are produced at render time by
+/// parity, not by extra motifs.
+pub const CARLSON_MOTIFS: &[&[(usize, usize)]] = &[
+    &[(1, 2), (3, 4), (5, 6), (7, 8)],  // +.
+    &[(1, 2), (3, 4), (5, 8), (6, 7)],  // fnw
+    &[(1, 2), (3, 6), (4, 5), (7, 8)],  // fne
+    &[(1, 2), (3, 8), (4, 5), (6, 7)],  // tn
+    &[(1, 2), (3, 8), (4, 7), (5, 6)],  // -
+    &[(1, 4), (2, 3), (5, 6), (7, 8)],  // fse
+    &[(1, 4), (2, 3), (5, 8), (6, 7)],  // /
+    &[(1, 6), (2, 3), (4, 5), (7, 8)],  // te
+    &[(1, 6), (2, 5), (3, 4), (7, 8)],  // |
+    &[(1, 6), (2, 5), (3, 8), (4, 7)],  // +
+    &[(1, 8), (2, 3), (4, 5), (6, 7)],  // x.
+    &[(1, 8), (2, 3), (4, 7), (5, 6)],  // ts
+    &[(1, 8), (2, 5), (3, 4), (6, 7)],  // tw
+    &[(1, 8), (2, 7), (3, 4), (5, 6)],  // fsw
+    &[(1, 8), (2, 7), (3, 6), (4, 5)],  // \
+];
+
+/// The contact-sheet names, in the same order as `CARLSON_MOTIFS`.
+pub const CARLSON_MOTIF_NAMES: [&str; 15] = [
+    "+.", "fnw", "fne", "tn", "-", "fse", "/", "te", "|", "+", "x.", "ts", "tw", "fsw", "\\",
+];
+
+/// Index of a motif by its contact-sheet name.
+pub fn motif_index(name: &str) -> Option<usize> {
+    CARLSON_MOTIF_NAMES.iter().position(|&n| n == name)
+}
+
+/// Where the Settings window was last placed, per output, plus last-used output.
+///
+/// Kept for compatibility with older config files; the client can no longer
+/// position a normal (xdg_toplevel) window, so only the window size is applied.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct GuiSettings {
-    /// Output name (e.g. "DP-1") the GUI was last shown on.
     #[serde(default)]
     pub last_output: Option<String>,
-    /// Per-output top-left window position in logical pixels.
     #[serde(default)]
     pub positions: HashMap<String, [f32; 2]>,
+    /// Last known window size in logical pixels.
+    #[serde(default)]
+    pub size: Option<[f32; 2]>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -136,64 +269,21 @@ impl Settings {
         Ok(())
     }
 
-    /// Override only the CLI options that were explicitly provided on the
-    /// command line (so CLI *defaults* don't clobber the config file).
-    pub fn apply_cli(&mut self, args: &Args, matches: &clap::ArgMatches) {
-        use clap::parser::ValueSource;
-        let explicit = |name: &str| matches.value_source(name) == Some(ValueSource::CommandLine);
-
-        if explicit("theme") {
-            self.theme = args.theme.map(theme_name);
-        }
-        if explicit("fg") {
-            self.fg = args.fg.clone();
-        }
-        if explicit("bg") {
-            self.bg = args.bg.clone();
-        }
-        if explicit("gradient") {
-            self.gradient = gradient_name(args.gradient);
-        }
-        if explicit("probability") {
-            self.probability = args.probability;
-        }
-        if explicit("tile-size") {
-            self.tile_size = args.tile_size;
-        }
-        if explicit("passes") {
-            self.passes = args.passes;
-        }
-        if explicit("rotation-rate") {
-            self.rotation_rate = args.rotation_rate;
-        }
-        if explicit("rotation-type") {
-            self.rotation_type = schedule_name(args.rotation_type);
-        }
-        if explicit("mutation-rate") {
-            self.mutation_rate = args.mutation_rate;
-        }
-        if explicit("mutation-type") {
-            self.mutation_type = schedule_name(args.mutation_type);
-        }
-        if explicit("exclude") {
-            self.exclude = args
-                .exclude
-                .as_deref()
-                .unwrap_or("")
-                .split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-        }
-        if explicit("debug-tiles") {
-            self.debug_tiles = args.debug_tiles;
-        }
+    /// Serialize to TOML (used to share the daemon's effective settings with
+    /// the Settings GUI over D-Bus).
+    pub fn to_toml_string(&self) -> Result<String, String> {
+        toml::to_string_pretty(self).map_err(|e| e.to_string())
     }
 
-    pub fn rotation_schedule(&self) -> ScheduleTypeArg {
+    /// Parse from TOML (inverse of [`Self::to_toml_string`]).
+    pub fn from_toml_str(text: &str) -> Result<Self, String> {
+        toml::from_str(text).map_err(|e| e.to_string())
+    }
+
+    pub fn rotation_schedule(&self) -> ScheduleType {
         schedule_from_name(&self.rotation_type)
     }
-    pub fn mutation_schedule(&self) -> ScheduleTypeArg {
+    pub fn mutation_schedule(&self) -> ScheduleType {
         schedule_from_name(&self.mutation_type)
     }
 
@@ -246,14 +336,13 @@ impl Settings {
     }
 }
 
-pub fn gradient_name(g: crate::args::GradientArg) -> String {
-    use crate::args::GradientArg;
+pub fn gradient_name(g: Gradient) -> String {
     match g {
-        GradientArg::None => "none",
-        GradientArg::Left => "left",
-        GradientArg::Right => "right",
-        GradientArg::Radius => "radius",
-        GradientArg::RadiusInv => "radius-inv",
+        Gradient::None => "none",
+        Gradient::Left => "left",
+        Gradient::Right => "right",
+        Gradient::Radius => "radius",
+        Gradient::RadiusInv => "radius-inv",
     }
     .to_string()
 }
@@ -268,25 +357,24 @@ pub fn gradient_from_name(s: &str) -> Gradient {
     }
 }
 
-pub fn schedule_name(s: ScheduleTypeArg) -> String {
+pub fn schedule_name(s: ScheduleType) -> String {
     match s {
-        ScheduleTypeArg::Batch => "batch",
-        ScheduleTypeArg::Continuous => "continuous",
+        ScheduleType::Batch => "batch",
+        ScheduleType::Continuous => "continuous",
     }
     .to_string()
 }
 
-pub fn schedule_from_name(s: &str) -> ScheduleTypeArg {
+pub fn schedule_from_name(s: &str) -> ScheduleType {
     match s {
-        "continuous" => ScheduleTypeArg::Continuous,
-        _ => ScheduleTypeArg::Batch,
+        "continuous" => ScheduleType::Continuous,
+        _ => ScheduleType::Batch,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::{CommandFactory, FromArgMatches};
 
     #[test]
     fn settings_toml_round_trip() {
@@ -294,13 +382,14 @@ mod tests {
         s.theme = Some("nord".into());
         s.probability = 0.75;
         s.exclude = vec!["+".into(), "-".into()];
-        s.gui.last_output = Some("DP-1".into());
+        s.gui.size = Some([420.0, 620.0]);
         s.gui.positions.insert("DP-1".into(), [10.0, 20.0]);
         let text = toml::to_string_pretty(&s).unwrap();
         let back: Settings = toml::from_str(&text).unwrap();
         assert_eq!(back.theme.as_deref(), Some("nord"));
         assert_eq!(back.probability, 0.75);
         assert_eq!(back.exclude, vec!["+", "-"]);
+        assert_eq!(back.gui.size, Some([420.0, 620.0]));
         assert_eq!(back.gui.positions.get("DP-1"), Some(&[10.0, 20.0]));
     }
 
@@ -313,15 +402,13 @@ mod tests {
     }
 
     #[test]
-    fn cli_overrides_only_explicit_args() {
-        // Config file says probability 0.9; CLI only sets --passes 5.
-        let mut s = Settings::default();
-        s.probability = 0.9;
-        let matches = Args::command().get_matches_from(["prog", "--passes", "5"]);
-        let args = Args::from_arg_matches(&matches).unwrap();
-        s.apply_cli(&args, &matches);
-        assert_eq!(s.passes, 5);
-        assert_eq!(s.probability, 0.9, "CLI default must not clobber config");
+    fn old_position_fields_are_ignored_gracefully() {
+        let s: Settings = toml::from_str(
+            "[gui]\nlast_output = \"DP-1\"\n\n[gui.positions]\nDP-1 = [1.0, 2.0]\n",
+        )
+        .unwrap();
+        assert_eq!(s.gui.last_output.as_deref(), Some("DP-1"));
+        assert_eq!(s.gui.size, None);
     }
 
     #[test]

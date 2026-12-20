@@ -28,109 +28,23 @@
 //! at an even-numbered point are filled with the ink colour, the rest are
 //! background colour.
 //!
-//! Only Carlson's fifteen Figure 7 motifs are used (`CARLSON_MOTIFS`).
-//! The package can generate 24 matchings and there are 105 perfect matchings
-//! in all, but the paper deliberately restricts itself to the fourteen whose
-//! internal connections do not cross, plus the `+` tile. Quarter-turn
-//! rotations of the fifteen stay inside the set; colour inverses come from
-//! subdivision parity.
+//! Only Carlson's fifteen Figure 7 motifs are used (`CARLSON_MOTIFS`, shared
+//! with the Settings GUI via `carlson_wallpaper::settings`). The package can
+//! generate 24 matchings and there are 105 perfect matchings in all, but the
+//! paper deliberately restricts itself to the fourteen whose internal
+//! connections do not cross, plus the `+` tile. Quarter-turn rotations of the
+//! fifteen stay inside the set; colour inverses come from subdivision parity.
 
 /// Supersampling factor for antialiasing.
 const SS: usize = 2;
-const DEFAULT_BG: u32 = 0xFF_22_30_4F; // navy
-const DEFAULT_FG: u32 = 0xFF_00_00_00; // black
 // The reference figure uses black ink on white tiles, surrounded by gray.
 const SHEET_FG: u32 = 0xFF_00_00_00;
 const SHEET_TILE_BG: u32 = 0xFF_FF_FF_FF;
 const SHEET_CANVAS_BG: u32 = 0xFF_80_80_80;
 
-/// Carlson's fifteen winged tile motifs (Figure 7 of the Bridges 2018 paper),
-/// listed with the ASCII names from `SquareTileNameMapping[]` in the reference
-/// package. Every other perfect matching — including the other odd-offset
-/// matchings the package can generate — is deliberately excluded. Colour
-/// inverses are produced at render time by parity, not by extra motifs.
-const CARLSON_MOTIFS: &[&[(usize, usize)]] = &[
-    &[(1, 2), (3, 4), (5, 6), (7, 8)], // +.
-    &[(1, 2), (3, 4), (5, 8), (6, 7)], // fnw
-    &[(1, 2), (3, 6), (4, 5), (7, 8)], // fne
-    &[(1, 2), (3, 8), (4, 5), (6, 7)], // tn
-    &[(1, 2), (3, 8), (4, 7), (5, 6)], // -
-    &[(1, 4), (2, 3), (5, 6), (7, 8)], // fse
-    &[(1, 4), (2, 3), (5, 8), (6, 7)], // /
-    &[(1, 6), (2, 3), (4, 5), (7, 8)], // te
-    &[(1, 6), (2, 5), (3, 4), (7, 8)], // |
-    &[(1, 6), (2, 5), (3, 8), (4, 7)], // +
-    &[(1, 8), (2, 3), (4, 5), (6, 7)], // x.
-    &[(1, 8), (2, 3), (4, 7), (5, 6)], // ts
-    &[(1, 8), (2, 5), (3, 4), (6, 7)], // tw
-    &[(1, 8), (2, 7), (3, 4), (5, 6)], // fsw
-    &[(1, 8), (2, 7), (3, 6), (4, 5)], // \
-];
-
-/// The contact-sheet names, in the same order as `CARLSON_MOTIFS`.
-pub const CARLSON_MOTIF_NAMES: [&str; 15] = [
-    "+.", "fnw", "fne", "tn", "-", "fse", "/", "te", "|", "+", "x.", "ts", "tw", "fsw", "\\",
-];
-
-/// Index of a motif by its contact-sheet name.
-pub fn motif_index(name: &str) -> Option<usize> {
-    CARLSON_MOTIF_NAMES.iter().position(|&n| n == name)
-}
+use carlson_wallpaper::settings::{CARLSON_MOTIFS, Config, Gradient};
 
 type Pt = (f64, f64);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Gradient {
-    None,
-    Left,
-    Right,
-    /// 0 at the centre of the screen, 1 at the four corners.
-    Radius,
-    /// 1 at the centre of the screen, 0 at the four corners.
-    RadiusInv,
-}
-
-impl std::str::FromStr for Gradient {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_ascii_lowercase().as_str() {
-            "none" => Ok(Self::None),
-            "left" => Ok(Self::Left),
-            "right" => Ok(Self::Right),
-            "radius" => Ok(Self::Radius),
-            "radius-inv" => Ok(Self::RadiusInv),
-            _ => Err(format!("unknown gradient '{s}' (expected none|left|right|radius|radius-inv)")),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Config {
-    pub base: usize,
-    pub passes: usize,
-    pub probability: f64,
-    pub gradient: Gradient,
-    pub fg: u32,
-    pub bg: u32,
-    pub debug_tiles: bool,
-    /// Bit i excludes `CARLSON_MOTIFS[i]` (and its colour inverse).
-    pub excluded: u16,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            base: 128,
-            passes: 3,
-            probability: 0.5,
-            gradient: Gradient::None,
-            fg: DEFAULT_FG,
-            bg: DEFAULT_BG,
-            debug_tiles: false,
-            excluded: 0,
-        }
-    }
-}
 
 #[derive(Clone, Copy)]
 pub struct Rect {
@@ -843,8 +757,6 @@ impl Pattern {
         downsample_rect(&self.buf, self.w, rect, canvas);
     }
 
-    pub fn width(&self) -> usize { self.w }
-    pub fn height(&self) -> usize { self.h }
 }
 
 
@@ -853,46 +765,6 @@ pub fn render_with(w: usize, h: usize, cfg: Config) -> Vec<u8> {
     Pattern::new(w, h, cfg).downsample_full()
 }
 
-pub fn parse_color(s: &str) -> Result<u32, String> {
-    let named = match s.to_ascii_lowercase().as_str() {
-        "black" => Some(0x000000),
-        "white" => Some(0xFFFFFF),
-        "navy" => Some(0x22304F),
-        "red" => Some(0xCC3333),
-        "green" => Some(0x33AA55),
-        "blue" => Some(0x3366CC),
-        "yellow" => Some(0xDDCC33),
-        "orange" => Some(0xDD8833),
-        "purple" => Some(0x7744AA),
-        "magenta" => Some(0xCC4499),
-        "cyan" => Some(0x33AAAA),
-        "teal" => Some(0x227777),
-        "gray" | "grey" => Some(0x888888),
-        "darkgray" | "darkgrey" => Some(0x444444),
-        "lightgray" | "lightgrey" => Some(0xCCCCCC),
-        "brown" => Some(0x885533),
-        "pink" => Some(0xDD99AA),
-        "maroon" => Some(0x662222),
-        "olive" => Some(0x888833),
-        "beige" => Some(0xD8D0B8),
-        "cream" => Some(0xF0E8D0),
-        "slate" => Some(0x445566),
-        "indigo" => Some(0x334488),
-        "coral" => Some(0xDD6655),
-        "gold" => Some(0xCCAA44),
-        _ => None,
-    };
-    let rgb = if let Some(v) = named {
-        v
-    } else {
-        let hex = s.strip_prefix('#').unwrap_or(s);
-        if hex.len() != 6 {
-            return Err(format!("unknown color '{s}' (use #rrggbb or a named color)"));
-        }
-        u32::from_str_radix(hex, 16).map_err(|_| format!("invalid hex color '{s}'"))?
-    };
-    Ok(0xFF00_0000 | rgb)
-}
 
 /// Debug contact sheet of Carlson's fifteen tile motifs: returns
 /// (width, height, shm Argb8888 bytes).
@@ -936,9 +808,8 @@ pub fn sheet() -> (usize, usize, Vec<u8>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Config, MotifPicker, Pattern, Rng, CARLSON_MOTIF_NAMES, CARLSON_MOTIFS,
-    };
+    use super::{MotifPicker, Pattern, Rng, CARLSON_MOTIFS};
+    use carlson_wallpaper::settings::{Config, CARLSON_MOTIF_NAMES};
 
     fn canonical(m: &[(usize, usize)]) -> Vec<(usize, usize)> {
         let mut v: Vec<_> = m.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect();

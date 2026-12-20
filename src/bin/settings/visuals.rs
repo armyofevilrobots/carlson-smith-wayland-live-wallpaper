@@ -1,10 +1,11 @@
 //! Derive an egui visual style from the active wallpaper theme so the Settings
 //! window matches the background's foreground/background colors.
 
-use egui::{Color32, CornerRadius, Stroke, Visuals};
+use carlson_wallpaper::settings::theme::ThemeArg;
+use eframe::egui::{Color32, CornerRadius, Stroke, Visuals};
 
 /// truchet colors are `0xAARRGGBB`; egui wants straight RGBA.
-pub fn color32(c: u32) -> Color32 {
+fn color32(c: u32) -> Color32 {
     Color32::from_rgb(((c >> 16) & 0xFF) as u8, ((c >> 8) & 0xFF) as u8, (c & 0xFF) as u8)
 }
 
@@ -23,6 +24,20 @@ fn shift(c: Color32, amt: f32) -> Color32 {
         out.clamp(0.0, 255.0) as u8
     };
     Color32::from_rgba_premultiplied(f(r), f(g), f(b), a)
+}
+
+/// Resolve the theme's ink/background colors, falling back to the defaults.
+pub fn theme_colors(theme: Option<&str>) -> (u32, u32) {
+    let (default_fg, default_bg) = match theme.and_then(|t| {
+        <ThemeArg as clap::ValueEnum>::from_str(t, true).ok()
+    }) {
+        Some(t) => t.colors(),
+        None => ("black", "navy"),
+    };
+    // Theme colors are always valid hex/named colors.
+    let fg = carlson_wallpaper::settings::parse_color(default_fg).unwrap_or(0xFF00_0000);
+    let bg = carlson_wallpaper::settings::parse_color(default_bg).unwrap_or(0xFF_22_30_4F);
+    (fg, bg)
 }
 
 pub fn visuals_for(fg: u32, bg: u32) -> Visuals {

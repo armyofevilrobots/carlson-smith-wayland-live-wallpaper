@@ -1,11 +1,15 @@
 //! A Wayland background daemon: paints a multi-scale Truchet pattern
 //! (Carlson-style tiles) on the `zwlr_layer_shell_v1` Background layer of
 //! every output. Optionally animates by rotating/mutating random tiles over
-//! time, and exposes a Settings GUI (egui) on the Bottom layer.
+//! time.
 //!
-//! The GUI is shown by shift-super-clicking the desktop, or via D-Bus
-//! (`--gui-show` / `--gui-hide` from a second invocation). Settings persist to
-//! `~/.config/carlson-smith-wayland-live-wallpaper/config.toml`.
+//! The Settings window is a separate process (`carlson-smith-wallpaper-settings`,
+//! a winit/eframe window). This daemon detects shift-super-click on the
+//! desktop and shows/hides it on demand (see `gui_manager`), and live-reloads
+//! the config file that the GUI edits.
+//!
+//! `--gui-show` / `--gui-hide` talk to a running instance over D-Bus and exit
+//! without initializing any graphical code.
 
 use clap::{CommandFactory, FromArgMatches};
 use smithay_client_toolkit::{
@@ -16,52 +20,36 @@ use smithay_client_toolkit::{
     shell::wlr_layer::LayerShell,
     shm::{slot::SlotPool, Shm},
 };
-use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::io::AsRawFd;
 use wayland_client::{globals::registry_queue_init, Connection};
 
 mod app;
 mod args;
-mod config;
 mod dbus;
-mod gui;
+mod gui_manager;
 mod png;
 mod timerfd;
 mod truchet;
 
 use app::App;
 use args::Args;
-use config::Settings;
+use std::sync::{Arc, Mutex};
+use carlson_wallpaper::settings::{ScheduleType, Settings};
 use dbus::GuiCommand;
-use timerfd::{drain_timerfd, make_timerfd};
+use timerfd::{drain_timerfd, make_poll_timerfd, make_timerfd};
 
 /// Initial size of the shm slot pool; it grows on demand.
 const POOL_SIZE: usize = 16 * 1024 * 1024;
+
+/// How often to notice config-file edits made by the Settings GUI.
+const CONFIG_POLL_PERIOD: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Role {
     Wl,
     Rotation,
     Mutation,
-    Gui,
-    Dbus,
-}
-
-fn make_eventfd() -> Option<OwnedFd> {
-    unsafe {
-        let fd = libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK);
-        if fd < 0 {
-            eprintln!("eventfd failed: {}", std::io::Error::last_os_error());
-            return None;
-        }
-        Some(OwnedFd::from_raw_fd(fd))
-    }
-}
-
-fn drain_eventfd(fd: &OwnedFd) {
-    let mut buf = [0u8; 8];
-    unsafe {
-        libc::read(fd.as_raw_fd(), buf.as_mut_ptr() as *mut _, 8);
-    }
+    Config,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -81,7 +69,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Config file provides defaults; explicit CLI args override them.
     let mut settings = Settings::load();
-    settings.apply_cli(&args, &matches);
+    args.apply_cli(&mut settings, &matches);
 
     if let Some(path) = args.sheet.as_deref() {
         let (w, h, rgba) = truchet::sheet();
@@ -114,6 +102,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let seat_state = SeatState::new(&globals, &qh);
     let pool = SlotPool::new(POOL_SIZE, &shm_state)?;
 
+    // The daemon's effective settings (config file + CLI overrides), shared
+    // with the D-Bus control service so the Settings GUI can start in sync.
+    let shared = Arc::new(Mutex::new(settings.clone()));
+
+    // The settings-window lifecycle lives on its own thread. The D-Bus control
+    // service, the shift-super-click handler and `--gui-*` clients all feed it
+    // commands over the same channel; it never blocks the wallpaper loop.
+    let (gui_tx, gui_rx) = std::sync::mpsc::channel::<GuiCommand>();
+    gui_manager::GuiManager::spawn(args.settings_bin(), gui_rx);
+    dbus::spawn_service(gui_tx.clone(), shared.clone());
+
     let mut app = App::new(
         registry_state,
         compositor_state,
@@ -122,16 +121,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         layer_shell,
         pool,
         seat_state,
-        qh.clone(),
         settings,
+        shared,
+        gui_tx,
     )?;
-
-    // D-Bus service: a background thread wakes us via an eventfd.
-    let (tx, rx) = std::sync::mpsc::channel::<GuiCommand>();
-    let wake_fd = make_eventfd();
-    if let Some(fd) = &wake_fd {
-        dbus::spawn_service(tx, fd.as_raw_fd());
-    }
 
     // Initial roundtrip so outputs/layer surfaces are created before we enter
     // the steady-state loop.
@@ -139,6 +132,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut rotation_timer = make_timerfd(app.rotation_rate(), app.rotation_type());
     let mut mutation_timer = make_timerfd(app.mutation_rate(), app.mutation_type());
+    let config_timer = make_poll_timerfd(CONFIG_POLL_PERIOD);
 
     loop {
         event_queue.dispatch_pending(&mut app)?;
@@ -167,11 +161,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(t) = &mutation_timer {
             push(t.as_raw_fd(), Role::Mutation);
         }
-        if let Some(fd) = app.gui_timer_fd() {
-            push(fd, Role::Gui);
-        }
-        if let Some(fd) = &wake_fd {
-            push(fd.as_raw_fd(), Role::Dbus);
+        if let Some(t) = &config_timer {
+            push(t.as_raw_fd(), Role::Config);
         }
 
         let poll_rc = unsafe { libc::poll(pollfds.as_mut_ptr(), pollfds.len() as _, -1) };
@@ -216,8 +207,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let exp = drain_timerfd(t);
                         if exp > 0 {
                             let n = match app.rotation_type() {
-                                app::ScheduleTypeArg::Batch => app.rotation_rate(),
-                                app::ScheduleTypeArg::Continuous => {
+                                ScheduleType::Batch => app.rotation_rate(),
+                                ScheduleType::Continuous => {
                                     (exp as usize).min(app.rotation_rate().max(1)).min(1000)
                                 }
                             };
@@ -230,8 +221,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let exp = drain_timerfd(t);
                         if exp > 0 {
                             let n = match app.mutation_type() {
-                                app::ScheduleTypeArg::Batch => app.mutation_rate(),
-                                app::ScheduleTypeArg::Continuous => {
+                                ScheduleType::Batch => app.mutation_rate(),
+                                ScheduleType::Continuous => {
                                     (exp as usize).min(app.mutation_rate().max(1)).min(1000)
                                 }
                             };
@@ -239,16 +230,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                 }
-                Role::Gui => {
-                    app.gui_timer_fired();
-                }
-                Role::Dbus => {
-                    if let Some(fd) = &wake_fd {
-                        drain_eventfd(fd);
+                Role::Config => {
+                    if let Some(t) = &config_timer {
+                        drain_timerfd(t);
                     }
-                    while let Ok(cmd) = rx.try_recv() {
-                        app.handle_gui_command(cmd);
-                    }
+                    app.check_config_changed();
                 }
             }
         }
@@ -258,6 +244,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    app.save_settings();
     Ok(())
 }

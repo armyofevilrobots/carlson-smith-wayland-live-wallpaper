@@ -73,7 +73,7 @@ Options:
 
           Possible values:
           - batch:      Apply `*-rate` operations in one batch each second (default)
-          - continuous: Apply one operation at a time, spaced evenly to match `*-rate` per second
+          - continuous: Apply one operation at a time, spaced evenly
           
           [default: batch]
 
@@ -87,7 +87,7 @@ Options:
 
           Possible values:
           - batch:      Apply `*-rate` operations in one batch each second (default)
-          - continuous: Apply one operation at a time, spaced evenly to match `*-rate` per second
+          - continuous: Apply one operation at a time, spaced evenly
           
           [default: batch]
 
@@ -105,24 +105,37 @@ Options:
       --gui-hide
           Ask a running instance (via D-Bus) to hide the Settings GUI, then exit
 
+      --settings-bin <SETTINGS_BIN>
+          Path to the Settings GUI binary (defaults to the sibling of this binary)
+
   -h, --help
           Print help (see a summary with '-h')
 ```
 
 ## Settings GUI
 
-A themed Settings window (egui) can be shown on the desktop to edit the wallpaper options live:
+The Settings window is a **separate winit/eframe process** (`carlson-smith-wallpaper-settings`),
+not part of the background layer. Install both binaries together — the daemon looks for the GUI
+next to itself (override with `--settings-bin`).
 
 - **Show it** by **Shift+Super+clicking** the desktop, or from another terminal with
   `carlson-smith-wayland-live-wallpaper --gui-show` (hide with `--gui-hide`). These talk to the
-  running instance over D-Bus (`org.carlsonsmith.Wallpaper`) and exit immediately.
-- The window lives on the layer-shell **Bottom** layer, so it sits above the pattern but below
-  application windows — it only captures clicks on the exposed desktop, never through other windows.
-- It defaults to the **top-right** of the display and remembers where you last moved it (per output).
-- It is themed to match the active background theme.
+  running daemon over D-Bus (`org.carlsonsmith.Wallpaper`); the daemon then spawns/closes the
+  Settings process, which owns `org.carlsonsmith.Wallpaper.Settings` while it runs.
+- It is an ordinary application window: it appears in niri's window list/overview and is moved,
+  resized and placed by the compositor. Give it a stable `app_id`
+  (`carlson-smith-wallpaper-settings`) so niri window rules can float or position it, e.g.:
 
-Settings are persisted to `~/.config/carlson-smith-wayland-live-wallpaper/config.toml` and become the
-new defaults. Precedence at startup is: built-in defaults < config file < explicit CLI arguments.
+  ```kdl
+  window-rule {
+      match app-id="carlson-smith-wallpaper-settings";
+      open-floating true;
+  }
+  ```
+- It is themed to match the daemon's effective config (including CLI overrides); every edit is
+  written to `~/.config/carlson-smith-wayland-live-wallpaper/config.toml` and the daemon
+  live-applies it within a second. After an external config edit the file becomes the source of
+  truth (CLI overrides no longer re-apply for that session).
 
 ## Reference
 

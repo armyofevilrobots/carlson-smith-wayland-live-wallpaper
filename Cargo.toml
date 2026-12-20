@@ -3,18 +3,28 @@ name = "carlson-smith-wayland-live-wallpaper"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "carlson_wallpaper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "carlson-smith-wayland-live-wallpaper"
+path = "src/main.rs"
+
+[[bin]]
+name = "carlson-smith-wallpaper-settings"
+path = "src/bin/settings/main.rs"
+
 [dependencies]
 smithay-client-toolkit = "0.21"
 wayland-client = "0.31"
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
 
-# Settings GUI (egui rendered headlessly into the layer-shell shm surface).
-egui = { version = "0.38", default-features = false, features = ["bytemuck", "default_fonts"] }
-egui_glow = { version = "0.38", default-features = false }
-khronos-egl = { version = "6", features = ["dynamic"] }
+# Settings GUI (its own winit/eframe process).
+eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "default_fonts", "clipboard"] }
 
-# D-Bus show/hide control.
+# D-Bus control.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 # Persistent configuration.

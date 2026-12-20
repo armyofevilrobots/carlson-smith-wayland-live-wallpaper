@@ -52,15 +52,15 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - `--debug-tiles` draws a 1px red border on tiles that have been rotated (helps visualize updates).
 - Process-control gotcha: `pkill -f name$` misses instances launched with args; match the actual command/args pattern.
 
-## Settings GUI (egui on layer-shell)
-- GUI is a second layer surface on `Layer::Bottom` (above the pattern, below app windows), namespace `truchet-settings`, full-output-sized, `OnDemand` keyboard. Input region is set to just the egui window rect so clicks elsewhere pass through to the background.
-- egui can't use winit/eframe here (no layer-shell support). Render headlessly: `egui` + `egui_glow` on a headless EGL/GLES context (surfaceless/pbuffer) into an FBO, `glReadPixels`, convert premultiplied RGBA→BGRA (flip Y), upload via the existing `wl_shm`/`SlotPool` path.
-- **Readback Y gotcha:** `glReadPixels` is bottom-left origin; the egui window rect is top-down. Flip the read Y (`gl_y = height - y - h`) or you read the wrong (empty) region — only noticeable on large surfaces where the window doesn't fill the screen.
-- **First-frame gotcha:** egui does an invisible sizing pass on frame 1, then paints on frame 2; it requests an immediate repaint. A zero `repaint_after` must arm the timerfd with ≥1ns (a zero `it_value` disarms it).
-- Show triggers: shift-super-left-click on the background (pointer handler checks tracked SCT `Modifiers`), or D-Bus. Hide on Close button / `--gui-hide`.
-- D-Bus: `zbus` blocking service on a background thread owns `org.carlsonsmith.Wallpaper`, interface `…GUI` (`Show`/`Hide`/`Toggle`); methods push to an mpsc channel + write an eventfd polled by the main loop. `--gui-show`/`--gui-hide` are clients handled before any Wayland/config init; error+exit(1) if no instance owns the name.
-- Config: `serde`+`toml` at `~/.config/carlson-smith-wayland-live-wallpaper/config.toml` (atomic temp+rename). Precedence defaults < file < explicit CLI (clap `value_source`). GUI edits live-apply (rebuild patterns, update timers) and save; window position stored per output name + `last_output`.
-- GUI theming: derive `egui::Visuals` from theme fg/bg (window/panel fill = bg, text = fg, dark/light base by bg luminance).
+## Two-process architecture (daemon + Settings GUI)
+- `src/lib.rs` (`carlson_wallpaper`) holds only the shared contract: `settings` module with `Settings`/`Config`/`Gradient`/`ScheduleType`, theme palette (`ThemeArg` + 143 themes), motif names, config load/save (atomic temp+rename), `to_toml_string`/`from_toml_str`.
+- Daemon bin `carlson-smith-wayland-live-wallpaper` (`src/main.rs` + `app.rs`, `args.rs`, `dbus.rs`, `gui_manager.rs`, `timerfd.rs`, `png.rs`, `truchet.rs`): layer-shell pattern, shift-super-click detection, control service, GUI lifecycle. Links no egui/eframe.
+- GUI bin `carlson-smith-wallpaper-settings` (`src/bin/settings/`): ordinary winit/eframe (glow) window, `app_id = carlson-smith-wallpaper-settings`. Owns the config file; daemon only reads it.
+- GUI lifecycle: `gui_manager` thread owns spawn/close/reap. Spawn = sibling of the daemon binary (`--settings-bin` to override). Close = D-Bus `Close` on the GUI's own name (`org.carlsonsmith.Wallpaper.Settings`), which does `ctx.send_viewport_cmd(ViewportCommand::Close)` — thread-safe and wakes the winit loop; eframe then exits and the name is released. Re-showing an open window closes it and spawns a fresh one (bounded wait for the name to be released) so it appears focused on the active workspace; the GUI is single-instance (exits if the name is taken).
+- Daemon control service: `org.carlsonsmith.Wallpaper` (`Show`/`Hide`/`Toggle`/`GetEffectiveConfig`) on a zbus thread; methods only push to an mpsc consumed by `gui_manager` (it may block freely; the wallpaper loop never does). `--gui-show`/`--gui-hide` are clients handled before any Wayland/config init; error+exit(1) if no daemon owns the name.
+- Config sync: daemon keeps effective settings (file + CLI overrides) in `Arc<Mutex<Settings>>`; `GetEffectiveConfig` returns them as TOML so the GUI starts in sync. GUI saves edits to the file; a 1Hz `timerfd` in the daemon polls mtime and reloads **file-only** settings (CLI overrides stop re-applying once the file is externally edited — the file wins). Daemon never writes config.
+- eframe 0.38 gotchas: `App::ui(&mut self, ui: &mut egui::Ui, frame)` (root viewport Ui, no margin — wrap in `Panel`/`CentralPanel` with `.show(ui, …)`, `show_inside` is deprecated); `CreationContext.egui_ctx` is the only real context — a `Context::default()` you make yourself is detached, so `set_visuals`/`send_viewport_cmd` on it do nothing; `on_exit(&mut self, Option<&glow::Context>)` for saving state.
+- Background surface keeps `KeyboardInteractivity::OnDemand` only so shift-super-click can be read (SCT `Modifiers` tracked in `update_modifiers`).
 
 ## CLI/config surface (current)
 - `--gradient`, `--probability`, `--tile-size`, `--passes`
@@ -69,4 +69,5 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - `--mutation-rate` / `--mutation-type` (`batch|continuous`)
 - `--exclude <LIST>`: comma-separated contact-sheet tile names to omit from the shuffled deck (and their inverses); a leading comma is ignored so `--exclude ,-` excludes only `-`
 - `--debug-tiles`, `--dump`/`--sheet` (`--width`/`--height` for dump)
-- `--gui-show` / `--gui-hide`: D-Bus client to show/hide the Settings GUI on a running instance, then exit
+- `--gui-show` / `--gui-hide`: D-Bus client to show/hide the Settings window on a running daemon, then exit
+- `--settings-bin <PATH>`: where the daemon finds the Settings GUI binary (default: sibling of the daemon binary; install both together)
