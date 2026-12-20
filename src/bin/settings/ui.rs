@@ -125,6 +125,27 @@ pub fn show(ui: &mut egui::Ui, settings: &mut Settings, theme_names: &[String]) 
                 }
             });
             ui.horizontal(|ui| {
+                ui.label("Resorption rate");
+                if ui
+                    .add(egui::DragValue::new(&mut settings.resorption_rate).range(0..=1000))
+                    .changed()
+                {
+                    changed = true;
+                }
+                let mut sel = settings.resorption_type.clone();
+                egui::ComboBox::from_id_salt("res_type")
+                    .selected_text(sel.clone())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut sel, "batch".into(), "batch");
+                        ui.selectable_value(&mut sel, "continuous".into(), "continuous");
+                    });
+                if sel != settings.resorption_type {
+                    settings.resorption_type = sel;
+                    changed = true;
+                }
+            });
+
+            ui.horizontal(|ui| {
                 ui.label("Mutation rate");
                 if ui
                     .add(egui::DragValue::new(&mut settings.mutation_rate).range(0..=1000))

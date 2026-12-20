@@ -128,6 +128,16 @@ impl MotifPicker {
         Self { allowed, deck: Vec::new(), pos: 0 }
     }
 
+    /// A random allowed motif other than `current`, uniform over the allowed
+    /// set (returns `current` unchanged if it is the only allowed motif).
+    fn random_other(&self, rng: &mut Rng, current: u8) -> u8 {
+        let choices: Vec<u8> = self.allowed.iter().copied().filter(|&m| m != current).collect();
+        if choices.is_empty() {
+            return current;
+        }
+        choices[(rng.next_u64() as usize) % choices.len()]
+    }
+
     fn next(&mut self, rng: &mut Rng) -> u8 {
         if self.pos >= self.deck.len() {
             self.deck = self.allowed.clone();
@@ -636,9 +646,39 @@ impl Pattern {
         rects
     }
 
-    /// Mutate `n` random tiles: subdivide or join based on the same
+    /// Replace `count` random tiles with a random *different* motif from the
+    /// allowed set. Unlike resorption, tiles keep their position and size;
+    /// only the tile shape changes.
+    pub fn mutate(&mut self, count: usize) -> Vec<Rect> {
+        if count == 0 || self.tiles.is_empty() {
+            return Vec::new();
+        }
+        let base = self.cfg.base;
+        let mut rects: Vec<Rect> = Vec::with_capacity(count);
+        for _ in 0..count {
+            let idx = (self.rng.next_u64() as usize) % self.tiles.len();
+            let current = self.tiles[idx].motif;
+            let next = self.motif_picker.random_other(&mut self.rng, current);
+            if next == current {
+                continue;
+            }
+            self.tiles[idx].motif = next;
+            let r = self.tiles[idx].rect(base);
+            // Different motifs overhang differently; dirty the expanded area so
+            // overhang pixels and overlapping neighbors are cleared/redrawn.
+            rects.push(expand_clamped(r, overflow_margin(r.w), self.w, self.h));
+        }
+        // Repaint each rect. (N is small; duplicates are harmless.)
+        for &r in &rects {
+            if r.w == 0 || r.h == 0 { continue; }
+            self.repaint_rect(r);
+        }
+        rects
+    }
+
+    /// Resorb `n` random tiles: subdivide or join based on the same
     /// gradient/probability rule as initial generation.
-    pub fn mutate(&mut self, n: usize) -> Vec<Rect> {
+    pub fn resorb(&mut self, n: usize) -> Vec<Rect> {
         if n == 0 || self.tiles.is_empty() {
             return Vec::new();
         }
@@ -849,13 +889,57 @@ mod tests {
         assert_eq!(seen.len(), CARLSON_MOTIFS.len() - 2);
     }
 
+    /// Shape mutation: tiles keep position/size but picked ones get a random
+    /// *different* allowed motif; excluded motifs never appear.
+    #[test]
+    fn shape_mutations_replace_motifs_within_allowed_set() {
+        let excluded = 1u16 << 9; // "+"
+        let mut pattern = Pattern::new(1920, 1080, Config { excluded, ..Config::default() });
+        let before: Vec<(usize, usize, usize, u8, u8)> = pattern
+            .tiles
+            .iter()
+            .map(|t| (t.x, t.y, t.depth, t.motif, t.rot))
+            .collect();
+        let dirty = pattern.mutate(300);
+        assert!(!dirty.is_empty(), "mutations should produce dirty rects");
+        let mut changed = 0;
+        for (t, b) in pattern.tiles.iter().zip(&before) {
+            // Position, size and rotation are untouched; only the motif moves.
+            assert_eq!((t.x, t.y, t.depth, t.rot), (b.0, b.1, b.2, b.4));
+            assert!(t.motif < CARLSON_MOTIFS.len() as u8);
+            assert_ne!(t.motif, 9, "excluded motif must never appear");
+            if t.motif != b.3 {
+                changed += 1;
+            } else {
+                // Unpicked tiles keep their motif entirely.
+                assert_eq!(t.motif, b.3);
+            }
+        }
+        assert!(changed > 0, "at least one tile should be mutated");
+    }
+
+    /// Many mutations never introduce an excluded motif.
+    #[test]
+    fn shape_mutations_respect_exclusions_over_time() {
+        let excluded = (1u16 << 9) | (1u16 << 4); // "+" and "-"
+        let mut pattern = Pattern::new(1920, 1080, Config { excluded, ..Config::default() });
+        for _ in 0..20 {
+            pattern.mutate(200);
+            for t in &pattern.tiles {
+                assert!(t.motif < CARLSON_MOTIFS.len() as u8);
+                assert_ne!(t.motif, 9);
+                assert_ne!(t.motif, 4);
+            }
+        }
+    }
+
     #[test]
     fn live_pattern_honors_exclusions() {
         let excluded = (1u16 << 4) | (1u16 << 9); // "-" and "+"
         let mut pattern = Pattern::new(1920, 1080, Config { excluded, ..Config::default() });
         for _ in 0..3 {
             assert!(pattern.tiles.iter().all(|t| t.motif != 4 && t.motif != 9));
-            pattern.mutate(200);
+            pattern.resorb(200);
         }
     }
 
@@ -867,7 +951,7 @@ mod tests {
         assert!(used.iter().all(|&m| (m as usize) < CARLSON_MOTIFS.len()));
 
         // Animation keeps dealing from the same shuffled deck.
-        pattern.mutate(200);
+        pattern.resorb(200);
         let used: std::collections::HashSet<u8> = pattern.tiles.iter().map(|t| t.motif).collect();
         assert_eq!(used.len(), CARLSON_MOTIFS.len());
     }

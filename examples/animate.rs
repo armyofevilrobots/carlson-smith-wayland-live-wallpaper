@@ -3,7 +3,7 @@
 //! Usage: animate <out_dir> <width> <height> <frames> <fg-hex> <bg-hex>
 //!
 //! Each frame advances the pattern like the live daemon's animation does
-//! (4 quarter-turns + 2 mutations), then writes `frameNNN.png`.
+//! (4 quarter-turns + 2 resorptions), then writes `frameNNN.png`.
 
 use carlson_wallpaper::settings::Config;
 use carlson_wallpaper::{png, truchet::Pattern};
@@ -38,7 +38,7 @@ fn main() {
         png::write(&path, w, h, &rgba).unwrap();
         // Advance one animation tick between captured frames.
         pattern.rotate(4);
-        pattern.mutate(2);
+        pattern.resorb(2);
     }
     eprintln!("wrote {frames} frames to {out_dir}");
 }

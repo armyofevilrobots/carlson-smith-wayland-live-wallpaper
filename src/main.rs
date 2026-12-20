@@ -47,6 +47,7 @@ const CONFIG_POLL_PERIOD: std::time::Duration = std::time::Duration::from_secs(1
 enum Role {
     Wl,
     Rotation,
+    Resorption,
     Mutation,
     Config,
 }
@@ -130,6 +131,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     event_queue.roundtrip(&mut app)?;
 
     let mut rotation_timer = make_timerfd(app.rotation_rate(), app.rotation_type());
+    let mut resorption_timer = make_timerfd(app.resorption_rate(), app.resorption_type());
     let mut mutation_timer = make_timerfd(app.mutation_rate(), app.mutation_type());
     let config_timer = make_poll_timerfd(CONFIG_POLL_PERIOD);
 
@@ -139,6 +141,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         if app.take_timers_dirty() {
             rotation_timer = make_timerfd(app.rotation_rate(), app.rotation_type());
+            resorption_timer = make_timerfd(app.resorption_rate(), app.resorption_type());
             mutation_timer = make_timerfd(app.mutation_rate(), app.mutation_type());
         }
 
@@ -156,6 +159,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         push(wl_fd.as_raw_fd(), Role::Wl);
         if let Some(t) = &rotation_timer {
             push(t.as_raw_fd(), Role::Rotation);
+        }
+        if let Some(t) = &resorption_timer {
+            push(t.as_raw_fd(), Role::Resorption);
         }
         if let Some(t) = &mutation_timer {
             push(t.as_raw_fd(), Role::Mutation);
@@ -212,6 +218,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             };
                             app.tick(n);
+                        }
+                    }
+                }
+                Role::Resorption => {
+                    if let Some(t) = &resorption_timer {
+                        let exp = drain_timerfd(t);
+                        if exp > 0 {
+                            let n = match app.resorption_type() {
+                                ScheduleType::Batch => app.resorption_rate(),
+                                ScheduleType::Continuous => {
+                                    (exp as usize).min(app.resorption_rate().max(1)).min(1000)
+                                }
+                            };
+                            app.tick_resorptions(n);
                         }
                     }
                 }

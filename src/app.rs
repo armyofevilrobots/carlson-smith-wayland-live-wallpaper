@@ -61,6 +61,10 @@ pub struct App {
     settings: Settings,
     rate: usize,
     rotation_type: ScheduleType,
+    resorption_rate: usize,
+    resorption_type: ScheduleType,
+    /// Tile-shape replacement animation: random tiles get a random different
+    /// motif (works like rotation-rate).
     mutation_rate: usize,
     mutation_type: ScheduleType,
     /// Modifier state used for the shift-super-click shortcut.
@@ -91,6 +95,8 @@ impl App {
         let cfg = settings.to_config()?;
         let rate = settings.rotation_rate.min(1000);
         let rotation_type = settings.rotation_schedule();
+        let resorption_rate = settings.resorption_rate.min(1000);
+        let resorption_type = settings.resorption_schedule();
         let mutation_rate = settings.mutation_rate.min(1000);
         let mutation_type = settings.mutation_schedule();
         Ok(Self {
@@ -108,6 +114,8 @@ impl App {
             settings,
             rate,
             rotation_type,
+            resorption_rate,
+            resorption_type,
             mutation_rate,
             mutation_type,
             modifiers: Modifiers::default(),
@@ -123,6 +131,12 @@ impl App {
     }
     pub fn rotation_type(&self) -> ScheduleType {
         self.rotation_type
+    }
+    pub fn resorption_rate(&self) -> usize {
+        self.resorption_rate
+    }
+    pub fn resorption_type(&self) -> ScheduleType {
+        self.resorption_type
     }
     pub fn mutation_rate(&self) -> usize {
         self.mutation_rate
@@ -156,6 +170,8 @@ impl App {
         self.cfg = cfg;
         self.rate = self.settings.rotation_rate.min(1000);
         self.rotation_type = self.settings.rotation_schedule();
+        self.resorption_rate = self.settings.resorption_rate.min(1000);
+        self.resorption_type = self.settings.resorption_schedule();
         self.mutation_rate = self.settings.mutation_rate.min(1000);
         self.mutation_type = self.settings.mutation_schedule();
         self.timers_dirty = true;
@@ -175,6 +191,25 @@ impl App {
 
     // ---- background animation --------------------------------------------
 
+    pub fn tick_resorptions(&mut self, count: usize) {
+        if count == 0 || self.resorption_rate == 0 {
+            return;
+        }
+        for s in &mut self.surfaces {
+            let Some(pattern) = s.pattern.as_mut() else { continue; };
+            if s.buffer.is_none() || s.canvas.is_empty() { continue; }
+            let rects = pattern.resorb(count);
+            if rects.is_empty() {
+                continue;
+            }
+            for &r in &rects {
+                pattern.downsample_into(&mut s.canvas, r);
+            }
+            Self::commit_surface_canvas(&mut self.pool, s, &rects);
+        }
+    }
+
+    /// Tile-shape mutation: `count` random tiles get a random different motif.
     pub fn tick_mutations(&mut self, count: usize) {
         if count == 0 || self.mutation_rate == 0 {
             return;

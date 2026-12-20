@@ -105,11 +105,22 @@ pub struct Args {
     #[arg(long, value_enum, default_value_t = ScheduleTypeArg::Batch)]
     pub rotation_type: ScheduleTypeArg,
 
-    /// Tiles to mutate per second (subdivide or rejoin; 0 = disabled).
+    /// Tiles to resorb per second (subdivide or rejoin; 0 = disabled).
+    #[arg(long, default_value_t = 0)]
+    pub resorption_rate: usize,
+
+    /// How resorption is scheduled: `batch` or `continuous`.
+    #[arg(long, value_enum, default_value_t = ScheduleTypeArg::Batch)]
+    pub resorption_type: ScheduleTypeArg,
+
+    /// Tiles to mutate per second: each replaced with a random different
+    /// motif (0 = disabled). Works like --rotation-rate, but swaps the tile
+    /// shape instead of rotating it.
     #[arg(long, default_value_t = 0)]
     pub mutation_rate: usize,
 
-    /// How mutations are scheduled: `batch` or `continuous`.
+    /// How mutations are scheduled: `batch` (all per second at once) or
+    /// `continuous` (one tile at a time, evenly spaced).
     #[arg(long, value_enum, default_value_t = ScheduleTypeArg::Batch)]
     pub mutation_type: ScheduleTypeArg,
 
@@ -210,6 +221,12 @@ impl Args {
         }
         if explicit("rotation-type") {
             s.rotation_type = schedule_name(self.rotation_type.into());
+        }
+        if explicit("resorption-rate") {
+            s.resorption_rate = self.resorption_rate;
+        }
+        if explicit("resorption-type") {
+            s.resorption_type = schedule_name(self.resorption_type.into());
         }
         if explicit("mutation-rate") {
             s.mutation_rate = self.mutation_rate;

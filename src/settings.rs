@@ -179,6 +179,13 @@ pub struct Settings {
     #[serde(default = "default_schedule")]
     pub rotation_type: String,
     #[serde(default)]
+    pub resorption_rate: usize,
+    #[serde(default = "default_schedule")]
+    pub resorption_type: String,
+    /// Tile-shape mutation: random tiles replaced with a random different
+    /// motif. (These keys used to mean the resorption animation; they mean
+    /// tile-shape replacement again now, so old configs map onto it.)
+    #[serde(default)]
     pub mutation_rate: usize,
     #[serde(default = "default_schedule")]
     pub mutation_type: String,
@@ -218,6 +225,8 @@ impl Default for Settings {
             passes: default_passes(),
             rotation_rate: 0,
             rotation_type: default_schedule(),
+            resorption_rate: 0,
+            resorption_type: default_schedule(),
             mutation_rate: 0,
             mutation_type: default_schedule(),
             exclude: Vec::new(),
@@ -283,6 +292,9 @@ impl Settings {
 
     pub fn rotation_schedule(&self) -> ScheduleType {
         schedule_from_name(&self.rotation_type)
+    }
+    pub fn resorption_schedule(&self) -> ScheduleType {
+        schedule_from_name(&self.resorption_type)
     }
     pub fn mutation_schedule(&self) -> ScheduleType {
         schedule_from_name(&self.mutation_type)
@@ -410,6 +422,25 @@ mod tests {
         .unwrap();
         assert_eq!(s.gui.last_output.as_deref(), Some("DP-1"));
         assert_eq!(s.gui.size, None);
+    }
+
+    /// The mutation_* keys mean tile-shape replacement again; they are
+    /// independent of the resorption_* fields.
+    #[test]
+    fn mutation_keys_map_to_tile_shape_mutation() {
+        let s: Settings = toml::from_str(
+            "resorption_rate = 3\nresorption_type = \"continuous\"\nmutation_rate = 7\nmutation_type = \"batch\"\n",
+        )
+        .unwrap();
+        assert_eq!(s.resorption_rate, 3);
+        assert_eq!(s.resorption_type, "continuous");
+        assert_eq!(s.mutation_rate, 7);
+        assert_eq!(s.mutation_type, "batch");
+
+        // Defaults: both animations off.
+        let s = Settings::default();
+        assert_eq!(s.resorption_rate, 0);
+        assert_eq!(s.mutation_rate, 0);
     }
 
     #[test]

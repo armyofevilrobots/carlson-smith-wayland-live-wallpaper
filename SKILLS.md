@@ -29,9 +29,9 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - Scheduling: `batch` = 1s interval, apply `rate` ops per tick. `continuous` = interval `1/rate` seconds, apply 1 op per tick (coalesce catch-up expirations to avoid storms).
 
 ## Rendering/state design
-- Keep retained render state (`Pattern`): config, tile list, RNG, a shuffled deck of all 15 motif indices, polygon sets for all 15 motifs, and the supersampled pixel buffer. Don’t regenerate the whole pattern per tick. Each tile stores its own motif index; rotation keeps it, subdivision/mutation deals new ones.
+- Keep retained render state (`Pattern`): config, tile list, RNG, a shuffled deck of all 15 motif indices, polygon sets for all 15 motifs, and the supersampled pixel buffer. Don’t regenerate the whole pattern per tick. Each tile stores its own motif index; rotation keeps it, subdivision deals new ones.
 - Initial generation is deterministic (seeded splitmix64, mixed with size) so a given size/config is stable.
-- Rotation/mutation operate on the live tile vec and RNG; mutation may restructure the tile list (keep it depth-sorted, largest first).
+- Rotation/resorption/shape-mutation operate on the live tile vec and RNG; resorption may restructure the tile list (keep it depth-sorted, largest first). Shape mutation only rewrites a tile’s motif.
 
 ## Dirty-rect repaint (critical for correctness)
 - Tile arcs intentionally overhang the tile cell by up to `size/3`; overhang pixels are required for seamless joins.
@@ -39,11 +39,12 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - Repaint: clear dirty rect to bg, then redraw every tile whose **expanded bounds** intersect the dirty rect, in depth order (largest first), drawing **clipped to the dirty rect**. Then downsample/damage only that rect.
 - Without expanded bounds you truncate overhang. Without clipping, a redrawn tile (including its background polygons/overhang) overpaints neighbors outside the dirty rect and corrupts curves.
 
-## Rotation / mutation
+## Rotation / resorption / shape mutation
 - Rotation: pick a random tile (any scale), `rot = (rot+1) % 4`; rotation is around tile center in unit coords before scaling into the tile rect.
-- Mutation: pick a random tile; roll against the same `gradient*probability`.
+- Resorption: pick a random tile; roll against the same `gradient*probability`.
   - Subdivide (`roll < p`) only if `depth < max_depth` (replace with 4 children at `depth+1`, fresh random rotations). Skip if it would go below min size.
   - Join (`roll >= p`) only if `depth > 0` and the exact 4 sibling quadrants exist at the same depth (replace with parent at `depth-1`, fresh random rotation). Skip invalid/incomplete cases (no forced fallback).
+- Shape mutation: like rotation (pure random picks, no probability roll), but the picked tile gets `motif_picker.random_other(rng, current)` — a random *different* allowed motif; position/size/rotation untouched.
 
 ## Debugging / verification
 - Offline modes: `--dump` (render WxH to PNG) and `--sheet` (contact sheet of Carlson's 15 Figure 7 motifs only; no other matchings). PNG writer is dependency-free (stored deflate).
@@ -80,7 +81,9 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - `--gradient`, `--probability`, `--tile-size`, `--passes`
 - `--fg`, `--bg`, `--theme` (named palettes, including themes imported from the dux-plugin-registry; explicit `--fg`/`--bg` override theme)
 - `--rotation-rate` / `--rotation-type` (`batch|continuous`)
-- `--mutation-rate` / `--mutation-type` (`batch|continuous`)
+- `--resorption-rate` / `--resorption-type` (`batch|continuous`; subdivide/rejoin — the engine op is `Pattern::resorb`)
+- `--mutation-rate` / `--mutation-type` (`batch|continuous`): works like rotation, but replaces picked tiles with a
+  random *different* allowed motif (`Pattern::mutate`); excluded motifs are never used
 - `--exclude <LIST>`: comma-separated contact-sheet tile names to omit from the shuffled deck (and their inverses); a leading comma is ignored so `--exclude ,-` excludes only `-`
 - `--debug-tiles`, `--dump`/`--sheet` (`--width`/`--height` for dump)
 - `--gui-show` / `--gui-hide`: D-Bus client to show/hide the Settings window on a running daemon, then exit
