@@ -13,7 +13,7 @@ mod ui;
 #[path = "../src/bin/settings/visuals.rs"]
 mod visuals;
 
-use carlson_wallpaper::settings::theme::{resolve_palette, ThemeArg};
+use carlson_wallpaper::settings::theme::{resolve_palette, PaletteColors, ThemeArg};
 use carlson_wallpaper::settings::Settings;
 use carlson_wallpaper::truchet::Pattern;
 use carlson_wallpaper::{png, settings::Config};
@@ -89,6 +89,20 @@ fn render_pattern(theme: &str, w: usize, h: usize) -> Result<Vec<u8>, String> {
     Ok(rgba)
 }
 
+/// The exclusion-accordion thumbnails, drawn like the real Settings window.
+fn motif_tiles(ctx: &egui::Context, palette: &PaletteColors) -> Vec<egui::TextureHandle> {
+    (0..carlson_wallpaper::settings::CARLSON_MOTIF_NAMES.len())
+        .map(|motif| {
+            let (w, h, shm) = carlson_wallpaper::truchet::tile_shm(
+                motif, 40, palette.surface, palette.background, false,
+            );
+            let rgba = carlson_wallpaper::png::from_shm(&shm);
+            let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+            ctx.load_texture(format!("motif-{motif}"), image, egui::TextureOptions::LINEAR)
+        })
+        .collect()
+}
+
 /// Headless egui: EGL/GLES context -> FBO -> glReadPixels -> RGBA (top-down).
 fn render_settings_ui(theme: &str, w: usize, h: usize) -> Result<Vec<u8>, String> {
     let mut renderer = HeadlessRenderer::new().ok_or("no EGL/GLES headless renderer")?;
@@ -118,7 +132,8 @@ fn render_settings_ui(theme: &str, w: usize, h: usize) -> Result<Vec<u8>, String
             egui::Id::unique("root"),
             egui::UiBuilder::new(),
         );
-        let _ = ui::show(&mut root, &mut settings, &theme_names);
+        let tiles = motif_tiles(&ctx, &palette);
+        let _ = ui::show(&mut root, &mut settings, &theme_names, &tiles);
         let full = ctx.end_pass();
         let ppp = full.pixels_per_point;
         let clipped = ctx.tessellate(full.shapes, ppp);

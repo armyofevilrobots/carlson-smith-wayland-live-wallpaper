@@ -806,6 +806,23 @@ pub fn render_with(w: usize, h: usize, cfg: Config) -> Vec<u8> {
 }
 
 
+/// Render one motif tile (including its wing overhang) at `size` px in the
+/// given colors: returns (width, height, shm Argb8888 bytes). Used by the
+/// Settings GUI for its exclusion thumbnails.
+pub fn tile_shm(motif: usize, size: usize, fg: u32, bg: u32, invert: bool) -> (usize, usize, Vec<u8>) {
+    let size = size.max(8);
+    let margin = overflow_margin(size);
+    let w = size + 2 * margin;
+    let h = w;
+    let cw = w * SS;
+    let ch = h * SS;
+    let mut buf = vec![bg; cw * ch];
+    let polys = tile_polygons(CARLSON_MOTIFS[motif]);
+    let clip = Clip { x0: 0, y0: 0, x1: cw, y1: ch };
+    draw_tile(&mut buf, w, h, margin, margin, size, invert, 0, fg, bg, &polys, clip);
+    (w, h, downsample_full_buf(&buf, w, h))
+}
+
 /// Debug contact sheet of Carlson's fifteen tile motifs: returns
 /// (width, height, shm Argb8888 bytes).
 ///
@@ -815,9 +832,11 @@ pub fn render_with(w: usize, h: usize, cfg: Config) -> Vec<u8> {
 /// being clipped, and each tile is clipped to its own padded cell so a motif
 /// can never repaint a neighbour.
 pub fn sheet() -> (usize, usize, Vec<u8>) {
-    let tiles = CARLSON_MOTIFS;
-    let cols = 5usize;
-    let rows = tiles.len().div_ceil(cols);
+    use crate::settings::CARLSON_MOTIF_GROUPS;
+    let groups = &CARLSON_MOTIF_GROUPS;
+    // One row per tile family, so related tiles share a horizontal line.
+    let cols = groups.iter().map(|g| g.len()).max().unwrap_or(1);
+    let rows = groups.len();
     let tile = 80usize;
     let gap = tile; // gap equal to the tile size
     let cell = tile + gap;
@@ -827,10 +846,12 @@ pub fn sheet() -> (usize, usize, Vec<u8>) {
     let cw = w * SS;
     let ch = h * SS;
     let mut buf = vec![SHEET_CANVAS_BG; cw * ch];
-    for (i, m) in tiles.iter().enumerate() {
+    for (row, group) in groups.iter().enumerate() {
+        for (col, &i) in group.iter().enumerate() {
+        let m = CARLSON_MOTIFS[i];
         let polys = tile_polygons(m);
-        let x0 = margin + (i % cols) * cell;
-        let y0 = margin + (i / cols) * cell;
+        let x0 = margin + col * cell;
+        let y0 = margin + row * cell;
         // Include the full arc overhang, but never spill into another tile.
         let clip = Clip {
             x0: x0.saturating_sub(margin) * SS,
@@ -842,6 +863,7 @@ pub fn sheet() -> (usize, usize, Vec<u8>) {
             &mut buf, w, h, x0, y0, tile,
             false, 0, SHEET_FG, SHEET_TILE_BG, &polys, clip,
         );
+        }
     }
     (w, h, downsample_full_buf(&buf, w, h))
 }
@@ -954,6 +976,16 @@ mod tests {
         pattern.resorb(200);
         let used: std::collections::HashSet<u8> = pattern.tiles.iter().map(|t| t.motif).collect();
         assert_eq!(used.len(), CARLSON_MOTIFS.len());
+    }
+
+    #[test]
+    fn tile_shm_renders_each_motif() {
+        for motif in 0..CARLSON_MOTIFS.len() {
+            let (w, h, shm) = super::tile_shm(motif, 48, 0xFF00_0000, 0xFFFF_FFFF, false);
+            assert_eq!(shm.len(), w * h * 4);
+            let ink = shm.chunks_exact(4).filter(|p| p[0] < 128).count();
+            assert!(ink > 0, "motif {motif} rendered nothing");
+        }
     }
 
     #[test]

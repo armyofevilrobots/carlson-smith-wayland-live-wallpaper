@@ -143,6 +143,22 @@ pub fn motif_index(name: &str) -> Option<usize> {
     CARLSON_MOTIF_NAMES.iter().position(|&n| n == name)
 }
 
+/// Motif indices grouped by tile family for display, one group per row:
+/// the four `fn*` frowns, the four `t*` T-junctions, `/` and `\`, `-` and `|`,
+/// then the remaining `+.`, `+` and `x.`. Covers every motif exactly once.
+pub const CARLSON_MOTIF_GROUPS: [&[usize]; 5] = [
+    &[1, 2, 5, 13],  // fnw, fne, fse, fsw
+    &[3, 7, 11, 12], // tn, te, ts, tw
+    &[6, 14],       // /, \
+    &[4, 8],        // -, |
+    &[0, 9, 10],    // +., +, x.
+];
+
+/// Motif indices in display order (groups flattened).
+pub fn motif_display_order() -> Vec<usize> {
+    CARLSON_MOTIF_GROUPS.iter().flat_map(|g| g.iter().copied()).collect()
+}
+
 /// Where the Settings window was last placed, per output, plus last-used output.
 ///
 /// Kept for compatibility with older config files; the client can no longer
@@ -441,6 +457,25 @@ mod tests {
         let s = Settings::default();
         assert_eq!(s.resorption_rate, 0);
         assert_eq!(s.mutation_rate, 0);
+    }
+
+    #[test]
+    fn motif_groups_cover_every_motif_once() {
+        let mut seen: Vec<usize> = motif_display_order();
+        seen.sort_unstable();
+        assert_eq!(seen, (0..CARLSON_MOTIF_NAMES.len()).collect::<Vec<_>>());
+        // Related tiles share a group.
+        for group in CARLSON_MOTIF_GROUPS {
+            let names: Vec<&str> = group.iter().map(|&i| CARLSON_MOTIF_NAMES[i]).collect();
+            assert!(
+                names.iter().all(|n| n.starts_with('f')) ||
+                names.iter().all(|n| n.starts_with('t')) ||
+                names.iter().all(|n| *n == "/" || *n == "\\") ||
+                names.iter().all(|n| *n == "-" || *n == "|") ||
+                names.iter().all(|n| ["+.", "+", "x."].contains(n)),
+                "mixed family in group {names:?}"
+            );
+        }
     }
 
     #[test]

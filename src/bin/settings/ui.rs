@@ -1,10 +1,15 @@
 //! The Settings window UI, drawn inside the eframe root viewport.
 
-use carlson_wallpaper::settings::{Settings, CARLSON_MOTIF_NAMES};use eframe::egui;
+use carlson_wallpaper::settings::{Settings, CARLSON_MOTIF_GROUPS, CARLSON_MOTIF_NAMES};use eframe::egui;
 
 /// Build the settings UI inside the root viewport's `ui`.
 /// Returns (settings_changed, close_requested).
-pub fn show(ui: &mut egui::Ui, settings: &mut Settings, theme_names: &[String]) -> (bool, bool) {
+pub fn show(
+    ui: &mut egui::Ui,
+    settings: &mut Settings,
+    theme_names: &[String],
+    tiles: &[egui::TextureHandle],
+) -> (bool, bool) {
     let mut changed = false;
     let mut close = false;
 
@@ -170,28 +175,9 @@ pub fn show(ui: &mut egui::Ui, settings: &mut Settings, theme_names: &[String]) 
             egui::CollapsingHeader::new("Exclude motifs")
                 .default_open(false)
                 .show(ui, |ui| {
-                    ui.label("These tiles (and their inverses) won't be placed:");
-                    egui::Grid::new("exclude_grid")
-                        .num_columns(5)
-                        .spacing([12.0, 6.0])
-                        .show(ui, |ui| {
-                            for (i, name) in CARLSON_MOTIF_NAMES.iter().copied().enumerate() {
-                                let mut excluded = settings.exclude.iter().any(|e| e == name);
-                                if ui.checkbox(&mut excluded, name).changed() {
-                                    if excluded {
-                                        if !settings.exclude.iter().any(|e| e == name) {
-                                            settings.exclude.push(name.to_string());
-                                        }
-                                    } else {
-                                        settings.exclude.retain(|e| e != name);
-                                    }
-                                    changed = true;
-                                }
-                                if (i + 1) % 5 == 0 {
-                                    ui.end_row();
-                                }
-                            }
-                        });
+                    ui.label("Click a tile to exclude it (press again to enable).");
+                    ui.label("Excluded tiles appear pressed:");
+                    changed |= exclude_grid(ui, settings, tiles);
                 });
 
             if ui.checkbox(&mut settings.debug_tiles, "Debug tile borders").changed() {
@@ -212,4 +198,83 @@ pub fn show(ui: &mut egui::Ui, settings: &mut Settings, theme_names: &[String]) 
     });
 
     (changed, close)
+}
+
+
+/// The exclusion thumbnails, one row per tile family (frowns, T-junctions,
+/// slash/backslash, bars, then the rest). Returns true if an exclusion changed.
+fn exclude_grid(ui: &mut egui::Ui, settings: &mut Settings, tiles: &[egui::TextureHandle]) -> bool {
+    let mut changed = false;
+    for group in CARLSON_MOTIF_GROUPS {
+        ui.horizontal(|ui| {
+            for &i in group {
+                let name = CARLSON_MOTIF_NAMES[i];
+                let excluded = settings.exclude.iter().any(|e| e == name);
+                let button = match tiles.get(i) {
+                    Some(tex) => egui::Button::image(
+                        egui::Image::new(tex).fit_to_exact_size(egui::vec2(40.0, 40.0)),
+                    ),
+                    // Fallback if thumbnails are unavailable.
+                    None => egui::Button::new(name),
+                }
+                .selected(excluded);
+                let resp = ui.add(button).on_hover_text(name);
+                if resp.clicked() {
+                    if excluded {
+                        settings.exclude.retain(|e| e != name);
+                    } else {
+                        settings.exclude.push(name.to_string());
+                    }
+                    changed = true;
+                }
+            }
+        });
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::show;
+    use carlson_wallpaper::settings::Settings;
+
+    /// The exclusion thumbnails must be laid out one tile family per row:
+    /// four frowns, four T-junctions, slash/backslash, bar pairs, then the
+    /// remaining three.
+    #[test]
+    fn exclusion_tiles_are_grouped_by_family_rows() {
+        let ctx = egui::Context::default();
+        let mut settings = Settings::default();
+        let mut row_counts: Vec<usize> = Vec::new();
+        for _ in 0..2 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(420.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            ctx.begin_pass(raw);
+            let mut root = egui::Ui::new(
+                ctx.clone(),
+                egui::Id::unique("root"),
+                egui::UiBuilder::new(),
+            );
+            let _ = exclude_grid(&mut root, &mut settings, &[]);
+            let out = ctx.end_pass();
+
+            // Count button frames per distinct y coordinate.
+            let mut rows: std::collections::BTreeMap<i64, usize> = Default::default();
+            for shape in &out.shapes {
+                if let egui::Shape::Rect(r) = &shape.shape {
+                    if r.rect.width() > 10.0 && r.rect.height() > 10.0 {
+                        *rows.entry(r.rect.min.y.round() as i64).or_default() += 1;
+                    }
+                }
+            }
+            row_counts = rows.values().copied().collect();
+        }
+        assert_eq!(row_counts, vec![4, 4, 2, 2, 3], "one row per tile family");
+    }
 }

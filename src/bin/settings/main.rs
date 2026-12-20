@@ -25,6 +25,10 @@ struct SettingsApp {
     theme_names: Vec<String>,
     ctx: egui::Context,
     last_colors: Option<u32>,
+    /// One thumbnail per Carlson motif, drawn in the current theme colors.
+    tiles: Vec<egui::TextureHandle>,
+    /// (fg, bg) the thumbnails were drawn with.
+    tiles_colors: Option<(u32, u32)>,
     /// Window size seen this frame, persisted on exit.
     last_size: Option<[f32; 2]>,
 }
@@ -41,13 +45,38 @@ impl SettingsApp {
             self.ctx.set_visuals(visuals_for(&palette));
         }
     }
+
+    /// (Re)build the motif thumbnails when the theme's pattern colors change.
+    fn update_tiles(&mut self) {
+        let (fg, bg) = self
+            .settings
+            .resolve_colors()
+            .unwrap_or((carlson_wallpaper::settings::DEFAULT_FG, carlson_wallpaper::settings::DEFAULT_BG));
+        if self.tiles_colors == Some((fg, bg)) && !self.tiles.is_empty() {
+            return;
+        }
+        self.tiles_colors = Some((fg, bg));
+        self.tiles = (0..carlson_wallpaper::settings::CARLSON_MOTIF_NAMES.len())
+            .map(|motif| {
+                let (w, h, shm) = carlson_wallpaper::truchet::tile_shm(motif, 40, fg, bg, false);
+                let rgba = carlson_wallpaper::png::from_shm(&shm);
+                let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+                self.ctx.load_texture(
+                    format!("motif-{motif}"),
+                    image,
+                    egui::TextureOptions::LINEAR,
+                )
+            })
+            .collect();
+    }
 }
 
 impl eframe::App for SettingsApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.apply_theme();
+        self.update_tiles();
 
-        let (changed, close) = ui::show(ui, &mut self.settings, &self.theme_names);
+        let (changed, close) = ui::show(ui, &mut self.settings, &self.theme_names, &self.tiles);
         if changed {
             if let Err(e) = self.settings.save() {
                 eprintln!("warning: could not save config: {e}");
@@ -114,6 +143,8 @@ fn main() -> eframe::Result {
                 theme_names,
                 ctx: cc.egui_ctx.clone(),
                 last_colors: None,
+                tiles: Vec::new(),
+                tiles_colors: None,
                 last_size: None,
             }))
         }),
