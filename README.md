@@ -140,6 +140,9 @@ Options:
           
           A leading comma is ignored, so `--exclude ,-` excludes only the `-` tile.
 
+      --follow-dux-theme
+          Follow the theme currently set in DMS/Dux (`~/.config/dms/settings.json`)
+
       --gui-show
           Ask a running instance (via D-Bus) to show the Settings GUI, then exit
 
@@ -179,6 +182,9 @@ next to itself (override with `--settings-bin`).
   written to `~/.config/carlson-smith-wayland-live-wallpaper/config.toml` and the daemon
   live-applies it within a second. After an external config edit the file becomes the source of
   truth (CLI overrides no longer re-apply for that session).
+- The **"Follow DMS/Dux theme"** toggle (right under the theme selector, which it disables) makes
+  the wallpaper track the theme currently set in DMS/Dux. Same as `--follow-dux-theme`: the daemon
+  watches `~/.config/dms/settings.json` with inotify and switches themes whenever it changes.
 
 ## Reference
 

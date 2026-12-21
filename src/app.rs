@@ -28,6 +28,7 @@ use wayland_client::{
 };
 
 use crate::dbus::GuiCommand;
+use crate::dms::{self, DmsWatcher};
 use carlson_wallpaper::truchet::{Pattern, Rect};
 
 /// Namespace used by niri's `layer-rule` matching (e.g. for
@@ -76,6 +77,8 @@ pub struct App {
     gui_tx: Sender<GuiCommand>,
     /// mtime of the config file at the last check, for live reloads.
     last_config_mtime: Option<SystemTime>,
+    /// inotify watch on DMS's settings.json while `follow_dux_theme` is on.
+    dms_watcher: Option<DmsWatcher>,
     timers_dirty: bool,
 }
 
@@ -99,7 +102,7 @@ impl App {
         let resorption_type = settings.resorption_schedule();
         let mutation_rate = settings.mutation_rate.min(1000);
         let mutation_type = settings.mutation_schedule();
-        Ok(Self {
+        let mut app = Self {
             registry_state,
             compositor_state,
             shm_state,
@@ -122,8 +125,11 @@ impl App {
             shared,
             gui_tx,
             last_config_mtime: config_mtime(),
+            dms_watcher: None,
             timers_dirty: false,
-        })
+        };
+        app.sync_follow();
+        Ok(app)
     }
 
     pub fn rotation_rate(&self) -> usize {
@@ -158,6 +164,7 @@ impl App {
         self.last_config_mtime = mtime;
         self.settings = Settings::load();
         self.apply_settings();
+        self.sync_follow();
     }
 
     /// Apply the current settings: rebuild backgrounds, update animation rates.
@@ -294,6 +301,52 @@ impl App {
         }
         s.layer.wl_surface().commit();
         s.buffer = Some(new_buf);
+    }
+}
+
+impl App {
+    /// The inotify fd for DMS's settings.json, if following is enabled.
+    pub fn dms_fd(&self) -> Option<i32> {
+        self.dms_watcher.as_ref().map(|w| w.raw_fd())
+    }
+
+    /// Arm/disarm the DMS watcher to match `follow_dux_theme`, applying the
+    /// current DMS theme right away when it is (re)enabled.
+    fn sync_follow(&mut self) {
+        if !self.settings.follow_dux_theme {
+            self.dms_watcher = None;
+            return;
+        }
+        if self.dms_watcher.is_none() {
+            self.dms_watcher = DmsWatcher::new();
+        }
+        // Apply whatever DMS currently has (startup / re-enable).
+        if let Some(theme) = dms::followed_theme(self.settings.theme.as_deref()) {
+            self.apply_followed_theme(theme);
+        }
+    }
+
+    /// Called when the DMS settings.json changes: re-resolve and apply.
+    pub fn poll_dms(&mut self) {
+        let Some(watcher) = &self.dms_watcher else { return };
+        if !watcher.drain() {
+            return;
+        }
+        if let Some(theme) = dms::followed_theme(self.settings.theme.as_deref()) {
+            self.apply_followed_theme(theme);
+        }
+    }
+
+    fn apply_followed_theme(&mut self, theme: String) {
+        eprintln!("follow-dux-theme: switching to '{theme}'");
+        self.settings.theme = Some(theme);
+        // Explicit color overrides would mask the followed theme.
+        self.settings.fg = None;
+        self.settings.bg = None;
+        self.apply_settings();
+        if let Err(e) = self.settings.save() {
+            eprintln!("warning: could not save config: {e}");
+        }
     }
 }
 

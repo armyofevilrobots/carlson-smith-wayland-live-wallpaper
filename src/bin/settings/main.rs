@@ -31,6 +31,9 @@ struct SettingsApp {
     tiles_colors: Option<(u32, u32)>,
     /// Window size seen this frame, persisted on exit.
     last_size: Option<[f32; 2]>,
+    /// mtime of config.toml when we last read/wrote it; used to pick up
+    /// changes the daemon makes (e.g. a followed DMS theme).
+    last_config_mtime: Option<std::time::SystemTime>,
 }
 
 impl SettingsApp {
@@ -42,6 +45,29 @@ impl SettingsApp {
         if self.last_colors != Some(palette.surface) {
             self.last_colors = Some(palette.surface);
             self.ctx.set_visuals(visuals_for(&palette));
+        }
+    }
+
+    fn config_mtime() -> Option<std::time::SystemTime> {
+        carlson_wallpaper::settings::config_path()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok())
+    }
+
+    /// Reload config.toml when another process (the daemon) changed it, and
+    /// force an egui repaint so the new theme is reflected immediately.
+    fn reload_if_changed(&mut self, ctx: &egui::Context) {
+        let mtime = Self::config_mtime();
+        if mtime == self.last_config_mtime {
+            return;
+        }
+        self.last_config_mtime = mtime;
+        if mtime.is_some() {
+            self.settings = Settings::load();
+            // The theme may have changed under us: re-derive the visuals and
+            // schedule a frame right away instead of waiting for input.
+            self.last_colors = None;
+            ctx.request_repaint();
         }
     }
 
@@ -72,14 +98,22 @@ impl SettingsApp {
 
 impl eframe::App for SettingsApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.reload_if_changed(ui.ctx());
         self.apply_theme();
         self.update_tiles();
+
+        // While following DMS the daemon may rewrite config.toml at any time;
+        // keep waking up so the mtime check above runs even when idle.
+        if self.settings.follow_dux_theme {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        }
 
         let (changed, close) = ui::show(ui, &mut self.settings, &self.theme_names, &self.tiles);
         if changed {
             if let Err(e) = self.settings.save() {
                 eprintln!("warning: could not save config: {e}");
             }
+            self.last_config_mtime = Self::config_mtime();
         }
 
         if let Some(rect) = ui.input(|i| i.raw.screen_rect) {
@@ -145,6 +179,7 @@ fn main() -> eframe::Result {
                 tiles: Vec::new(),
                 tiles_colors: None,
                 last_size: None,
+                last_config_mtime: SettingsApp::config_mtime(),
             }))
         }),
     )

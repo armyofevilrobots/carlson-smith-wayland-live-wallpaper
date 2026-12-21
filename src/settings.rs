@@ -214,6 +214,9 @@ pub struct Settings {
     pub exclude: Vec<String>,
     #[serde(default)]
     pub debug_tiles: bool,
+    /// Follow the theme currently set in DMS/Dux (`~/.config/dms/settings.json`).
+    #[serde(default)]
+    pub follow_dux_theme: bool,
     #[serde(default)]
     pub gui: GuiSettings,
 }
@@ -252,6 +255,7 @@ impl Default for Settings {
             mutation_type: default_schedule(),
             exclude: Vec::new(),
             debug_tiles: false,
+            follow_dux_theme: false,
             gui: GuiSettings::default(),
         }
     }

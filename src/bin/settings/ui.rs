@@ -33,25 +33,36 @@ pub fn show(
             ui.add_space(4.0);
 
             // Theme ---------------------------------------------------------
+            // While following DMS/Dux the selector is disabled, but still shows
+            // the theme currently in use.
             ui.horizontal(|ui| {
                 ui.label("Theme");
-                let current = settings.theme.clone().unwrap_or_else(|| "(default)".into());
-                let mut selected = current.clone();
-                egui::ComboBox::from_id_salt("theme_combo")
-                    .selected_text(current.clone())
-                    .width(220.0)
-                    .show_ui(ui, |ui| {
-                        for name in theme_names {
-                            ui.selectable_value(&mut selected, name.clone(), name);
-                        }
-                    });
-                if selected != current {
-                    settings.theme = Some(selected);
-                    settings.fg = None;
-                    settings.bg = None;
-                    changed = true;
-                }
+                ui.add_enabled_ui(!settings.follow_dux_theme, |ui| {
+                    let current = settings.theme.clone().unwrap_or_else(|| "(default)".into());
+                    let mut selected = current.clone();
+                    egui::ComboBox::from_id_salt("theme_combo")
+                        .selected_text(current.clone())
+                        .width(220.0)
+                        .show_ui(ui, |ui| {
+                            for name in theme_names {
+                                ui.selectable_value(&mut selected, name.clone(), name);
+                            }
+                        });
+                    if selected != current {
+                        settings.theme = Some(selected);
+                        settings.fg = None;
+                        settings.bg = None;
+                        changed = true;
+                    }
+                });
             });
+            if ui
+                .checkbox(&mut settings.follow_dux_theme, "Follow DMS/Dux theme")
+                .on_hover_text("Use the theme currently set in DMS (~/.config/dms/settings.json)")
+                .changed()
+            {
+                changed = true;
+            }
 
             // Foreground / background colors --------------------------------
             let (fg, bg) = settings

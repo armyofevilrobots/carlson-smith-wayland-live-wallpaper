@@ -26,6 +26,7 @@ use wayland_client::{globals::registry_queue_init, Connection};
 mod app;
 mod args;
 mod dbus;
+mod dms;
 mod gui_manager;
 mod timerfd;
 
@@ -50,6 +51,7 @@ enum Role {
     Resorption,
     Mutation,
     Config,
+    Dms,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -177,6 +179,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(t) = &config_timer {
             push(t.as_raw_fd(), Role::Config);
         }
+        if let Some(fd) = app.dms_fd() {
+            push(fd, Role::Dms);
+        }
 
         let poll_rc = unsafe { libc::poll(pollfds.as_mut_ptr(), pollfds.len() as _, -1) };
         if poll_rc < 0 {
@@ -263,6 +268,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     app.check_config_changed();
                 }
+                Role::Dms => app.poll_dms(),
             }
         }
 

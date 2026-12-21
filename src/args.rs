@@ -134,6 +134,10 @@ pub struct Args {
     #[arg(long)]
     pub exclude: Option<String>,
 
+    /// Follow the theme currently set in DMS/Dux (`~/.config/dms/settings.json`).
+    #[arg(long, default_value_t = false)]
+    pub follow_dux_theme: bool,
+
     /// Ask a running instance (via D-Bus) to show the Settings GUI, then exit.
     #[arg(long, conflicts_with = "gui_hide")]
     pub gui_show: bool,
@@ -251,6 +255,9 @@ impl Args {
         }
         if explicit("debug_tiles") {
             s.debug_tiles = self.debug_tiles;
+        }
+        if explicit("follow_dux_theme") {
+            s.follow_dux_theme = self.follow_dux_theme;
         }
     }
 }

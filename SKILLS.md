@@ -71,6 +71,13 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - App identity: `.desktop` files at the repo root (`carlson-smith-wayland-live-wallpaper.desktop` -> `Name=CSW-wallpaper`,
   `carlson-smith-wallpaper-settings.desktop` -> `Name=CSW-wallpaper-settings`); `Exec` is the bare binary name (found
   on `$PATH`), `Icon=` matches the `csw-*` icon names in `media/icons/`.
+- Follow DMS/Dux theme (`--follow-dux-theme`, config key `follow_dux_theme`, GUI toggle right after the theme
+  selector which disables it): daemon `dms.rs` reads `~/.config/dms/settings.json` (`customThemeFile` +
+  `registryThemeVariants`), maps id/variant/mode onto `--theme` names (candidates `{id}-{variant}-{mode}`,
+  `{id}-{variant}`, `{id}-{mode}`, dark preferred), and falls back to the nearest `REGISTRY_PALETTES` entry by
+  RGB when nothing matches. Raw inotify (libc, no crate) watches the dms dir for atomic saves; the fd joins the
+  main poll loop. Applied themes clear fg/bg and are persisted. The GUI reloads config.toml when its mtime
+  changes externally (guarded by tracking its own saves).
 - Packaging: `PKGBUILD` builds from the checkout (`$startdir`) with `CARGO_TARGET_DIR=$srcdir/target` and installs via
   `make install PREFIX=$pkgdir/usr`; `make archinstall` runs `makepkg -si`. **Whenever the Cargo version differs from
   the PKGBUILD, update the PKGBUILD to match it** (`pkgver` = `Cargo.toml` `version`, and bump `pkgrel` for repackaging
