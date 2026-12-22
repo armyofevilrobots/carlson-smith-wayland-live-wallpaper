@@ -185,6 +185,22 @@ pub fn show(
                 }
             });
 
+            ui.horizontal(|ui| {
+                ui.label("Callback retry delay");
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut settings.retry_callback_delay)
+                            .range(0.1..=600.0)
+                            .speed(0.5)
+                            .suffix(" s"),
+                    )
+                    .on_hover_text("Retry a stalled frame callback after this long (max once per delay)")
+                    .changed()
+                {
+                    changed = true;
+                }
+            });
+
             ui.separator();
             egui::CollapsingHeader::new("Exclude motifs")
                 .default_open(false)

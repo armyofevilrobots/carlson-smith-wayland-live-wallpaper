@@ -1,11 +1,12 @@
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use carlson_wallpaper::settings::{Config, ScheduleType, Settings};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_dispatch2, delegate_registry,
+    dispatch2::Dispatch2,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -16,19 +17,19 @@ use smithay_client_toolkit::{
     },
     shell::wlr_layer::{
         Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
-        LayerSurfaceConfigure,
+        LayerSurfaceConfigure, SurfaceKind,
     },
     shell::WaylandSurface,
     shm::slot::{Buffer, SlotPool},
     shm::{Shm, ShmHandler},
 };
 use wayland_client::{
-    protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
-    Connection, QueueHandle,
+    protocol::{wl_callback, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+    Connection, Proxy, QueueHandle,
 };
 
-use crate::dbus::GuiCommand;
-use crate::dms::{self, DmsWatcher};
+use crate::integration::dbus::GuiCommand;
+use crate::integration::dms::{self, DmsWatcher};
 use carlson_wallpaper::truchet::{Pattern, Rect};
 
 /// Namespace used by niri's `layer-rule` matching (e.g. for
@@ -45,6 +46,13 @@ pub struct SurfaceState {
     /// Shadow of the committed shm canvas (Argb8888 bytes) so we can update
     /// dirty rects without a full downsample each tick.
     canvas: Vec<u8>,
+    /// Frame-callback throttle: true while waiting for the compositor's
+    /// callback for the last commit. Further commits are deferred.
+    awaiting_frame: bool,
+    /// When the last buffer was committed (for the stalled-callback retry).
+    committed_at: Option<Instant>,
+    /// Damage accumulated while a commit was deferred.
+    pending_damage: Vec<Rect>,
 }
 
 pub struct App {
@@ -57,6 +65,7 @@ pub struct App {
     seat_state: SeatState,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<wl_pointer::WlPointer>,
+    qh: QueueHandle<App>,
     surfaces: Vec<SurfaceState>,
     cfg: Config,
     settings: Settings,
@@ -79,6 +88,10 @@ pub struct App {
     last_config_mtime: Option<SystemTime>,
     /// inotify watch on DMS's settings.json while `follow_dux_theme` is on.
     dms_watcher: Option<DmsWatcher>,
+    /// Displays are asleep: surfaces are unmapped and drawing is paused.
+    asleep: bool,
+    /// Seconds without a frame callback before retrying one frame.
+    retry_delay: Duration,
     timers_dirty: bool,
 }
 
@@ -91,10 +104,12 @@ impl App {
         layer_shell: LayerShell,
         pool: SlotPool,
         seat_state: SeatState,
+        qh: QueueHandle<App>,
         settings: Settings,
         shared: Arc<Mutex<Settings>>,
         gui_tx: Sender<GuiCommand>,
     ) -> Result<Self, String> {
+        let retry_delay = Duration::from_secs_f64(settings.retry_callback_delay.max(0.1));
         let cfg = settings.to_config()?;
         let rate = settings.rotation_rate.min(1000);
         let rotation_type = settings.rotation_schedule();
@@ -112,6 +127,7 @@ impl App {
             seat_state,
             keyboard: None,
             pointer: None,
+            qh,
             surfaces: Vec::new(),
             cfg,
             settings,
@@ -126,6 +142,8 @@ impl App {
             gui_tx,
             last_config_mtime: config_mtime(),
             dms_watcher: None,
+            asleep: false,
+            retry_delay,
             timers_dirty: false,
         };
         app.sync_follow();
@@ -197,14 +215,14 @@ impl App {
                 w: s.width,
                 h: s.height,
             }];
-            Self::commit_surface_canvas(&mut self.pool, s, &rects);
+            Self::commit_surface_canvas(&mut self.pool, &self.qh, s, &rects, self.retry_delay, Instant::now());
         }
     }
 
     // ---- background animation --------------------------------------------
 
     pub fn tick_resorptions(&mut self, count: usize) {
-        if count == 0 || self.resorption_rate == 0 {
+        if count == 0 || self.resorption_rate == 0 || self.asleep {
             return;
         }
         for s in &mut self.surfaces {
@@ -221,13 +239,13 @@ impl App {
             for &r in &rects {
                 pattern.downsample_into(&mut s.canvas, r);
             }
-            Self::commit_surface_canvas(&mut self.pool, s, &rects);
+            Self::commit_surface_canvas(&mut self.pool, &self.qh, s, &rects, self.retry_delay, Instant::now());
         }
     }
 
     /// Tile-shape mutation: `count` random tiles get a random different motif.
     pub fn tick_mutations(&mut self, count: usize) {
-        if count == 0 || self.mutation_rate == 0 {
+        if count == 0 || self.mutation_rate == 0 || self.asleep {
             return;
         }
         for s in &mut self.surfaces {
@@ -244,12 +262,12 @@ impl App {
             for &r in &rects {
                 pattern.downsample_into(&mut s.canvas, r);
             }
-            Self::commit_surface_canvas(&mut self.pool, s, &rects);
+            Self::commit_surface_canvas(&mut self.pool, &self.qh, s, &rects, self.retry_delay, Instant::now());
         }
     }
 
     pub fn tick(&mut self, count: usize) {
-        if count == 0 || self.rate == 0 {
+        if count == 0 || self.rate == 0 || self.asleep {
             return;
         }
         for s in &mut self.surfaces {
@@ -266,12 +284,53 @@ impl App {
             for &r in &rects {
                 pattern.downsample_into(&mut s.canvas, r);
             }
-            Self::commit_surface_canvas(&mut self.pool, s, &rects);
+            Self::commit_surface_canvas(&mut self.pool, &self.qh, s, &rects, self.retry_delay, Instant::now());
         }
     }
 
     /// Upload a background surface's shadow canvas, damaging the given rects.
-    fn commit_surface_canvas(pool: &mut SlotPool, s: &mut SurfaceState, rects: &[Rect]) {
+    ///
+    /// Throttled by `wl_surface` frame callbacks: while a callback is
+    /// outstanding the damage is accumulated and committed when it arrives
+    /// (see [`App::on_frame_done`]). If the GPU/compositor stalls, a retry is
+    /// allowed once per `retry_delay` so we can never wedge forever.
+    fn commit_surface_canvas(
+        pool: &mut SlotPool,
+        qh: &QueueHandle<App>,
+        s: &mut SurfaceState,
+        rects: &[Rect],
+        retry_delay: Duration,
+        now: Instant,
+    ) {
+        if s.width == 0 || s.height == 0 {
+            return;
+        }
+        if s.awaiting_frame {
+            let retry_due = s
+                .committed_at
+                .map_or(true, |t| now.duration_since(t) >= retry_delay);
+            if !retry_due {
+                s.pending_damage.extend_from_slice(rects);
+                // Don't let the pending list grow without bound.
+                if s.pending_damage.len() > 16 {
+                    let union = s
+                        .pending_damage
+                        .iter()
+                        .copied()
+                        .reduce(|a, b| Rect {
+                            x: a.x.min(b.x),
+                            y: a.y.min(b.y),
+                            w: (a.x + a.w).max(b.x + b.w) - a.x.min(b.x),
+                            h: (a.y + a.h).max(b.y + b.h) - a.y.min(b.y),
+                        })
+                        .unwrap();
+                    s.pending_damage.clear();
+                    s.pending_damage.push(union);
+                }
+                return;
+            }
+        }
+
         let stride = (s.width * 4) as i32;
         let (new_buf, canvas) = match pool.create_buffer(
             s.width as i32,
@@ -290,7 +349,12 @@ impl App {
             eprintln!("failed to attach buffer: {e}");
             return;
         }
-        for r in rects {
+        let all_rects: Vec<Rect> = rects
+            .iter()
+            .copied()
+            .chain(s.pending_damage.drain(..))
+            .collect();
+        for r in &all_rects {
             let x = r.x.min(s.width) as i32;
             let y = r.y.min(s.height) as i32;
             let rw = r.w.min(s.width.saturating_sub(r.x.min(s.width))) as i32;
@@ -299,12 +363,137 @@ impl App {
                 s.layer.wl_surface().damage_buffer(x, y, rw, rh);
             }
         }
+        // Ask the compositor to tell us when this frame is on screen; the next
+        // commit waits for that callback.
+        let callback_data = s.layer.wl_surface().id().protocol_id() as u64;
+        s.layer.wl_surface().frame(qh, callback_data);
         s.layer.wl_surface().commit();
         s.buffer = Some(new_buf);
+        s.awaiting_frame = true;
+        s.committed_at = Some(now);
+    }
+
+    /// A frame callback arrived for the surface with this protocol id.
+    pub fn on_frame_done(&mut self, surface_id: u32) {
+        let Some(idx) = self
+            .surfaces
+            .iter()
+            .position(|s| s.layer.wl_surface().id().protocol_id() == surface_id)
+        else {
+            return;
+        };
+        let s = &mut self.surfaces[idx];
+        s.awaiting_frame = false;
+        s.committed_at = None;
+        if !s.pending_damage.is_empty() && !self.asleep {
+            let pending: Vec<Rect> = s.pending_damage.clone();
+            Self::commit_surface_canvas(
+                &mut self.pool,
+                &self.qh,
+                s,
+                &pending,
+                self.retry_delay,
+                Instant::now(),
+            );
+        }
+    }
+
+    /// Retry frames whose callbacks never arrived (GPU stall), at most once
+    /// per `retry_delay`.
+    pub fn retry_stalled_frames(&mut self) {
+        if self.asleep {
+            return;
+        }
+        let now = Instant::now();
+        for s in &mut self.surfaces {
+            if s.awaiting_frame
+                && !s.pending_damage.is_empty()
+                && s.committed_at.map_or(true, |t| now.duration_since(t) >= self.retry_delay)
+            {
+                let pending: Vec<Rect> = s.pending_damage.clone();
+                Self::commit_surface_canvas(
+                    &mut self.pool,
+                    &self.qh,
+                    s,
+                    &pending,
+                    self.retry_delay,
+                    now,
+                );
+            }
+        }
     }
 }
 
 impl App {
+    pub fn is_asleep(&self) -> bool {
+        self.asleep
+    }
+
+    /// Create (or recreate) the pattern surface for one output.
+    fn add_background_surface(&mut self, qh: &QueueHandle<App>, output: wl_output::WlOutput) {
+        let wl_surface = self.compositor_state.create_surface(qh);
+        let layer_surface = self.layer_shell.create_layer_surface(
+            qh,
+            wl_surface,
+            Layer::Background,
+            Some(NAMESPACE),
+            Some(&output),
+        );
+        layer_surface.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        // -1: never move to accommodate other surfaces (full-bleed under bars),
+        // which is also what niri's `place-within-backdrop` layer rule requires.
+        layer_surface.set_exclusive_zone(-1);
+        // OnDemand so a shift-super-click can focus us and report modifiers.
+        layer_surface.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        layer_surface.set_size(0, 0);
+        layer_surface.wl_surface().commit();
+
+        self.surfaces.push(SurfaceState {
+            layer: layer_surface,
+            output,
+            buffer: None,
+            width: 0,
+            height: 0,
+            pattern: None,
+            canvas: Vec::new(),
+            awaiting_frame: false,
+            committed_at: None,
+            pending_damage: Vec::new(),
+        });
+    }
+
+    /// Release the background surfaces while the displays are asleep and
+    /// recreate them when they wake. Repeated states are ignored.
+    ///
+    /// The layer surfaces are torn down completely (a null-buffer commit is
+    /// rejected by niri when the surface is re-used), so nothing of ours stays
+    /// mapped on the output while it is off.
+    pub fn set_asleep(&mut self, asleep: bool) {
+        if self.asleep == asleep {
+            return;
+        }
+        self.asleep = asleep;
+        if asleep {
+            for s in &self.surfaces {
+                if let SurfaceKind::Wlr(wlr) = s.layer.kind() {
+                    wlr.destroy();
+                }
+                s.layer.wl_surface().destroy();
+            }
+            self.surfaces.clear();
+            eprintln!("displays asleep: releasing background surfaces");
+        } else {
+            let qh = self.qh.clone();
+            let outputs: Vec<wl_output::WlOutput> = self.output_state.outputs().collect();
+            for output in outputs {
+                self.add_background_surface(&qh, output);
+            }
+            eprintln!("displays awake: restoring background surfaces");
+        }
+        // Animation timers are paused while asleep and rebuilt on wake.
+        self.timers_dirty = true;
+    }
+
     /// The inotify fd for DMS's settings.json, if following is enabled.
     pub fn dms_fd(&self) -> Option<i32> {
         self.dms_watcher.as_ref().map(|w| w.raw_fd())
@@ -425,32 +614,7 @@ impl OutputHandler for App {
         qh: &QueueHandle<Self>,
         output: wl_output::WlOutput,
     ) {
-        let wl_surface = self.compositor_state.create_surface(qh);
-        let layer_surface = self.layer_shell.create_layer_surface(
-            qh,
-            wl_surface,
-            Layer::Background,
-            Some(NAMESPACE),
-            Some(&output),
-        );
-        layer_surface.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
-        // -1: never move to accommodate other surfaces (full-bleed under bars),
-        // which is also what niri's `place-within-backdrop` layer rule requires.
-        layer_surface.set_exclusive_zone(-1);
-        // OnDemand so a shift-super-click can focus us and report modifiers.
-        layer_surface.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
-        layer_surface.set_size(0, 0);
-        layer_surface.wl_surface().commit();
-
-        self.surfaces.push(SurfaceState {
-            layer: layer_surface,
-            output,
-            buffer: None,
-            width: 0,
-            height: 0,
-            pattern: None,
-            canvas: Vec::new(),
-        });
+        self.add_background_surface(qh, output);
     }
 
     fn update_output(
@@ -498,6 +662,14 @@ impl LayerShellHandler for App {
         else {
             return;
         };
+        if self.asleep {
+            // Remember the size; the pattern is rebuilt when we wake.
+            surface.width = w;
+            surface.height = h;
+            surface.canvas = vec![0u8; w * h * 4];
+            surface.pattern = Some(Pattern::new(w, h, self.cfg));
+            return;
+        }
         let stride = (w * 4) as i32;
         let (buffer, canvas) =
             match self
@@ -518,12 +690,33 @@ impl LayerShellHandler for App {
             return;
         }
         layer.wl_surface().damage_buffer(0, 0, w as i32, h as i32);
+        let callback_data = layer.wl_surface().id().protocol_id() as u64;
+        layer.wl_surface().frame(&self.qh, callback_data);
         layer.wl_surface().commit();
         surface.buffer = Some(buffer);
         surface.width = w;
         surface.height = h;
         surface.canvas = full;
         surface.pattern = Some(pattern);
+        surface.awaiting_frame = true;
+        surface.committed_at = Some(Instant::now());
+    }
+}
+
+/// wl_callback user data: frame callbacks are keyed by their surface's
+/// protocol id (the user data passed to `wl_surface.frame`), so the Done event
+/// can be routed back to the right surface. (`callback_data` in the event is
+/// the compositor's frame timestamp, not client data.)
+impl Dispatch2<wl_callback::WlCallback, App> for u64 {
+    fn event(
+        &self,
+        state: &mut App,
+        _proxy: &wl_callback::WlCallback,
+        _event: wl_callback::Event,
+        _conn: &Connection,
+        _qh: &QueueHandle<App>,
+    ) {
+        state.on_frame_done(*self as u32);
     }
 }
 

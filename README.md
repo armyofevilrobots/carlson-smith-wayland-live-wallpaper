@@ -146,6 +146,11 @@ Options:
       --follow-dux-theme
           Follow the theme currently set in DMS/Dux (`~/.config/dms/settings.json`)
 
+      --retry-callback-delay <RETRY_CALLBACK_DELAY>
+          Retry a stalled frame callback after this long (e.g. 30s, 500ms). Retries are rate-limited to one per delay
+          
+          [default: 30s]
+
       --gui-show
           Ask a running instance (via D-Bus) to show the Settings GUI, then exit
 

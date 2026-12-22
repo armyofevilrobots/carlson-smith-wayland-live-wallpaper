@@ -58,7 +58,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   (`Settings`/`Config`/`Gradient`/`ScheduleType`, theme palette `ThemeArg` + 142 themes, motif names, config
   load/save with atomic temp+rename, `to_toml_string`/`from_toml_str`), the pattern engine (`truchet`), and the
   dependency-free PNG writer (`png`) so examples can render media.
-- Daemon bin `carlson-smith-wayland-live-wallpaper` (`src/main.rs` + `app.rs`, `args.rs`, `dbus.rs`, `gui_manager.rs`, `timerfd.rs`, `png.rs`, `truchet.rs`): layer-shell pattern, shift-super-click detection, control service, GUI lifecycle. Links no egui/eframe.
+- Daemon bin `carlson-smith-wayland-live-wallpaper` (`src/main.rs` + `app.rs`, `args.rs`, `gui_manager.rs`, `timerfd.rs`, and `integration/{dbus,dms}.rs`): layer-shell pattern, shift-super-click detection, control service, GUI lifecycle. Links no egui/eframe.
 - GUI bin `carlson-smith-wallpaper-settings` (`src/bin/settings/`): ordinary winit/eframe (glow) window, `app_id = carlson-smith-wallpaper-settings`. Owns the config file; daemon only reads it.
 - GUI lifecycle: `gui_manager` thread owns spawn/close/reap. Spawn = sibling of the daemon binary (`--settings-bin` to override). Close = D-Bus `Close` on the GUI's own name (`org.carlsonsmith.Wallpaper.Settings`), which does `ctx.send_viewport_cmd(ViewportCommand::Close)` — thread-safe and wakes the winit loop; eframe then exits and the name is released. Re-showing an open window closes it and spawns a fresh one (bounded wait for the name to be released) so it appears focused on the active workspace; the GUI is single-instance (exits if the name is taken).
 - Daemon control service: `org.carlsonsmith.Wallpaper` (`Show`/`Hide`/`Toggle`/`GetEffectiveConfig`) on a zbus thread; methods only push to an mpsc consumed by `gui_manager` (it may block freely; the wallpaper loop never does). `--gui-show`/`--gui-hide` are clients handled before any Wayland/config init; error+exit(1) if no daemon owns the name.
@@ -71,8 +71,17 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - App identity: `.desktop` files at the repo root (`carlson-smith-wayland-live-wallpaper.desktop` -> `Name=CSW-wallpaper`,
   `carlson-smith-wallpaper-settings.desktop` -> `Name=CSW-wallpaper-settings`); `Exec` is the bare binary name (found
   on `$PATH`), `Icon=` matches the `csw-*` icon names in `media/icons/`.
+- Display sleep handling: subscribe to dms `org.gnome.ScreenSaver.ActiveChanged` (session bus) and logind
+  `PrepareForSleep` (system bus) in `integration/power.rs`; initial screen-saver state queried via `GetActive`.
+  On asleep: destroy the background layer surfaces and pause animation timers; on wake: recreate them per output
+  (a null-buffer unmap is rejected by niri on reuse, hence full destroy/recreate).
+- Frame-callback throttle: after each background commit request `wl_surface.frame` and wait for `Done` before
+  the next commit (dispatch routed by the callback's u64 user data = surface protocol id; the event's
+  `callback_data` is the compositor timestamp, not client data). Deferred damage accumulates; if no callback
+  arrives within `--retry-callback-delay` (config `retry_callback_delay`, default 30s) one retry commit is
+  allowed, rate-limited to one per delay so a stalled GPU can't cause commit spam.
 - Follow DMS/Dux theme (`--follow-dux-theme`, config key `follow_dux_theme`, GUI toggle right after the theme
-  selector which disables it): daemon `dms.rs` reads `~/.config/dms/settings.json` (`customThemeFile` +
+  selector which disables it): daemon `integration/dms.rs` reads `~/.config/dms/settings.json` (`customThemeFile` +
   `registryThemeVariants`), maps id/variant/mode onto `--theme` names (candidates `{id}-{variant}-{mode}`,
   `{id}-{variant}`, `{id}-{mode}`, dark preferred), and falls back to the nearest `REGISTRY_PALETTES` entry by
   RGB when nothing matches. Raw inotify (libc, no crate) watches the dms dir for atomic saves; the fd joins the

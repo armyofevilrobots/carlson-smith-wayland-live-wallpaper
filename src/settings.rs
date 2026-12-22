@@ -217,6 +217,11 @@ pub struct Settings {
     /// Follow the theme currently set in DMS/Dux (`~/.config/dms/settings.json`).
     #[serde(default)]
     pub follow_dux_theme: bool,
+    /// Retry a stalled frame callback after this many seconds (the GPU can
+    /// stall without the display actually sleeping). Retries are rate-limited
+    /// to one per delay.
+    #[serde(default = "default_retry_callback_delay")]
+    pub retry_callback_delay: f64,
     #[serde(default)]
     pub gui: GuiSettings,
 }
@@ -235,6 +240,31 @@ fn default_passes() -> usize {
 }
 fn default_schedule() -> String {
     "batch".into()
+}
+fn default_retry_callback_delay() -> f64 {
+    30.0
+}
+
+/// Parse a duration like `30s`, `500ms`, `2m` (or a bare number of seconds)
+/// into seconds.
+pub fn parse_duration_secs(s: &str) -> Result<f64, String> {
+    let t = s.trim();
+    let split = t.find(|c: char| !(c.is_ascii_digit() || c == '.'));
+    let (num, unit) = match split {
+        Some(i) => (&t[..i], t[i..].trim()),
+        None => (t, "s"),
+    };
+    let value: f64 = num
+        .parse()
+        .map_err(|_| format!("invalid duration '{s}' (expected e.g. 30s, 500ms, 2m)"))?;
+    let scale = match unit {
+        "" | "s" | "sec" | "secs" => 1.0,
+        "ms" => 0.001,
+        "m" | "min" | "mins" => 60.0,
+        "h" => 3600.0,
+        _ => return Err(format!("unknown duration unit '{unit}' in '{s}'")),
+    };
+    Ok(value * scale)
 }
 
 impl Default for Settings {
@@ -256,6 +286,7 @@ impl Default for Settings {
             exclude: Vec::new(),
             debug_tiles: false,
             follow_dux_theme: false,
+            retry_callback_delay: default_retry_callback_delay(),
             gui: GuiSettings::default(),
         }
     }
@@ -490,6 +521,16 @@ mod tests {
                 "mixed family in group {names:?}"
             );
         }
+    }
+
+    #[test]
+    fn durations_parse() {
+        assert_eq!(parse_duration_secs("30s").unwrap(), 30.0);
+        assert_eq!(parse_duration_secs("500ms").unwrap(), 0.5);
+        assert_eq!(parse_duration_secs("2m").unwrap(), 120.0);
+        assert_eq!(parse_duration_secs("12").unwrap(), 12.0);
+        assert!(parse_duration_secs("30x").is_err());
+        assert!(parse_duration_secs("abc").is_err());
     }
 
     #[test]

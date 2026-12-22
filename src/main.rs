@@ -25,16 +25,15 @@ use wayland_client::{globals::registry_queue_init, Connection};
 
 mod app;
 mod args;
-mod dbus;
-mod dms;
 mod gui_manager;
+mod integration;
 mod timerfd;
 
 use app::App;
 use args::Args;
 use carlson_wallpaper::settings::{ScheduleType, Settings};
 use carlson_wallpaper::{png, truchet};
-use dbus::GuiCommand;
+use integration::dbus::GuiCommand;
 use std::sync::{Arc, Mutex};
 use timerfd::{drain_timerfd, make_poll_timerfd, make_timerfd};
 
@@ -52,6 +51,27 @@ enum Role {
     Mutation,
     Config,
     Dms,
+    Power,
+}
+
+fn make_eventfd() -> Option<std::os::unix::io::OwnedFd> {
+    use std::os::unix::io::FromRawFd;
+    unsafe {
+        let fd = libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK);
+        if fd < 0 {
+            eprintln!("eventfd failed: {}", std::io::Error::last_os_error());
+            return None;
+        }
+        Some(std::os::unix::io::OwnedFd::from_raw_fd(fd))
+    }
+}
+
+fn drain_eventfd(fd: &std::os::unix::io::OwnedFd) {
+    use std::os::unix::io::AsRawFd;
+    let mut buf = [0u8; 8];
+    unsafe {
+        libc::read(fd.as_raw_fd(), buf.as_mut_ptr() as *mut _, 8);
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -66,7 +86,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             GuiCommand::Hide
         };
-        if let Err(e) = dbus::send_client(cmd) {
+        if let Err(e) = integration::dbus::send_client(cmd) {
             eprintln!("error: {e}");
             std::process::exit(1);
         }
@@ -117,7 +137,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // commands over the same channel; it never blocks the wallpaper loop.
     let (gui_tx, gui_rx) = std::sync::mpsc::channel::<GuiCommand>();
     gui_manager::GuiManager::spawn(args.settings_bin(), gui_rx);
-    dbus::spawn_service(gui_tx.clone(), shared.clone());
+    integration::dbus::spawn_service(gui_tx.clone(), shared.clone());
+
+    // Display/system sleep monitoring: signals from dms (`ActiveChanged`) and
+    // logind (`PrepareForSleep`) are delivered to the main loop via an eventfd.
+    let (power_tx, power_rx) = std::sync::mpsc::channel::<bool>();
+    let power_fd = make_eventfd();
+    if let Some(fd) = &power_fd {
+        use std::os::unix::io::AsRawFd;
+        integration::power::spawn_power_monitor(power_tx, fd.as_raw_fd());
+    }
 
     let mut app = App::new(
         registry_state,
@@ -127,6 +156,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         layer_shell,
         pool,
         seat_state,
+        qh.clone(),
         settings,
         shared,
         gui_tx,
@@ -146,9 +176,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         event_queue.flush()?;
 
         if app.take_timers_dirty() {
-            rotation_timer = make_timerfd(app.rotation_rate(), app.rotation_type());
-            resorption_timer = make_timerfd(app.resorption_rate(), app.resorption_type());
-            mutation_timer = make_timerfd(app.mutation_rate(), app.mutation_type());
+            if app.is_asleep() {
+                rotation_timer = None;
+                resorption_timer = None;
+                mutation_timer = None;
+            } else {
+                rotation_timer = make_timerfd(app.rotation_rate(), app.rotation_type());
+                resorption_timer = make_timerfd(app.resorption_rate(), app.resorption_type());
+                mutation_timer = make_timerfd(app.mutation_rate(), app.mutation_type());
+            }
         }
 
         let Some(read_guard) = event_queue.prepare_read() else {
@@ -181,6 +217,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if let Some(fd) = app.dms_fd() {
             push(fd, Role::Dms);
+        }
+        if let Some(fd) = &power_fd {
+            use std::os::unix::io::AsRawFd;
+            push(fd.as_raw_fd(), Role::Power);
         }
 
         let poll_rc = unsafe { libc::poll(pollfds.as_mut_ptr(), pollfds.len() as _, -1) };
@@ -267,8 +307,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         drain_timerfd(t);
                     }
                     app.check_config_changed();
+                    app.retry_stalled_frames();
                 }
                 Role::Dms => app.poll_dms(),
+                Role::Power => {
+                    if let Some(fd) = &power_fd {
+                        drain_eventfd(fd);
+                    }
+                    let mut state = None;
+                    while let Ok(asleep) = power_rx.try_recv() {
+                        state = Some(asleep);
+                    }
+                    if let Some(asleep) = state {
+                        app.set_asleep(asleep);
+                    }
+                }
             }
         }
 

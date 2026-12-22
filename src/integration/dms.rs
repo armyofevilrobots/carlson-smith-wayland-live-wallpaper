@@ -170,11 +170,9 @@ pub fn read_selection() -> Result<(DmsSelection, Vec<(String, String)>), String>
                     .or_else(|| file.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).map(str::to_string));
 
                 // registryThemeVariants[id]: a string variant, or a per-mode map.
-                let entry = sel
-                    .theme_id
-                    .as_ref()
-                    .and_then(|id| registry.get(id))
-                    .or_else(|| registry.as_object().and_then(|o| o.values().next()));
+                // No entry for this theme id means no variant info: don't
+                // borrow another theme's variant.
+                let entry = sel.theme_id.as_ref().and_then(|id| registry.get(id));
 
                 if let Some(entry) = entry {
                     if let Some(variant) = entry.as_str() {
@@ -350,6 +348,13 @@ mod tests {
 
         // No palette and no name: no change.
         assert_eq!(sel.wallpaper_theme(&[]), None);
+    }
+
+    #[test]
+    fn missing_registry_entry_does_not_borrow_another_variant() {
+        let sel = DmsSelection { theme_id: Some("nord".into()), variant: None, mode: None };
+        // nord maps by its own name, never via another theme's flavor.
+        assert_eq!(sel.wallpaper_theme(&[]).as_deref(), Some("nord-dark"));
     }
 
     #[test]

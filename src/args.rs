@@ -48,6 +48,10 @@ impl From<ScheduleTypeArg> for ScheduleType {
     }
 }
 
+fn parse_retry_delay(s: &str) -> Result<f64, String> {
+    carlson_wallpaper::settings::parse_duration_secs(s).map(|secs| secs.max(0.1))
+}
+
 #[derive(Parser, Debug)]
 #[command(name = "carlson-smith-wayland-live-wallpaper")]
 #[command(about = "Wayland layer-shell background with a Carlson multi-scale Truchet pattern")]
@@ -137,6 +141,11 @@ pub struct Args {
     /// Follow the theme currently set in DMS/Dux (`~/.config/dms/settings.json`).
     #[arg(long, default_value_t = false)]
     pub follow_dux_theme: bool,
+
+    /// Retry a stalled frame callback after this long (e.g. 30s, 500ms).
+    /// Retries are rate-limited to one per delay.
+    #[arg(long, default_value = "30s", value_parser = parse_retry_delay)]
+    pub retry_callback_delay: f64,
 
     /// Ask a running instance (via D-Bus) to show the Settings GUI, then exit.
     #[arg(long, conflicts_with = "gui_hide")]
@@ -258,6 +267,9 @@ impl Args {
         }
         if explicit("follow_dux_theme") {
             s.follow_dux_theme = self.follow_dux_theme;
+        }
+        if explicit("retry_callback_delay") {
+            s.retry_callback_delay = self.retry_callback_delay;
         }
     }
 }
