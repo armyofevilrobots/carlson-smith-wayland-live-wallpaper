@@ -30,6 +30,7 @@ fn main() {
         bg,
         debug_tiles: false,
         excluded: 0,
+        mapping: carlson_wallpaper::settings::Mapping::Linear,
     };
     let mut pattern = Pattern::new(w, h, cfg);
     for i in 0..frames {

@@ -72,6 +72,10 @@ pub struct Args {
     #[arg(long, default_value_t = 1080)]
     pub height: usize,
 
+    /// How the pattern is mapped onto the screen: linear or hyperbolic.
+    #[arg(long, value_enum, default_value_t = carlson_wallpaper::settings::Mapping::Linear)]
+    pub mapping: carlson_wallpaper::settings::Mapping,
+
     /// Gradient controlling subdivision probability: horizontal (left/right) or radial (radius/radius-inv).
     #[arg(long, value_enum, default_value_t = GradientArg::None)]
     pub gradient: GradientArg,
@@ -221,6 +225,9 @@ impl Args {
         }
         if explicit("bg") {
             s.bg = self.bg.clone();
+        }
+        if explicit("mapping") {
+            s.mapping = self.mapping;
         }
         if explicit("gradient") {
             s.gradient = gradient_name(self.gradient.into());

@@ -80,6 +80,30 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   `callback_data` is the compositor timestamp, not client data). Deferred damage accumulates; if no callback
   arrives within `--retry-callback-delay` (config `retry_callback_delay`, default 30s) one retry commit is
   allowed, rate-limited to one per delay so a stalled GPU can't cause commit spam.
+- Animation dirty rects: `Pattern::rotate/mutate/resorb` must return the *source* rects for linear mapping
+  (`warped_dirty(rects)` passes them through) and the throttled full-warp rect for hyperbolic. A regression here
+  silently freezes the shm canvas while the pattern keeps changing (hard-edged artifacts that grow over time) -
+  `incremental_repaints_match_a_full_redraw` compares the shadow canvas against a full render after each op.
+- Hyperbolic LUT stores *unwrapped* source coordinates: wrapping before interpolation tears the image along the
+  wrap line (LUT nodes interpolate w-1 -> 0). Wrap only in the final sampling step.
+- The wrap period is the **tile grid** (`Pattern::grid` = `ncx*base x ncy*base`), not the screen size: the screen
+  is often not a whole number of tiles, so wrapping at `w`/`h` slices tiles mid-shape and produces sharp cusps
+  where mismatched tiles join.
+- Warp source is drawn on a *torus* (`Pattern::periodic_source`): boundary tiles are also drawn at their
+  wrapped offsets (`draw_tile_offset`, +/- canvas size) so wings complete across the pattern edges and
+  wrapped sampling is continuous. Every mip level must stay periodic too (wrap indices when
+  halving - clamping at the edges tears the minified regions at the wrap boundary).
+  A null/off-canvas polygon must never be drawn: `fill` clamps its row bounds
+  in i64 *before* casting to usize (a negative bound wrapped and spun the row loop forever).
+- Hyperbolic mapping (`--mapping hyperbolic`, config `mapping`, GUI dropdown under Appearance): conformal warp
+  through the strip model of H², `w = tanh(z/2)` (disk -> strip: `q = (1+w)/(1-w) = e^z`, sample at
+  `(Re z·k, Im z·k)` wrapped, `k = radius/2` gives 1:1 at the centre). The disk circumscribes the screen
+  (radius = half-diagonal), so every pixel is defined; the ideal points sit at the left/right edge midpoints,
+  where the compression (and thus the hyperbolic look) is strongest on wide screens. Anti-aliasing = the
+  pattern's own 2x supersampling + bilinear sampling of a box-filtered mip chain, with the mip level from the
+  analytic footprint `1/|1 - w^2|` (finite differences alias at high minification). LUT of source coords per 8px
+  node; warp is throttled (`WARP_MIN_INTERVAL`) and reports a full-canvas dirty rect. Source sampling is
+  phase-shifted by half a period so the imperfectly-seamless wrapped edges don't cross the screen centre.
 - Follow DMS/Dux theme (`--follow-dux-theme`, config key `follow_dux_theme`, GUI toggle right after the theme
   selector which disables it): daemon `integration/dms.rs` reads `~/.config/dms/settings.json` (`customThemeFile` +
   `registryThemeVariants`), maps id/variant/mode onto `--theme` names (candidates `{id}-{variant}-{mode}`,

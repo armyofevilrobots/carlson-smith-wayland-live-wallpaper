@@ -61,6 +61,15 @@ Options:
           
           [default: 1080]
 
+      --mapping <MAPPING>
+          How the pattern is mapped onto the screen: linear or hyperbolic
+
+          Possible values:
+          - linear:     Straight Euclidean tiling (default)
+          - hyperbolic: Conformal hyperbolic warp: cells shrink toward two opposite ideal points, like hyperbolic graph paper in the Poincare disk
+          
+          [default: linear]
+
       --gradient <GRADIENT>
           Gradient controlling subdivision probability: horizontal (left/right) or radial (radius/radius-inv)
           

@@ -25,6 +25,21 @@ pub enum ScheduleType {
     Continuous,
 }
 
+/// How the planar pattern is mapped onto the screen.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+    clap::ValueEnum,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Mapping {
+    /// Straight Euclidean tiling (default).
+    #[default]
+    Linear,
+    /// Conformal hyperbolic warp: cells shrink toward two opposite ideal
+    /// points, like hyperbolic graph paper in the Poincare disk.
+    Hyperbolic,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gradient {
     None,
@@ -42,7 +57,7 @@ pub const DEFAULT_BG: u32 = 0xFF_22_30_4F;
 pub const DEFAULT_FG: u32 = 0xFF_00_00_00;
 
 /// Pattern rendering configuration (shared contract between GUI and daemon).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Config {
     pub base: usize,
     pub passes: usize,
@@ -53,6 +68,8 @@ pub struct Config {
     pub debug_tiles: bool,
     /// Bit i excludes `CARLSON_MOTIFS[i]` (and its colour inverse).
     pub excluded: u16,
+    /// Screen mapping of the pattern.
+    pub mapping: Mapping,
 }
 
 impl Default for Config {
@@ -66,6 +83,7 @@ impl Default for Config {
             bg: DEFAULT_BG,
             debug_tiles: false,
             excluded: 0,
+            mapping: Mapping::Linear,
         }
     }
 }
@@ -189,6 +207,8 @@ pub struct Settings {
     pub bg: Option<String>,
     #[serde(default = "default_gradient")]
     pub gradient: String,
+    #[serde(default)]
+    pub mapping: Mapping,
     #[serde(default = "default_probability")]
     pub probability: f64,
     #[serde(default = "default_tile_size")]
@@ -224,6 +244,11 @@ pub struct Settings {
     pub retry_callback_delay: f64,
     #[serde(default)]
     pub gui: GuiSettings,
+    /// Open/closed state of the Settings window's collapsible sections,
+    /// keyed by section id (e.g. "appearance"). Serialized as the
+    /// `[accordions]` table.
+    #[serde(default)]
+    pub accordions: HashMap<String, bool>,
 }
 
 fn default_gradient() -> String {
@@ -274,6 +299,7 @@ impl Default for Settings {
             fg: None,
             bg: None,
             gradient: default_gradient(),
+            mapping: Mapping::default(),
             probability: default_probability(),
             tile_size: default_tile_size(),
             passes: default_passes(),
@@ -288,6 +314,7 @@ impl Default for Settings {
             follow_dux_theme: false,
             retry_callback_delay: default_retry_callback_delay(),
             gui: GuiSettings::default(),
+            accordions: HashMap::new(),
         }
     }
 }
@@ -407,6 +434,7 @@ impl Settings {
             bg,
             debug_tiles: self.debug_tiles,
             excluded: self.exclude_mask()?,
+            mapping: self.mapping,
         })
     }
 }
@@ -466,6 +494,18 @@ mod tests {
         assert_eq!(back.exclude, vec!["+", "-"]);
         assert_eq!(back.gui.size, Some([420.0, 620.0]));
         assert_eq!(back.gui.positions.get("DP-1"), Some(&[10.0, 20.0]));
+    }
+
+    #[test]
+    fn accordion_state_round_trips_as_its_own_section() {
+        let mut s = Settings::default();
+        s.accordions.insert("appearance".into(), true);
+        s.accordions.insert("advanced".into(), false);
+        let text = toml::to_string_pretty(&s).unwrap();
+        assert!(text.contains("[accordions]"), "expected an [accordions] table:\n{text}");
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.accordions.get("appearance"), Some(&true));
+        assert_eq!(back.accordions.get("advanced"), Some(&false));
     }
 
     #[test]

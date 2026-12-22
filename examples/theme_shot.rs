@@ -112,6 +112,7 @@ fn make_pattern(theme: &str, w: usize, h: usize) -> Result<Pattern, String> {
         bg,
         debug_tiles: false,
         excluded: 0,
+        mapping: carlson_wallpaper::settings::Mapping::Linear,
     };
     Ok(Pattern::new(w, h, cfg))
 }

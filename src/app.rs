@@ -192,6 +192,17 @@ impl App {
         };
         // Publish the effective settings for the D-Bus control service.
         *self.shared.lock().unwrap() = self.settings.clone();
+
+        // Only reset timers/pattern when their inputs changed: GUI-only keys
+        // (window state, accordion state) must not restart the animation.
+        let timers_changed = self.rate != self.settings.rotation_rate.min(1000)
+            || self.rotation_type != self.settings.rotation_schedule()
+            || self.resorption_rate != self.settings.resorption_rate.min(1000)
+            || self.resorption_type != self.settings.resorption_schedule()
+            || self.mutation_rate != self.settings.mutation_rate.min(1000)
+            || self.mutation_type != self.settings.mutation_schedule();
+        let pattern_changed = cfg != self.cfg;
+
         self.cfg = cfg;
         self.rate = self.settings.rotation_rate.min(1000);
         self.rotation_type = self.settings.rotation_schedule();
@@ -199,7 +210,12 @@ impl App {
         self.resorption_type = self.settings.resorption_schedule();
         self.mutation_rate = self.settings.mutation_rate.min(1000);
         self.mutation_type = self.settings.mutation_schedule();
-        self.timers_dirty = true;
+        if timers_changed {
+            self.timers_dirty = true;
+        }
+        if !pattern_changed {
+            return;
+        }
 
         for s in &mut self.surfaces {
             if s.width == 0 || s.height == 0 {

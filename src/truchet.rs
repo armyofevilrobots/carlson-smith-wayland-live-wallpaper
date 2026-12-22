@@ -42,7 +42,7 @@ const SHEET_FG: u32 = 0xFF_00_00_00;
 const SHEET_TILE_BG: u32 = 0xFF_FF_FF_FF;
 const SHEET_CANVAS_BG: u32 = 0xFF_80_80_80;
 
-use crate::settings::{Config, Gradient, CARLSON_MOTIFS};
+use crate::settings::{Config, Gradient, Mapping, CARLSON_MOTIFS};
 
 type Pt = (f64, f64);
 
@@ -258,6 +258,285 @@ fn arc(p1: Pt, t1: Pt, p2: Pt, t2: Pt) -> Vec<Pt> {
         .collect()
 }
 
+/// How often animation updates may refresh the hyperbolic warp. The warp
+/// touches the whole canvas, so it is throttled rather than done per tick.
+const WARP_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Sampling LUT for the hyperbolic warp: for nodes of a coarse output grid,
+/// the corresponding source coordinate (output-resolution pixels) and the
+/// local minification level (for mip filtering).
+///
+/// The mapping is the conformal strip model of the hyperbolic plane:
+/// `w = tanh(z / 2)` sends the strip `|Im z| < pi/2` to the unit disk. Grid
+/// lines `Re z = const` and `Im z = const` become the two orthogonal families
+/// of geodesics/horocycles seen in hyperbolic graph paper, shrinking toward
+/// the two ideal points at `w = ±1`. The disk reaches the screen corners, so
+/// the pattern fills the whole background.
+struct WarpLut {
+    step: usize,
+    cols: usize,
+    rows: usize,
+    sx: Vec<f32>,
+    sy: Vec<f32>,
+    level: Vec<f32>,
+}
+
+impl WarpLut {
+    /// Every `LUT_STEP` output pixels, store the source coordinate.
+    const LUT_STEP: usize = 8;
+
+    fn new(w: usize, h: usize, period: (usize, usize)) -> Self {
+        let step = Self::LUT_STEP;
+        let cols = w.div_ceil(step) + 1;
+        let rows = h.div_ceil(step) + 1;
+        let cx = w as f64 / 2.0;
+        let cy = h as f64 / 2.0;
+        // Reach the screen corners so every pixel is inside the disk.
+        let radius = (cx * cx + cy * cy).sqrt();
+        // 1:1 with the output at the centre, where |dz/dw| = 2.
+        let k = radius / 2.0;
+
+        let mut sx = Vec::with_capacity(cols * rows);
+        let mut sy = Vec::with_capacity(cols * rows);
+        let mut level = Vec::with_capacity(cols * rows);
+        for j in 0..rows {
+            let y = (j * step).min(h - 1) as f64;
+            for i in 0..cols {
+                let x = (i * step).min(w - 1) as f64;
+                let (u, v, l) = hyperbolic_source(x, y, cx, cy, radius, k, period);
+                sx.push(u as f32);
+                sy.push(v as f32);
+                level.push(l);
+            }
+        }
+        Self { step, cols, rows, sx, sy, level }
+    }
+}
+
+/// Map an output pixel to source coordinates: disk -> strip -> wrapped source.
+///
+/// Returns `(source_x, source_y, mip_level)`. The local scale factor of the
+/// conformal map is `|dz/dw| = 2/|1 - w^2|`; with `k = radius/2` the footprint
+/// in source pixels per output pixel is `1/|1 - w^2|`, which is 1 at the
+/// centre and grows without bound toward the boundary.
+fn hyperbolic_source(x: f64, y: f64, cx: f64, cy: f64, radius: f64, k: f64, period: (usize, usize)) -> (f64, f64, f32) {
+    let mut wx = (x - cx) / radius;
+    let mut wy = (y - cy) / radius;
+    // The corners lie exactly on the boundary, where the map is singular.
+    let rr = (wx * wx + wy * wy).sqrt();
+    const MAX_R: f64 = 0.999;
+    if rr > MAX_R {
+        wx *= MAX_R / rr;
+        wy *= MAX_R / rr;
+    }
+    // q = (1 + w) / (1 - w) = e^z, with z = 2 atanh(w) = ln q.
+    let den = (1.0 - wx) * (1.0 - wx) + wy * wy;
+    let qx = ((1.0 + wx) * (1.0 - wx) - wy * wy) / den;
+    let qy = 2.0 * wy / den;
+    // z = ln q: Re z is the "radial" coordinate, Im z the angle-like one.
+    let a = (qx * qx + qy * qy).sqrt().ln();
+    let b = qy.atan2(qx);
+
+    // |1 - w^2|^2 = ((1-wx)^2 + wy^2) * ((1+wx)^2 + wy^2)
+    let d = ((1.0 - wx).powi(2) + wy * wy) * ((1.0 + wx).powi(2) + wy * wy);
+    let footprint = 1.0 / d.sqrt().max(1e-6);
+    let level = footprint.max(1.0).log2() as f32;
+
+    // Coordinates stay *unwrapped* (continuous) here: the LUT is interpolated
+    // between nodes, and wrapping now would jump from w-1 to 0 and tear the
+    // image along that line. Sampling wraps at the very end instead.
+    // The half-period phase shift moves the wrap line away from the centre.
+    // `period` is the tile grid (the pattern's true period), not the screen
+    // size: wrapping at the screen size would cut tiles mid-shape.
+    (
+        a * k + period.0 as f64 / 2.0,
+        b * k + period.1 as f64 / 2.0,
+        level,
+    )
+}
+
+/// Box-filtered mip chain of the output-resolution pattern, used so that
+/// strongly minified regions of the warp average instead of aliasing.
+struct WarpMips {
+    /// (width, height, pixels) per level; level 0 is output resolution.
+    levels: Vec<(usize, usize, Vec<u32>)>,
+}
+
+impl WarpMips {
+    fn from_ss(buf: &[u32], w: usize, h: usize) -> Self {
+        // SS -> 1x: average each 2x2 block.
+        let mut base = vec![0u32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * 2) * (w * 2) + x * 2;
+                let avg = |sh: u32| {
+                    let sum = (buf[i] >> sh & 0xFF)
+                        + (buf[i + 1] >> sh & 0xFF)
+                        + (buf[i + w * 2] >> sh & 0xFF)
+                        + (buf[i + w * 2 + 1] >> sh & 0xFF);
+                    (sum / 4) & 0xFF
+                };
+                base[y * w + x] = 0xFF00_0000 | (avg(16) << 16) | (avg(8) << 8) | avg(0);
+            }
+        }
+        let mut levels = vec![(w, h, base)];
+        loop {
+            let (pw, ph, prev) = levels.last().unwrap();
+            if *pw <= 4 || *ph <= 4 {
+                break;
+            }
+            let (nw, nh) = ((pw / 2).max(1), (ph / 2).max(1));
+            let mut next = vec![0u32; nw * nh];
+            for y in 0..nh {
+                for x in 0..nw {
+                    let mut acc = [0u32; 3];
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        // Wrap (don't clamp): every mip level must stay
+                        // periodic like the source, or minified regions show
+                        // a discontinuity at the wrap boundary.
+                        let c = prev[((y * 2 + dy) % ph) * pw + ((x * 2 + dx) % pw)];
+                        acc[0] += (c >> 16) & 0xFF;
+                        acc[1] += (c >> 8) & 0xFF;
+                        acc[2] += c & 0xFF;
+                    }
+                    next[y * nw + x] = 0xFF00_0000
+                        | ((acc[0] / 4) << 16)
+                        | ((acc[1] / 4) << 8)
+                        | (acc[2] / 4);
+                }
+            }
+            levels.push((nw, nh, next));
+        }
+        Self { levels }
+    }
+
+    /// Bilinear sample with wrapping at a fractional mip level.
+    fn sample(&self, x: f32, y: f32, level: f32) -> u32 {
+        let level = level.clamp(0.0, (self.levels.len() - 1) as f32);
+        let lo = level.floor() as usize;
+        let hi = (lo + 1).min(self.levels.len() - 1);
+        let t = level - lo as f32;
+        let a = self.sample_level(lo, x, y);
+        if t <= 0.0 || hi == lo {
+            return a;
+        }
+        lerp_rgb(a, self.sample_level(hi, x, y), t)
+    }
+
+    fn sample_level(&self, level: usize, x: f32, y: f32) -> u32 {
+        let (w, h, buf) = &self.levels[level];
+        let scale = 1.0 / (1usize << level) as f32;
+        sample_wrapped(buf, *w, *h, x * scale, y * scale)
+    }
+}
+
+fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn lerp_color(a: u32, b: u32, c: u32, d: u32, tx: f32, ty: f32) -> u32 {
+    // Colors are 0xAARRGGBB: channel `sh` is the byte at that shift.
+    let chan = |sh: u32| {
+        let mix = |x: u32, y: u32, t: f32| {
+            let (x, y) = (x as f32, y as f32);
+            (x + (y - x) * t).round().clamp(0.0, 255.0) as u32
+        };
+        let top = mix((a >> sh) & 0xFF, (b >> sh) & 0xFF, tx);
+        let bot = mix((c >> sh) & 0xFF, (d >> sh) & 0xFF, tx);
+        mix(top, bot, ty)
+    };
+    0xFF00_0000 | (chan(16) << 16) | (chan(8) << 8) | chan(0)
+}
+
+/// Straight RGB interpolation between two opaque colors.
+fn lerp_rgb(a: u32, b: u32, t: f32) -> u32 {
+    let mix = |sh: u32| {
+        let x = ((a >> sh) & 0xFF) as f32;
+        let y = ((b >> sh) & 0xFF) as f32;
+        (x + (y - x) * t).round().clamp(0.0, 255.0) as u32
+    };
+    0xFF00_0000 | (mix(16) << 16) | (mix(8) << 8) | mix(0)
+}
+
+/// Bilinear sample with wrapping (the pattern joins seamlessly across edges).
+fn sample_wrapped(buf: &[u32], w: usize, h: usize, x: f32, y: f32) -> u32 {
+    let x = x.rem_euclid(w as f32);
+    let y = y.rem_euclid(h as f32);
+    let xf = x.floor();
+    let yf = y.floor();
+    let x0 = (xf as usize) % w;
+    let y0 = (yf as usize) % h;
+    let x1 = (x0 + 1) % w;
+    let y1 = (y0 + 1) % h;
+    let tx = x - xf;
+    let ty = y - yf;
+    lerp_color(
+        buf[y0 * w + x0],
+        buf[y0 * w + x1],
+        buf[y1 * w + x0],
+        buf[y1 * w + x1],
+        tx,
+        ty,
+    )
+}
+
+/// Warp the source into the output-resolution image through the LUT,
+/// interpolating coordinates and mip level between nodes.
+fn warp_image(mips: &WarpMips, lut: &WarpLut, out: &mut [u32], w: usize, h: usize) {
+    let step = lut.step;
+    for y in 0..h {
+        let gy = (y / step).min(lut.rows.saturating_sub(2));
+        let fy = (y - gy * step) as f32 / step as f32;
+        let row0 = gy * lut.cols;
+        let row1 = row0 + lut.cols;
+        for x in 0..w {
+            let gx = (x / step).min(lut.cols.saturating_sub(2));
+            let fx = (x - gx * step) as f32 / step as f32;
+            let i00 = row0 + gx;
+            let i10 = i00 + 1;
+            let i01 = row1 + gx;
+            let i11 = i01 + 1;
+            let interp = |vals: &[f32]| {
+                lerp_f32(
+                    lerp_f32(vals[i00], vals[i10], fx),
+                    lerp_f32(vals[i01], vals[i11], fx),
+                    fy,
+                )
+            };
+            let sx = interp(&lut.sx);
+            let sy = interp(&lut.sy);
+            let level = interp(&lut.level);
+            out[y * w + x] = mips.sample(sx, sy, level);
+        }
+    }
+}
+
+/// Convert an output-resolution `0xAARRGGBB` image to shm Argb8888 bytes.
+fn shm_from_u32(buf: &[u32], w: usize, h: usize) -> Vec<u8> {
+    let mut out = vec![0u8; w * h * 4];
+    for (i, &c) in buf.iter().enumerate() {
+        out[i * 4] = (c & 0xFF) as u8;
+        out[i * 4 + 1] = ((c >> 8) & 0xFF) as u8;
+        out[i * 4 + 2] = ((c >> 16) & 0xFF) as u8;
+        out[i * 4 + 3] = 0xFF;
+    }
+    out
+}
+
+/// Copy an output-resolution region into the shm canvas.
+fn copy_shm_region(buf: &[u32], w: usize, rect: Rect, out: &mut [u8]) {
+    for y in rect.y..rect.y + rect.h {
+        for x in rect.x..rect.x + rect.w {
+            let c = buf[y * w + x];
+            let o = (y * w + x) * 4;
+            out[o] = (c & 0xFF) as u8;
+            out[o + 1] = ((c >> 8) & 0xFF) as u8;
+            out[o + 2] = ((c >> 16) & 0xFF) as u8;
+            out[o + 3] = 0xFF;
+        }
+    }
+}
+
 /// Closed polygon (unit-square coordinates) for one circuit.
 fn circuit_polygon(circuit: &[usize]) -> Vec<Pt> {
     let n = circuit.len();
@@ -307,8 +586,11 @@ fn fill(buf: &mut [u32], w: usize, h: usize, poly: &[(f64, f64)], color: u32, cl
         ymin = ymin.min(y);
         ymax = ymax.max(y);
     }
-    let first = (ymin.floor() as i64).max(clip.y0 as i64).max(0) as usize;
-    let last = (ymax.ceil() as i64).min(clip.y1 as i64).min(h as i64) as usize;
+    let first = (ymin.floor() as i64).max(clip.y0 as i64).max(0) as i64;
+    // Clamp before casting: a polygon entirely above the clip would otherwise
+    // wrap to a huge usize and spin the row loop forever.
+    let last = (ymax.ceil() as i64).min(clip.y1 as i64).min(h as i64).max(first);
+    let (first, last) = (first as usize, last as usize);
     let n = poly.len();
     let mut crossings: Vec<(f64, i32)> = Vec::new();
     for py in first..last {
@@ -357,12 +639,35 @@ fn fill(buf: &mut [u32], w: usize, h: usize, poly: &[(f64, f64)], color: u32, cl
 /// Quarter-turns keep the edge connection points (at 1/3 and 2/3 of each
 /// edge, met perpendicularly) invariant as a set, so rotated tiles still
 /// join seamlessly to their neighbours.
+#[allow(clippy::too_many_arguments)]
 fn draw_tile(
     buf: &mut [u32],
     w: usize,
     h: usize,
     x0: usize,
     y0: usize,
+    size: usize,
+    invert: bool,
+    rot: usize,
+    fg: u32,
+    bg: u32,
+    polys: &[(bool, Vec<Pt>)],
+    clip: Clip,
+) {
+    draw_tile_offset(buf, w, h, x0, y0, 0.0, 0.0, size, invert, rot, fg, bg, polys, clip);
+}
+
+/// Like [`draw_tile`], but shifted by `(ox, oy)` output pixels. Used to draw
+/// wrapped copies of boundary tiles onto a torus (see `periodic_source`).
+#[allow(clippy::too_many_arguments)]
+fn draw_tile_offset(
+    buf: &mut [u32],
+    w: usize,
+    h: usize,
+    x0: usize,
+    y0: usize,
+    ox: f64,
+    oy: f64,
     size: usize,
     invert: bool,
     rot: usize,
@@ -384,8 +689,8 @@ fn draw_tile(
                     _ => (x, y),
                 };
                 (
-                    (x0 as f64 + ux * size as f64) * SS as f64,
-                    (y0 as f64 + uy * size as f64) * SS as f64,
+                    (x0 as f64 + ox + ux * size as f64) * SS as f64,
+                    (y0 as f64 + oy + uy * size as f64) * SS as f64,
                 )
             })
             .collect();
@@ -555,8 +860,17 @@ pub struct Pattern {
     /// Polygon sets for all fifteen allowed motifs, indexed by `TileState::motif`.
     polys: Vec<Vec<(bool, Vec<Pt>)>>,
     motif_picker: MotifPicker,
-    buf: Vec<u32>, // supersampled
+    buf: Vec<u32>, // supersampled source pattern
     rng: Rng,
+    /// Hyperbolic mapping: output-resolution warped image of `buf`.
+    warped: Option<Vec<u32>>,
+    /// Sampling LUT for the warp (output pixel -> source SS pixel).
+    warp: Option<WarpLut>,
+    /// When the warp was last refreshed (animation updates are throttled).
+    last_warp: Option<std::time::Instant>,
+    /// The tile grid's extent (ncx*base, ncy*base): the pattern's true period
+    /// for wrapping. The screen may be smaller (the grid is rounded up).
+    grid: (usize, usize),
 }
 
 impl Pattern {
@@ -571,6 +885,7 @@ impl Pattern {
 
         let ncx = w.div_ceil(base);
         let ncy = h.div_ceil(base);
+        let grid = (ncx * base, ncy * base);
         let mut rng = Rng::new(0x0A24_BEEF_CAFE_F00D ^ ((w as u64) << 32) ^ h as u64);
         let mut motif_picker = MotifPicker::new(cfg.excluded);
 
@@ -669,7 +984,7 @@ impl Pattern {
             }
         }
 
-        Self {
+        let mut app = Self {
             w,
             h,
             cfg: Config {
@@ -682,11 +997,34 @@ impl Pattern {
             motif_picker,
             buf,
             rng,
+            warped: None,
+            warp: None,
+            last_warp: None,
+            grid,
+        };
+        if cfg.mapping == Mapping::Hyperbolic {
+            app.init_warp();
         }
+        app
+    }
+
+    /// Create the warp state and draw the first warped image.
+    fn init_warp(&mut self) {
+        self.warp = Some(WarpLut::new(self.w, self.h, self.grid));
+        self.warped = Some(vec![self.cfg.bg; self.w * self.h]);
+        self.last_warp = Some(std::time::Instant::now());
+        let periodic = self.periodic_source();
+        let mips = WarpMips::from_ss(&periodic, self.grid.0, self.grid.1);
+        let lut = self.warp.as_ref().unwrap();
+        let warped = self.warped.as_mut().unwrap();
+        warp_image(&mips, lut, warped, self.w, self.h);
     }
 
     pub fn downsample_full(&self) -> Vec<u8> {
-        downsample_full_buf(&self.buf, self.w, self.h)
+        match &self.warped {
+            Some(warped) => shm_from_u32(warped, self.w, self.h),
+            None => downsample_full_buf(&self.buf, self.w, self.h),
+        }
     }
 
     fn repaint_rect(&mut self, rect: Rect) {
@@ -766,7 +1104,7 @@ impl Pattern {
             }
             self.repaint_rect(r);
         }
-        rects
+        self.warped_dirty(rects)
     }
 
     /// Replace `count` random tiles with a random *different* motif from the
@@ -798,7 +1136,7 @@ impl Pattern {
             }
             self.repaint_rect(r);
         }
-        rects
+        self.warped_dirty(rects)
     }
 
     /// Resorb `n` random tiles: subdivide or join based on the same
@@ -925,7 +1263,7 @@ impl Pattern {
                 self.repaint_rect(dirty);
             }
         }
-        rects
+        self.warped_dirty(rects)
     }
 
     pub fn downsample_into(&self, canvas: &mut [u8], rect: Rect) {
@@ -938,7 +1276,83 @@ impl Pattern {
         if rect.w == 0 || rect.h == 0 {
             return;
         }
-        downsample_rect(&self.buf, self.w, rect, canvas);
+        match &self.warped {
+            // The warped image is already at output resolution.
+            Some(warped) => copy_shm_region(warped, self.w, rect, canvas),
+            None => downsample_rect(&self.buf, self.w, rect, canvas),
+        }
+    }
+
+    /// Dirty rects to report after an animation tick. Linear mapping: the
+    /// source rects themselves. Under the warp, source rects are meaningless,
+    /// so report the throttled full-warp rect instead.
+    fn warped_dirty(&mut self, rects: Vec<Rect>) -> Vec<Rect> {
+        if self.warped.is_none() {
+            return rects;
+        }
+        self.refresh_warp_if_due().into_iter().collect()
+    }
+
+    /// Render the tiles onto a torus: boundary tiles are also drawn at their
+    /// wrapped positions so their wings complete across the pattern edges.
+    /// This is the warp source; sampling it with wrapping is then continuous.
+    fn periodic_source(&self) -> Vec<u32> {
+        let (gw, gh) = self.grid;
+        let cw = gw * SS;
+        let ch = gh * SS;
+        let mut buf = vec![self.cfg.bg; cw * ch];
+        let clip = Clip { x0: 0, y0: 0, x1: cw, y1: ch };
+        let base = self.cfg.base;
+        let (wi, hi) = (gw as isize, gh as isize);
+        for t in &self.tiles {
+            let r = t.rect(base);
+            let m = overflow_margin(r.w);
+            let mut xs: Vec<isize> = vec![0];
+            if r.x < m {
+                xs.push(wi);
+            }
+            if r.x + r.w + m > gw {
+                xs.push(-wi);
+            }
+            let mut ys: Vec<isize> = vec![0];
+            if r.y < m {
+                ys.push(hi);
+            }
+            if r.y + r.h + m > gh {
+                ys.push(-hi);
+            }
+            for &ox in &xs {
+                for &oy in &ys {
+                    draw_tile_offset(
+                        &mut buf, gw, gh, t.x, t.y, ox as f64, oy as f64,
+                        t.size(base), t.depth & 1 == 1, t.rot as usize,
+                        self.cfg.fg, self.cfg.bg, &self.polys[t.motif as usize], clip,
+                    );
+                }
+            }
+        }
+        buf
+    }
+
+    /// Refresh the hyperbolic warp if the throttle interval elapsed. Returns
+    /// the full-canvas dirty rect when it did.
+    fn refresh_warp_if_due(&mut self) -> Option<Rect> {
+        let now = std::time::Instant::now();
+        if let Some(last) = self.last_warp {
+            if now.duration_since(last) < WARP_MIN_INTERVAL {
+                return None;
+            }
+        }
+        self.warp.as_ref()?;
+        self.warped.as_ref()?;
+        self.last_warp = Some(now);
+        // Build the source outside the borrow of `warped`.
+        let periodic = self.periodic_source();
+        let mips = WarpMips::from_ss(&periodic, self.grid.0, self.grid.1);
+        let lut = self.warp.as_ref().unwrap();
+        let warped = self.warped.as_mut().unwrap();
+        warp_image(&mips, lut, warped, self.w, self.h);
+        Some(Rect { x: 0, y: 0, w: self.w, h: self.h })
     }
 }
 
@@ -1218,6 +1632,133 @@ mod tests {
         assert_eq!(shm.len(), 256 * 256 * 4);
         let ink = shm.chunks_exact(4).filter(|p| p[0] < 64).count();
         assert!(ink > 0, "mosaic rendered no ink");
+    }
+
+    /// Incremental dirty-rect repaints must reproduce a full redraw exactly;
+    /// otherwise stale/missing regions show up as artifacts over time.
+    #[test]
+    fn incremental_repaints_match_a_full_redraw() {
+        // The live daemon's settings: dense subdivision, radial gradient,
+        // one motif excluded, with all three animations running.
+        let cfg = Config {
+            base: 128,
+            passes: 2,
+            probability: 0.96,
+            gradient: crate::settings::Gradient::RadiusInv,
+            fg: 0xFF2E3440,
+            bg: 0xFF3B4252,
+            debug_tiles: false,
+            excluded: 1 << 9,
+            mapping: crate::settings::Mapping::Linear,
+        };
+        let (w, h) = (1024, 768);
+        let mut p = Pattern::new(w, h, cfg);
+        let mut canvas = p.downsample_full();
+
+        // Compare the shadow canvas with a full render after one op's rects
+        // have been applied to it.
+        let check = |p: &Pattern, canvas: &[u8], label: &str| {
+            let full = p.downsample_full();
+            let diff = canvas.iter().zip(&full).filter(|(a, b)| a != b).count();
+            assert_eq!(diff, 0, "{label}: {diff} canvas bytes differ from a full render");
+        };
+
+        for round in 0..3 {
+            let rects = p.rotate(10);
+            for r in rects { p.downsample_into(&mut canvas, r); }
+            check(&p, &canvas, &format!("round {round} rotate"));
+
+            let rects = p.resorb(5);
+            for r in rects { p.downsample_into(&mut canvas, r); }
+            check(&p, &canvas, &format!("round {round} resorb"));
+
+            let rects = p.mutate(6);
+            for r in rects { p.downsample_into(&mut canvas, r); }
+            check(&p, &canvas, &format!("round {round} mutate"));
+        }
+    }
+
+    /// The dirty-rect expansion must cover the real overhang of every motif,
+    /// or clipped arc polygons leave hard-edged artifacts at the rect border.
+    #[test]
+    fn overflow_margin_covers_every_motif() {
+        let size = 96usize;
+        let margin = super::overflow_margin(size) as f64;
+        for (i, m) in CARLSON_MOTIFS.iter().enumerate() {
+            let polys = super::tile_polygons(m);
+            let mut lo = f64::MAX;
+            let mut hi = f64::MIN;
+            for (_, poly) in &polys {
+                for &(x, y) in poly {
+                    lo = lo.min(x).min(y);
+                    hi = hi.max(x).max(y);
+                }
+            }
+            let over = (-lo).max(hi - 1.0).max(0.0) * size as f64;
+            println!("{} {m:?}: extent {lo:.3}..{hi:.3} -> overhang {over:.1}px (margin {margin})",
+                     crate::settings::CARLSON_MOTIF_NAMES[i]);
+            assert!(over <= margin, "motif {} overhangs {over:.1}px > margin {margin}", i);
+        }
+    }
+
+    /// Fully off-canvas polygons must terminate (a negative row bound used to
+    /// wrap to usize and spin forever).
+    #[test]
+    fn off_canvas_tiles_draw_nothing_and_terminate() {
+        let (w, h) = (32, 32);
+        let mut buf = vec![0u32; w * super::SS * h * super::SS];
+        let polys = super::tile_polygons(CARLSON_MOTIFS[0]);
+        let clip = super::Clip { x0: 0, y0: 0, x1: w * super::SS, y1: h * super::SS };
+        for (ox, oy) in [(0.0, -100.0), (-100.0, 0.0), (100.0, 100.0)] {
+            super::draw_tile_offset(
+                &mut buf, w, h, 0, 0, ox, oy, 16, false, 0,
+                0xFF00_0000, 0xFFFF_FFFF, &polys, clip,
+            );
+        }
+        assert!(buf.iter().all(|&c| c == 0), "off-canvas tile painted something");
+    }
+
+    #[test]
+    fn hyperbolic_warp_fills_the_screen() {
+        use crate::settings::Mapping;
+        let cfg = Config { mapping: Mapping::Hyperbolic, ..Config::default() };
+        let pattern = Pattern::new(320, 240, cfg);
+        let out = pattern.downsample_full();
+        assert_eq!(out.len(), 320 * 240 * 4);
+        // Every pixel is opaque: the disk covers the whole background.
+        assert!(out.chunks_exact(4).all(|px| px[3] == 0xFF));
+        // Not a flat color (the pattern is actually visible).
+        let colors: std::collections::HashSet<[u8; 3]> =
+            out.chunks_exact(4).map(|px| [px[0], px[1], px[2]]).collect();
+        assert!(colors.len() > 2);
+    }
+
+    #[test]
+    fn warp_preserves_colors() {
+        // A uniform, asymmetric color must come out unchanged: any channel
+        // swap (R<->B) would turn 0x804020 into 0x204080.
+        let (w, h) = (64, 64);
+        let color = 0xFF80_4020u32;
+        let src = vec![color; w * h * 4]; // supersampled source
+        let lut = super::WarpLut::new(w, h, (w, h));
+        let mut out = vec![0u32; w * h];
+        super::warp_image(&super::WarpMips::from_ss(&src, w, h), &lut, &mut out, w, h);
+        assert!(out.iter().all(|&c| c == color), "color changed under the warp");
+    }
+
+    #[test]
+    fn warp_is_sharp_at_the_centre_and_minified_at_the_edges() {
+        // Wide canvas: the disk circumscribes the screen, so the left/right
+        // edge midpoints approach the ideal points and compress strongly.
+        let lut = super::WarpLut::new(1000, 300, (1000, 300));
+        let center = (lut.rows / 2) * lut.cols + lut.cols / 2;
+        assert!(lut.level[center] < 0.2, "centre should be ~1:1, got {}", lut.level[center]);
+        let left_mid = (lut.rows / 2) * lut.cols;
+        assert!(
+            lut.level[left_mid] > 2.0,
+            "edge should be minified, got {}",
+            lut.level[left_mid]
+        );
     }
 
     #[test]
