@@ -4,29 +4,34 @@ use std::path::PathBuf;
 
 use carlson_wallpaper::settings::theme::{theme_name, ThemeArg};
 use carlson_wallpaper::settings::{
-    gradient_name, motif_index, schedule_name, Gradient, ScheduleType, CARLSON_MOTIF_NAMES,
+    motif_index, schedule_name, subdivision_strategy_name, ScheduleType, SubdivisionStrategy,
+    CARLSON_MOTIF_NAMES,
 };
 use clap::{Parser, ValueEnum};
 
 use carlson_wallpaper::settings::Settings;
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
-pub enum GradientArg {
+pub enum SubdivisionStrategyArg {
     None,
     Left,
     Right,
     Radius,
     RadiusInv,
+    SymmetricIn,
+    SymmetricOut,
 }
 
-impl From<GradientArg> for Gradient {
-    fn from(g: GradientArg) -> Self {
+impl From<SubdivisionStrategyArg> for SubdivisionStrategy {
+    fn from(g: SubdivisionStrategyArg) -> Self {
         match g {
-            GradientArg::None => Gradient::None,
-            GradientArg::Left => Gradient::Left,
-            GradientArg::Right => Gradient::Right,
-            GradientArg::Radius => Gradient::Radius,
-            GradientArg::RadiusInv => Gradient::RadiusInv,
+            SubdivisionStrategyArg::None => SubdivisionStrategy::None,
+            SubdivisionStrategyArg::Left => SubdivisionStrategy::Left,
+            SubdivisionStrategyArg::Right => SubdivisionStrategy::Right,
+            SubdivisionStrategyArg::Radius => SubdivisionStrategy::Radius,
+            SubdivisionStrategyArg::RadiusInv => SubdivisionStrategy::RadiusInv,
+            SubdivisionStrategyArg::SymmetricIn => SubdivisionStrategy::SymmetricIn,
+            SubdivisionStrategyArg::SymmetricOut => SubdivisionStrategy::SymmetricOut,
         }
     }
 }
@@ -88,11 +93,18 @@ pub struct Args {
     #[arg(long, default_value_t = 1.2)]
     pub gravity_swirl: f64,
 
-    /// Gradient controlling subdivision probability: horizontal (left/right) or radial (radius/radius-inv).
-    #[arg(long, value_enum, default_value_t = GradientArg::None)]
-    pub gradient: GradientArg,
+    /// Subdivision strategy controlling how the subdivision probability varies across the
+    /// screen: uniform (none), horizontal (left/right), radial (radius/radius-inv) or
+    /// mirrored quadrants (symmetric-in/symmetric-out).
+    #[arg(
+        long,
+        alias = "gradient",
+        value_enum,
+        default_value_t = SubdivisionStrategyArg::None
+    )]
+    pub subdivision_strategy: SubdivisionStrategyArg,
 
-    /// Base subdivision probability (0.0-1.0), multiplied by gradient factor.
+    /// Base subdivision probability (0.0-1.0), multiplied by the subdivision-strategy factor.
     #[arg(long, default_value_t = 0.5)]
     pub probability: f64,
 
@@ -250,8 +262,8 @@ impl Args {
         if explicit("gravity_swirl") {
             s.gravity_swirl = self.gravity_swirl;
         }
-        if explicit("gradient") {
-            s.gradient = gradient_name(self.gradient.into());
+        if explicit("subdivision_strategy") {
+            s.subdivision_strategy = subdivision_strategy_name(self.subdivision_strategy.into());
         }
         if explicit("probability") {
             s.probability = self.probability;
@@ -356,6 +368,32 @@ mod tests {
         assert_eq!(s.gravity_swirl, 0.5);
         assert_eq!(s.gravity_depth, 9.0, "CLI default must not clobber config");
         assert_eq!(s.gravity_radius, 0.2);
+    }
+
+    #[test]
+    fn subdivision_strategy_args_override_only_when_explicit_and_accept_legacy_flag() {
+        let mut s = Settings::default();
+        s.subdivision_strategy = "radius".into();
+        let matches =
+            Args::command().get_matches_from(["prog", "--subdivision-strategy", "symmetric-in"]);
+        let args = Args::from_arg_matches(&matches).unwrap();
+        args.apply_cli(&mut s, &matches);
+        assert_eq!(s.subdivision_strategy, "symmetric-in");
+
+        // The old --gradient flag still works, and defaults never clobber config.
+        let mut s = Settings::default();
+        s.subdivision_strategy = "left".into();
+        let matches = Args::command().get_matches_from(["prog", "--gradient", "symmetric-out"]);
+        let args = Args::from_arg_matches(&matches).unwrap();
+        args.apply_cli(&mut s, &matches);
+        assert_eq!(s.subdivision_strategy, "symmetric-out");
+
+        let mut s = Settings::default();
+        s.subdivision_strategy = "left".into();
+        let matches = Args::command().get_matches_from(["prog"]);
+        let args = Args::from_arg_matches(&matches).unwrap();
+        args.apply_cli(&mut s, &matches);
+        assert_eq!(s.subdivision_strategy, "left");
     }
 
     #[test]

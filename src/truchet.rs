@@ -4,9 +4,12 @@
 //!
 //! The screen is covered with a grid of tiles. Then, for a number of passes,
 //! candidate tiles are subdivided (each into four) with a probability that is
-//! the product of a gradient factor and `--probability`. The gradient may be
-//! horizontal (`left`/`right`) or radial (`radius`: 0 at the screen centre,
-//! 100% at the corners). Following the paper's recipe:
+//! the product of a subdivision-strategy factor and `--probability`. The
+//! strategy may be uniform (`none`), horizontal (`left`/`right`), radial
+//! (`radius`: 0 at the screen centre, 100% at the corners; `radius-inv` the
+//! reverse) or mirrored (`symmetric-in`/`symmetric-out`: the top-left quarter
+//! is drawn and mirrored into the bottom-left quarter, then horizontally into
+//! the right half). Following the paper's recipe:
 //!
 //! * larger tiles are drawn first, smaller tiles on top of them;
 //! * tiles one subdivision deeper have their colours swapped
@@ -42,9 +45,14 @@ const SHEET_FG: u32 = 0xFF_00_00_00;
 const SHEET_TILE_BG: u32 = 0xFF_FF_FF_FF;
 const SHEET_CANVAS_BG: u32 = 0xFF_80_80_80;
 
-use crate::settings::{Config, Gradient, Mapping, CARLSON_MOTIFS};
+use crate::settings::{Config, Mapping, SubdivisionStrategy, CARLSON_MOTIFS};
 
 type Pt = (f64, f64);
+
+/// Mirror flag: reflect the tile across the pattern's vertical axis.
+const MIRROR_X: u8 = 1;
+/// Mirror flag: reflect the tile across the pattern's horizontal axis.
+const MIRROR_Y: u8 = 2;
 
 #[derive(Clone, Copy)]
 pub struct Rect {
@@ -62,6 +70,9 @@ struct TileState {
     /// Index into `CARLSON_MOTIFS` / `Pattern::polys`.
     motif: u8,
     rot: u8,
+    /// Reflection applied after the rotation (see [`MIRROR_X`]/[`MIRROR_Y`]):
+    /// non-zero only in the mirrored copies of the top-left quarter.
+    mirror: u8,
     /// Set when rotation-rate animation has rotated this tile.
     rotated: bool,
 }
@@ -78,6 +89,39 @@ impl TileState {
             h: self.size(base),
         }
     }
+}
+
+/// Expand the top-left quarter of the tile list into the full mirrored
+/// pattern: mirror into the bottom-left quarter, then mirror the left half
+/// horizontally into the right half. The top-left quarter is the source of
+/// truth; mirrored copies share its depth, motif and rotation.
+fn mirror_quarter(quarter: &[TileState], base: usize, grid: (usize, usize)) -> Vec<TileState> {
+    let mut out = Vec::with_capacity(quarter.len() * 4);
+    for t in quarter {
+        let s = t.size(base);
+        let mx = grid.0 - t.x - s;
+        let my = grid.1 - t.y - s;
+        out.push(*t);
+        out.push(TileState {
+            x: t.x,
+            y: my,
+            mirror: t.mirror | MIRROR_Y,
+            ..*t
+        });
+        out.push(TileState {
+            x: mx,
+            y: t.y,
+            mirror: t.mirror | MIRROR_X,
+            ..*t
+        });
+        out.push(TileState {
+            x: mx,
+            y: my,
+            mirror: t.mirror | MIRROR_X | MIRROR_Y,
+            ..*t
+        });
+    }
+    out
 }
 
 /// The 8 edge connection points: (x, y, inward tangent x, inward tangent y)
@@ -776,13 +820,17 @@ fn fill(buf: &mut [u32], w: usize, h: usize, poly: &[(f64, f64)], color: u32, cl
 }
 
 /// Draw one tile: its polygons scaled from unit-square coordinates into the
-/// canvas, rotated by `rot` quarter-turns around the tile centre and
-/// coloured. `invert` swaps ink and background (the paper's colour swap at
-/// each subdivision step).
+/// canvas, rotated by `rot` quarter-turns around the tile centre, optionally
+/// reflected (`mirror`: [`MIRROR_X`]/[`MIRROR_Y`]) and coloured. `invert`
+/// swaps ink and background (the paper's colour swap at each subdivision
+/// step).
 ///
 /// Quarter-turns keep the edge connection points (at 1/3 and 2/3 of each
 /// edge, met perpendicularly) invariant as a set, so rotated tiles still
 /// join seamlessly to their neighbours.
+///
+/// `mirror` reflects the tile inside its own cell *after* the rotation, so a
+/// reflected tile is the exact pixel mirror of the unreflected one.
 #[allow(clippy::too_many_arguments)]
 fn draw_tile(
     buf: &mut [u32],
@@ -793,12 +841,13 @@ fn draw_tile(
     size: usize,
     invert: bool,
     rot: usize,
+    mirror: u8,
     fg: u32,
     bg: u32,
     polys: &[(bool, Vec<Pt>)],
     clip: Clip,
 ) {
-    draw_tile_offset(buf, w, h, x0, y0, 0.0, 0.0, size, invert, rot, fg, bg, polys, clip);
+    draw_tile_offset(buf, w, h, x0, y0, 0.0, 0.0, size, invert, rot, mirror, fg, bg, polys, clip);
 }
 
 /// Like [`draw_tile`], but shifted by `(ox, oy)` output pixels. Used to draw
@@ -815,11 +864,14 @@ fn draw_tile_offset(
     size: usize,
     invert: bool,
     rot: usize,
+    mirror: u8,
     fg: u32,
     bg: u32,
     polys: &[(bool, Vec<Pt>)],
     clip: Clip,
 ) {
+    let flip_x = mirror & MIRROR_X != 0;
+    let flip_y = mirror & MIRROR_Y != 0;
     for &(ink, ref poly) in polys {
         // Ink stays ink unless the tile's colours are swapped.
         let color = if ink == invert { bg } else { fg };
@@ -832,6 +884,8 @@ fn draw_tile_offset(
                     3 => (y, 1.0 - x),
                     _ => (x, y),
                 };
+                let ux = if flip_x { 1.0 - ux } else { ux };
+                let uy = if flip_y { 1.0 - uy } else { uy };
                 (
                     (x0 as f64 + ox + ux * size as f64) * SS as f64,
                     (y0 as f64 + oy + uy * size as f64) * SS as f64,
@@ -920,22 +974,37 @@ fn expand_clamped(r: Rect, margin: usize, max_w: usize, max_h: usize) -> Rect {
 }
 
 fn downsample_rect(buf: &[u32], full_w: usize, rect: Rect, out: &mut [u8]) {
-    // out is the full canvas (full_w * full_h * 4), write only rect region.
+    downsample_rect_from(buf, full_w, (0, 0), full_w, rect, out);
+}
+
+/// Downsample a screen-space rect from a supersampled pattern buffer into the
+/// shm canvas (`out_w` wide). `buf_w` is the pattern's width in output pixels
+/// (it may be larger than the screen) and `origin` is where the screen's
+/// top-left pixel sits inside the pattern.
+fn downsample_rect_from(
+    buf: &[u32],
+    buf_w: usize,
+    origin: (usize, usize),
+    out_w: usize,
+    rect: Rect,
+    out: &mut [u8],
+) {
+    let buf_w_ss = buf_w * SS;
     for y in rect.y..rect.y + rect.h {
         for x in rect.x..rect.x + rect.w {
-            let i = (y * 2) * (full_w * 2) + x * 2;
+            let i = ((y + origin.1) * SS) * buf_w_ss + (x + origin.0) * SS;
             let mut acc = [0u32; 3];
             for p in [
                 buf[i],
                 buf[i + 1],
-                buf[i + full_w * 2],
-                buf[i + full_w * 2 + 1],
+                buf[i + buf_w_ss],
+                buf[i + buf_w_ss + 1],
             ] {
                 acc[0] += p >> 16 & 0xFF;
                 acc[1] += p >> 8 & 0xFF;
                 acc[2] += p & 0xFF;
             }
-            let o = (y * full_w + x) * 4;
+            let o = (y * out_w + x) * 4;
             out[o] = (acc[2] / 4) as u8;
             out[o + 1] = (acc[1] / 4) as u8;
             out[o + 2] = (acc[0] / 4) as u8;
@@ -950,47 +1019,50 @@ fn downsample_full_buf(buf: &[u32], w: usize, h: usize) -> Vec<u8> {
     out
 }
 
-fn gradient_factor(
-    gradient: Gradient,
+fn subdivision_factor(
+    strategy: SubdivisionStrategy,
     tile_center_x: f64,
     tile_center_y: f64,
     total_w: f64,
     screen_w: f64,
     screen_h: f64,
 ) -> f64 {
-    match gradient {
-        Gradient::None => 1.0,
-        Gradient::Left | Gradient::Right => {
+    match strategy {
+        SubdivisionStrategy::None => 1.0,
+        SubdivisionStrategy::Left | SubdivisionStrategy::Right => {
             let t = if total_w <= 0.0 {
                 0.5
             } else {
                 (tile_center_x / total_w).clamp(0.0, 1.0)
             };
-            if gradient == Gradient::Left {
+            if strategy == SubdivisionStrategy::Left {
                 1.0 - t
             } else {
                 t
             }
         }
-        Gradient::Radius | Gradient::RadiusInv => {
+        SubdivisionStrategy::Radius
+        | SubdivisionStrategy::RadiusInv
+        | SubdivisionStrategy::SymmetricIn
+        | SubdivisionStrategy::SymmetricOut => {
             // Ramp linearly with distance from screen centre, normalised so the
-            // four corners reach 1.0 (and the centre is 0.0). `RadiusInv`
-            // inverts this: 1.0 at the centre, 0.0 at the corners.
+            // four corners reach 1.0 (and the centre is 0.0). `RadiusInv` and
+            // `SymmetricIn` invert this: 1.0 at the centre, 0.0 at the
+            // corners (the top-left corner for the symmetric ones).
             let cx = screen_w / 2.0;
             let cy = screen_h / 2.0;
             let dx = tile_center_x - cx;
             let dy = tile_center_y - cy;
             let dist = (dx * dx + dy * dy).sqrt();
             let corner = (cx * cx + cy * cy).sqrt();
-            if corner <= 0.0 {
+            let t = if corner <= 0.0 {
                 0.0
             } else {
-                let t = (dist / corner).clamp(0.0, 1.0);
-                if gradient == Gradient::Radius {
-                    t
-                } else {
-                    1.0 - t
-                }
+                (dist / corner).clamp(0.0, 1.0)
+            };
+            match strategy {
+                SubdivisionStrategy::Radius | SubdivisionStrategy::SymmetricOut => t,
+                _ => 1.0 - t,
             }
         }
     }
@@ -1000,11 +1072,14 @@ pub struct Pattern {
     w: usize,
     h: usize,
     cfg: Config,
+    /// Complete tile list, including the three mirrored copies of the top-left
+    /// quarter for symmetric subdivision strategies (`mirror != 0`).
     tiles: Vec<TileState>,
     /// Polygon sets for all fifteen allowed motifs, indexed by `TileState::motif`.
     polys: Vec<Vec<(bool, Vec<Pt>)>>,
     motif_picker: MotifPicker,
-    buf: Vec<u32>, // supersampled source pattern
+    /// Supersampled pattern over the whole torus grid (`grid` at `SS`).
+    buf: Vec<u32>,
     rng: Rng,
     /// Warped mappings: output-resolution warped image of `buf`.
     warped: Option<Vec<u32>>,
@@ -1015,6 +1090,10 @@ pub struct Pattern {
     /// The tile grid's extent (ncx*base, ncy*base): the pattern's true period
     /// for wrapping. The screen may be smaller (the grid is rounded up).
     grid: (usize, usize),
+    /// Position of the screen's top-left corner inside the torus grid. Zero
+    /// unless the pattern is mirrored, where the grid is centred on the screen
+    /// so the mirror axes pass through the screen centre.
+    view: (usize, usize),
 }
 
 impl Pattern {
@@ -1023,31 +1102,54 @@ impl Pattern {
         let max_passes = (base as f64).log2().floor().max(0.0) as usize;
         let passes = cfg.passes.min(max_passes);
         let polys: Vec<_> = CARLSON_MOTIFS.iter().map(|m| tile_polygons(m)).collect();
-        let cw = w * SS;
-        let ch = h * SS;
+        let symmetric = cfg.subdivision_strategy.is_symmetric();
+
+        // Tile grid, rounded up to whole tiles. Mirrored patterns need an
+        // even number of tiles in each direction so a tile boundary is the
+        // mirror axis, and the grid is centred on the screen so those axes
+        // pass through the screen centre.
+        let mut ncx = w.div_ceil(base);
+        let mut ncy = h.div_ceil(base);
+        if symmetric {
+            ncx += ncx % 2;
+            ncy += ncy % 2;
+        }
+        let grid = (ncx * base, ncy * base);
+        let view = if symmetric {
+            ((grid.0 - w) / 2, (grid.1 - h) / 2)
+        } else {
+            (0, 0)
+        };
+        let cw = grid.0 * SS;
+        let ch = grid.1 * SS;
         let mut buf = vec![cfg.bg; cw * ch];
 
-        let ncx = w.div_ceil(base);
-        let ncy = h.div_ceil(base);
-        let grid = (ncx * base, ncy * base);
         let mut rng = Rng::new(0x0A24_BEEF_CAFE_F00D ^ ((w as u64) << 32) ^ h as u64);
         let mut motif_picker = MotifPicker::new(cfg.excluded);
 
-        let mut tiles: Vec<TileState> = Vec::with_capacity(ncx * ncy);
-        for gy in 0..ncy {
-            for gx in 0..ncx {
+        // Mirrored patterns generate the top-left quarter only; the other
+        // three quarters are mirror images of it.
+        let (qncx, qncy) = if symmetric {
+            (ncx / 2, ncy / 2)
+        } else {
+            (ncx, ncy)
+        };
+        let mut tiles: Vec<TileState> = Vec::with_capacity(qncx * qncy);
+        for gy in 0..qncy {
+            for gx in 0..qncx {
                 tiles.push(TileState {
                     x: gx * base,
                     y: gy * base,
                     depth: 0,
                     motif: motif_picker.next(&mut rng),
                     rot: 0,
+                    mirror: 0,
                     rotated: false,
                 });
             }
         }
 
-        let total_w = (ncx * base) as f64;
+        let total_w = grid.0 as f64;
         for round in 0..passes {
             let mut next = Vec::with_capacity(tiles.len());
             for t in &tiles {
@@ -1055,10 +1157,10 @@ impl Pattern {
                     let size = base >> round;
                     let center_x = t.x as f64 + size as f64 / 2.0;
                     let center_y = t.y as f64 + size as f64 / 2.0;
-                    let factor = gradient_factor(
-                        cfg.gradient,
-                        center_x,
-                        center_y,
+                    let factor = subdivision_factor(
+                        cfg.subdivision_strategy,
+                        center_x - view.0 as f64,
+                        center_y - view.1 as f64,
                         total_w,
                         w as f64,
                         h as f64,
@@ -1075,6 +1177,7 @@ impl Pattern {
                                         depth: round + 1,
                                         motif: motif_picker.next(&mut rng),
                                         rot: 0,
+                                        mirror: 0,
                                         rotated: false,
                                     });
                                 }
@@ -1093,22 +1196,39 @@ impl Pattern {
         for t in &mut tiles {
             t.rot = (rng.next_u64() & 3) as u8;
         }
-        let full_clip = Clip {
-            x0: 0,
-            y0: 0,
-            x1: cw,
-            y1: ch,
+        if symmetric {
+            tiles = mirror_quarter(&tiles, base, grid);
+        }
+        let full_clip = if symmetric {
+            // Draw the top-left quarter only, then mirror it.
+            Clip {
+                x0: 0,
+                y0: 0,
+                x1: (grid.0 / 2) * SS,
+                y1: (grid.1 / 2) * SS,
+            }
+        } else {
+            Clip {
+                x0: 0,
+                y0: 0,
+                x1: cw,
+                y1: ch,
+            }
         };
         for t in &tiles {
+            if symmetric && t.mirror != 0 {
+                continue;
+            }
             draw_tile(
                 &mut buf,
-                w,
-                h,
+                grid.0,
+                grid.1,
                 t.x,
                 t.y,
                 t.size(base),
                 t.depth & 1 == 1,
                 t.rot as usize,
+                t.mirror,
                 cfg.fg,
                 cfg.bg,
                 &polys[t.motif as usize],
@@ -1117,8 +1237,8 @@ impl Pattern {
             if cfg.debug_tiles && t.rotated {
                 draw_tile_border(
                     &mut buf,
-                    w,
-                    h,
+                    grid.0,
+                    grid.1,
                     t.x,
                     t.y,
                     t.size(base),
@@ -1145,11 +1265,46 @@ impl Pattern {
             warp: None,
             last_warp: None,
             grid,
+            view,
         };
+        if symmetric {
+            app.mirror_buffer_rect(Rect {
+                x: 0,
+                y: 0,
+                w: grid.0 / 2,
+                h: grid.1 / 2,
+            });
+        }
         if cfg.mapping.is_warped() {
             app.init_warp();
         }
         app
+    }
+
+    /// Whether the pattern is stored as a mirrored top-left quarter.
+    fn symmetric(&self) -> bool {
+        self.cfg.subdivision_strategy.is_symmetric()
+    }
+
+    /// Copy `r` (pattern coordinates, inside the top-left quarter) into its
+    /// three mirror images in the pattern buffer.
+    fn mirror_buffer_rect(&mut self, r: Rect) {
+        let cw = self.grid.0 * SS;
+        let ch = self.grid.1 * SS;
+        let x0 = r.x * SS;
+        let y0 = r.y * SS;
+        let x1 = ((r.x + r.w) * SS).min(cw / 2);
+        let y1 = ((r.y + r.h) * SS).min(ch / 2);
+        for y in y0..y1 {
+            let my = ch - 1 - y;
+            for x in x0..x1 {
+                let mx = cw - 1 - x;
+                let c = self.buf[y * cw + x];
+                self.buf[y * cw + mx] = c;
+                self.buf[my * cw + x] = c;
+                self.buf[my * cw + mx] = c;
+            }
+        }
     }
 
     /// Create the warp state and draw the first warped image.
@@ -1167,43 +1322,201 @@ impl Pattern {
     pub fn downsample_full(&self) -> Vec<u8> {
         match &self.warped {
             Some(warped) => shm_from_u32(warped, self.w, self.h),
-            None => downsample_full_buf(&self.buf, self.w, self.h),
+            None => {
+                let mut out = vec![0u8; self.w * self.h * 4];
+                self.downsample_into(
+                    &mut out,
+                    Rect {
+                        x: 0,
+                        y: 0,
+                        w: self.w,
+                        h: self.h,
+                    },
+                );
+                out
+            }
         }
     }
 
-    fn repaint_rect(&mut self, rect: Rect) {
+    /// Convert a pattern-space rect to a screen-space dirty rect, clamped to
+    /// the screen. None if it is entirely off-screen.
+    fn pattern_to_screen(&self, r: Rect) -> Option<Rect> {
+        let vx = self.view.0 as isize;
+        let vy = self.view.1 as isize;
+        let x0 = (r.x as isize - vx).max(0);
+        let y0 = (r.y as isize - vy).max(0);
+        let x1 = ((r.x + r.w) as isize - vx).min(self.w as isize);
+        let y1 = ((r.y + r.h) as isize - vy).min(self.h as isize);
+        if x0 >= x1 || y0 >= y1 {
+            None
+        } else {
+            Some(Rect {
+                x: x0 as usize,
+                y: y0 as usize,
+                w: (x1 - x0) as usize,
+                h: (y1 - y0) as usize,
+            })
+        }
+    }
+
+    /// Screen-space dirty rects for a top-left tile's cell and its three
+    /// mirror images, each expanded by `margin` and clamped to the screen.
+    fn orbit_dirty(&self, cell: Rect, margin: usize) -> Vec<Rect> {
+        let (gw, gh) = self.grid;
+        let (x, y, s) = (cell.x, cell.y, cell.w);
+        let mut out = Vec::with_capacity(4);
+        for (tx, ty) in [
+            (x, y),
+            (x, gh - y - s),
+            (gw - x - s, y),
+            (gw - x - s, gh - y - s),
+        ] {
+            let tr = Rect {
+                x: tx,
+                y: ty,
+                w: s,
+                h: s,
+            };
+            let expanded = expand_clamped(tr, margin, gw, gh);
+            if let Some(sr) = self.pattern_to_screen(expanded) {
+                out.push(sr);
+            }
+        }
+        out
+    }
+
+    /// Top-left-quarter rects whose mirror images cover `r` (pattern coords).
+    fn quarter_rects(&self, r: Rect) -> Vec<Rect> {
+        let (gw, gh) = self.grid;
+        let (hw, hh) = (gw / 2, gh / 2);
+        let x0 = r.x.min(gw);
+        let y0 = r.y.min(gh);
+        let x1 = (r.x + r.w).min(gw);
+        let y1 = (r.y + r.h).min(gh);
+        let mut out = Vec::with_capacity(4);
+        if x0 >= x1 || y0 >= y1 {
+            return out;
+        }
+        for (rx0, rx1, flip_x) in [(x0, x1.min(hw), false), (x0.max(hw), x1, true)] {
+            if rx0 >= rx1 {
+                continue;
+            }
+            for (ry0, ry1, flip_y) in [(y0, y1.min(hh), false), (y0.max(hh), y1, true)] {
+                if ry0 >= ry1 {
+                    continue;
+                }
+                let qx = if flip_x { gw - rx1 } else { rx0 };
+                let qy = if flip_y { gh - ry1 } else { ry0 };
+                out.push(Rect {
+                    x: qx,
+                    y: qy,
+                    w: rx1 - rx0,
+                    h: ry1 - ry0,
+                });
+            }
+        }
+        out
+    }
+
+    /// Rebuild the three mirrored copies of the top-left quarter from the
+    /// top-left tiles.
+    fn rebuild_mirrors(&mut self) {
         let base = self.cfg.base;
-        let cw = self.w * SS;
-        let ch = self.h * SS;
+        let quarter: Vec<TileState> = self
+            .tiles
+            .iter()
+            .copied()
+            .filter(|t| t.mirror == 0)
+            .collect();
+        self.tiles = mirror_quarter(&quarter, base, self.grid);
+        self.tiles.sort_by_key(|t| t.depth);
+    }
+
+    /// Pick a random tile index. For mirrored patterns only the top-left
+    /// quarter is the source of truth, so pick among its tiles.
+    fn pick_tile(&mut self) -> usize {
+        if !self.symmetric() {
+            return (self.rng.next_u64() as usize) % self.tiles.len();
+        }
+        let count = self.tiles.iter().filter(|t| t.mirror == 0).count();
+        let mut k = (self.rng.next_u64() as usize) % count;
+        for (i, t) in self.tiles.iter().enumerate() {
+            if t.mirror == 0 {
+                if k == 0 {
+                    return i;
+                }
+                k -= 1;
+            }
+        }
+        unreachable!("a mirrored pattern always has a top-left quarter")
+    }
+
+    /// Repaint the pattern for a changed tile `cell` (pattern coords),
+    /// returning the screen-space dirty rects.
+    fn repaint_cell(&mut self, cell: Rect) -> Vec<Rect> {
+        let margin = overflow_margin(cell.w);
+        let expanded = expand_clamped(cell, margin, self.grid.0, self.grid.1);
+        if self.symmetric() {
+            for r in self.quarter_rects(expanded) {
+                self.repaint_quarter(r);
+            }
+            self.orbit_dirty(cell, margin)
+        } else {
+            match self.pattern_to_screen(expanded) {
+                Some(sr) => {
+                    self.repaint_pattern(sr);
+                    vec![sr]
+                }
+                None => Vec::new(),
+            }
+        }
+    }
+
+    /// Redraw a pattern-space rect from all tiles (non-mirrored patterns).
+    fn repaint_pattern(&mut self, rect: Rect) {
+        let base = self.cfg.base;
+        let gw = self.grid.0;
+        let gh = self.grid.1;
+        let cw = gw * SS;
+        let ch = gh * SS;
         // Clear dirty rect to background in supersampled buffer.
-        let x0 = rect.x * SS;
-        let y0 = rect.y * SS;
+        let x0 = (rect.x * SS).min(cw);
+        let y0 = (rect.y * SS).min(ch);
         let x1 = ((rect.x + rect.w) * SS).min(cw);
         let y1 = ((rect.y + rect.h) * SS).min(ch);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
         for yy in y0..y1 {
             let row = yy * cw;
             for xx in x0..x1 {
                 self.buf[row + xx] = self.cfg.bg;
             }
         }
-        let clip = Clip { x0, y0, x1, y1 };
+        let clip = Clip {
+            x0,
+            y0,
+            x1,
+            y1,
+        };
         // Redraw intersecting tiles in depth order (largest first).
         // Tile arcs intentionally overhang the tile cell (up to size/3), so
         // include a tile when its overhang bounds intersect the dirty rect.
         // Clip drawing to the dirty rect so a redrawn neighbor doesn't overwrite
         // tiles outside this region (which would erase their on-top overhangs).
         for t in &self.tiles {
-            let tr = expand_clamped(t.rect(base), overflow_margin(t.size(base)), self.w, self.h);
+            let tr = expand_clamped(t.rect(base), overflow_margin(t.size(base)), gw, gh);
             if rects_intersect(tr, rect) {
                 draw_tile(
                     &mut self.buf,
-                    self.w,
-                    self.h,
+                    gw,
+                    gh,
                     t.x,
                     t.y,
                     t.size(base),
                     t.depth & 1 == 1,
                     t.rot as usize,
+                    t.mirror,
                     self.cfg.fg,
                     self.cfg.bg,
                     &self.polys[t.motif as usize],
@@ -1212,8 +1525,8 @@ impl Pattern {
                 if self.cfg.debug_tiles && t.rotated {
                     draw_tile_border(
                         &mut self.buf,
-                        self.w,
-                        self.h,
+                        gw,
+                        gh,
                         t.x,
                         t.y,
                         t.size(base),
@@ -1225,6 +1538,77 @@ impl Pattern {
         }
     }
 
+    /// Redraw a top-left-quarter rect from the top-left tiles, then mirror it
+    /// into the other three quadrants.
+    fn repaint_quarter(&mut self, r: Rect) {
+        let base = self.cfg.base;
+        let gw = self.grid.0;
+        let gh = self.grid.1;
+        let cw = gw * SS;
+        let ch = gh * SS;
+        let x0 = (r.x * SS).min(cw / 2);
+        let y0 = (r.y * SS).min(ch / 2);
+        let x1 = ((r.x + r.w) * SS).min(cw / 2);
+        let y1 = ((r.y + r.h) * SS).min(ch / 2);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        for yy in y0..y1 {
+            let row = yy * cw;
+            for xx in x0..x1 {
+                self.buf[row + xx] = self.cfg.bg;
+            }
+        }
+        let clip = Clip {
+            x0,
+            y0,
+            x1,
+            y1,
+        };
+        let region = Rect {
+            x: x0 / SS,
+            y: y0 / SS,
+            w: (x1 - x0) / SS,
+            h: (y1 - y0) / SS,
+        };
+        for t in &self.tiles {
+            if t.mirror != 0 {
+                continue;
+            }
+            let tr = expand_clamped(t.rect(base), overflow_margin(t.size(base)), gw, gh);
+            if rects_intersect(tr, region) {
+                draw_tile(
+                    &mut self.buf,
+                    gw,
+                    gh,
+                    t.x,
+                    t.y,
+                    t.size(base),
+                    t.depth & 1 == 1,
+                    t.rot as usize,
+                    0,
+                    self.cfg.fg,
+                    self.cfg.bg,
+                    &self.polys[t.motif as usize],
+                    clip,
+                );
+                if self.cfg.debug_tiles && t.rotated {
+                    draw_tile_border(
+                        &mut self.buf,
+                        gw,
+                        gh,
+                        t.x,
+                        t.y,
+                        t.size(base),
+                        0xFFFF0000,
+                        clip,
+                    );
+                }
+            }
+        }
+        self.mirror_buffer_rect(region);
+    }
+
     /// Rotate `n` random tiles by 90 degrees and return the dirty rects (canvas coords).
     pub fn rotate(&mut self, n: usize) -> Vec<Rect> {
         if n == 0 || self.tiles.is_empty() {
@@ -1233,20 +1617,15 @@ impl Pattern {
         let mut rects: Vec<Rect> = Vec::with_capacity(n);
         let base = self.cfg.base;
         for _ in 0..n {
-            let idx = (self.rng.next_u64() as usize) % self.tiles.len();
+            let idx = self.pick_tile();
             self.tiles[idx].rot = (self.tiles[idx].rot + 1) & 3;
             self.tiles[idx].rotated = true;
-            let r = self.tiles[idx].rect(base);
-            // Arcs overhang the tile by up to size/3; dirty the expanded area so
-            // overhang pixels and overlapping neighbors are cleared/redrawn.
-            rects.push(expand_clamped(r, overflow_margin(r.w), self.w, self.h));
-        }
-        // Repaint each rect. (N is small; duplicates are harmless.)
-        for &r in &rects {
-            if r.w == 0 || r.h == 0 {
-                continue;
+            let cell = self.tiles[idx].rect(base);
+            if self.symmetric() {
+                // The mirrored tiles share the top-left tile's rotation.
+                self.rebuild_mirrors();
             }
-            self.repaint_rect(r);
+            rects.extend(self.repaint_cell(cell));
         }
         self.warped_dirty(rects)
     }
@@ -1261,30 +1640,25 @@ impl Pattern {
         let base = self.cfg.base;
         let mut rects: Vec<Rect> = Vec::with_capacity(count);
         for _ in 0..count {
-            let idx = (self.rng.next_u64() as usize) % self.tiles.len();
+            let idx = self.pick_tile();
             let current = self.tiles[idx].motif;
             let next = self.motif_picker.random_other(&mut self.rng, current);
             if next == current {
                 continue;
             }
             self.tiles[idx].motif = next;
-            let r = self.tiles[idx].rect(base);
-            // Different motifs overhang differently; dirty the expanded area so
-            // overhang pixels and overlapping neighbors are cleared/redrawn.
-            rects.push(expand_clamped(r, overflow_margin(r.w), self.w, self.h));
-        }
-        // Repaint each rect. (N is small; duplicates are harmless.)
-        for &r in &rects {
-            if r.w == 0 || r.h == 0 {
-                continue;
+            let cell = self.tiles[idx].rect(base);
+            if self.symmetric() {
+                // The mirrored tiles share the top-left tile's motif.
+                self.rebuild_mirrors();
             }
-            self.repaint_rect(r);
+            rects.extend(self.repaint_cell(cell));
         }
         self.warped_dirty(rects)
     }
 
     /// Resorb `n` random tiles: subdivide or join based on the same
-    /// gradient/probability rule as initial generation.
+    /// subdivision-strategy/probability rule as initial generation.
     pub fn resorb(&mut self, n: usize) -> Vec<Rect> {
         if n == 0 || self.tiles.is_empty() {
             return Vec::new();
@@ -1292,19 +1666,24 @@ impl Pattern {
         let mut rects: Vec<Rect> = Vec::new();
         let base = self.cfg.base;
         let max_depth = self.cfg.passes;
-        let total_w = (self.w.div_ceil(base) * base) as f64;
+        let total_w = self.grid.0 as f64;
+        let symmetric = self.symmetric();
 
         for _ in 0..n {
+            if symmetric {
+                // Work on the top-left quarter only: the rest is rebuilt from it.
+                self.tiles.retain(|t| t.mirror == 0);
+            }
             if self.tiles.is_empty() {
                 break;
             }
             let idx = (self.rng.next_u64() as usize) % self.tiles.len();
             let t = self.tiles[idx];
             let size = t.size(base);
-            let center_x = t.x as f64 + size as f64 / 2.0;
-            let center_y = t.y as f64 + size as f64 / 2.0;
-            let factor = gradient_factor(
-                self.cfg.gradient,
+            let center_x = t.x as f64 + size as f64 / 2.0 - self.view.0 as f64;
+            let center_y = t.y as f64 + size as f64 / 2.0 - self.view.1 as f64;
+            let factor = subdivision_factor(
+                self.cfg.subdivision_strategy,
                 center_x,
                 center_y,
                 total_w,
@@ -1314,98 +1693,100 @@ impl Pattern {
             let p = (self.cfg.probability * factor).clamp(0.0, 1.0);
             let roll = self.rng.next_f64();
 
-            if roll < p {
+            let changed: Option<Rect> = if roll < p {
                 // Subdivide (only if not smaller than min size / beyond max depth).
                 if t.depth >= max_depth {
-                    continue;
-                }
-                let child_depth = t.depth + 1;
-                let s = base >> child_depth;
-                if s == 0 {
-                    continue;
-                }
-                let old = self.tiles.swap_remove(idx);
-                let dirty = expand_clamped(
-                    old.rect(base),
-                    overflow_margin(old.size(base)),
-                    self.w,
-                    self.h,
-                );
-                for dy in [0, s] {
-                    for dx in [0, s] {
-                        self.tiles.push(TileState {
-                            x: old.x + dx,
-                            y: old.y + dy,
-                            depth: child_depth,
-                            motif: self.motif_picker.next(&mut self.rng),
-                            rot: (self.rng.next_u64() & 3) as u8,
-                            rotated: false,
-                        });
+                    None
+                } else {
+                    let child_depth = t.depth + 1;
+                    let s = base >> child_depth;
+                    if s == 0 {
+                        None
+                    } else {
+                        let old = self.tiles.swap_remove(idx);
+                        for dy in [0, s] {
+                            for dx in [0, s] {
+                                self.tiles.push(TileState {
+                                    x: old.x + dx,
+                                    y: old.y + dy,
+                                    depth: child_depth,
+                                    motif: self.motif_picker.next(&mut self.rng),
+                                    rot: (self.rng.next_u64() & 3) as u8,
+                                    mirror: 0,
+                                    rotated: false,
+                                });
+                            }
+                        }
+                        self.tiles.sort_by_key(|tt| tt.depth);
+                        Some(old.rect(base))
                     }
                 }
-                self.tiles.sort_by_key(|tt| tt.depth);
-                rects.push(dirty);
-                self.repaint_rect(dirty);
             } else {
                 // Join with the 3 siblings it was previously subdivided from.
                 if t.depth == 0 {
-                    continue;
-                }
-                let parent_depth = t.depth - 1;
-                let parent_size = base >> parent_depth;
-                let px = (t.x / parent_size) * parent_size;
-                let py = (t.y / parent_size) * parent_size;
-                let s = base >> t.depth; // child size
+                    None
+                } else {
+                    let parent_depth = t.depth - 1;
+                    let parent_size = base >> parent_depth;
+                    let px = (t.x / parent_size) * parent_size;
+                    let py = (t.y / parent_size) * parent_size;
+                    let s = base >> t.depth; // child size
 
-                // Find the exact 4 sibling quadrants.
-                let mut siblings: Vec<usize> = Vec::with_capacity(4);
-                for (i, tt) in self.tiles.iter().enumerate() {
-                    if tt.depth == t.depth
-                        && (tt.x == px || tt.x == px + s)
-                        && (tt.y == py || tt.y == py + s)
-                    {
-                        siblings.push(i);
+                    // Find the exact 4 sibling quadrants.
+                    let mut siblings: Vec<usize> = Vec::with_capacity(4);
+                    for (i, tt) in self.tiles.iter().enumerate() {
+                        if tt.depth == t.depth
+                            && (tt.x == px || tt.x == px + s)
+                            && (tt.y == py || tt.y == py + s)
+                        {
+                            siblings.push(i);
+                        }
+                    }
+                    if siblings.len() != 4 {
+                        None
+                    } else {
+                        let mut found = [false; 4];
+                        for &si in &siblings {
+                            let tt = self.tiles[si];
+                            let qx = if tt.x == px { 0usize } else { 1usize };
+                            let qy = if tt.y == py { 0usize } else { 1usize };
+                            found[qy * 2 + qx] = true;
+                        }
+                        if !found.iter().all(|&v| v) {
+                            None
+                        } else {
+                            // Remove siblings (descending) so indices remain valid.
+                            siblings.sort_unstable();
+                            siblings.dedup();
+                            for &si in siblings.iter().rev() {
+                                self.tiles.remove(si);
+                            }
+                            let new_tile = TileState {
+                                x: px,
+                                y: py,
+                                depth: parent_depth,
+                                motif: self.motif_picker.next(&mut self.rng),
+                                rot: (self.rng.next_u64() & 3) as u8,
+                                mirror: 0,
+                                rotated: false,
+                            };
+                            let cell = new_tile.rect(base);
+                            self.tiles.push(new_tile);
+                            self.tiles.sort_by_key(|tt| tt.depth);
+                            Some(cell)
+                        }
                     }
                 }
-                if siblings.len() != 4 {
-                    continue;
+            };
+            if let Some(cell) = changed {
+                if symmetric {
+                    self.rebuild_mirrors();
                 }
-                let mut found = [false; 4];
-                for &si in &siblings {
-                    let tt = self.tiles[si];
-                    let qx = if tt.x == px { 0usize } else { 1usize };
-                    let qy = if tt.y == py { 0usize } else { 1usize };
-                    found[qy * 2 + qx] = true;
-                }
-                if !found.iter().all(|&v| v) {
-                    continue;
-                }
-
-                // Remove siblings (descending) so indices remain valid.
-                siblings.sort_unstable();
-                siblings.dedup();
-                for &si in siblings.iter().rev() {
-                    self.tiles.remove(si);
-                }
-                let new_tile = TileState {
-                    x: px,
-                    y: py,
-                    depth: parent_depth,
-                    motif: self.motif_picker.next(&mut self.rng),
-                    rot: (self.rng.next_u64() & 3) as u8,
-                    rotated: false,
-                };
-                let dirty = expand_clamped(
-                    new_tile.rect(base),
-                    overflow_margin(new_tile.size(base)),
-                    self.w,
-                    self.h,
-                );
-                self.tiles.push(new_tile);
-                self.tiles.sort_by_key(|tt| tt.depth);
-                rects.push(dirty);
-                self.repaint_rect(dirty);
+                rects.extend(self.repaint_cell(cell));
             }
+        }
+        if symmetric && self.tiles.iter().all(|t| t.mirror == 0) {
+            self.rebuild_mirrors();
         }
         self.warped_dirty(rects)
     }
@@ -1423,7 +1804,7 @@ impl Pattern {
         match &self.warped {
             // The warped image is already at output resolution.
             Some(warped) => copy_shm_region(warped, self.w, rect, canvas),
-            None => downsample_rect(&self.buf, self.w, rect, canvas),
+            None => downsample_rect_from(&self.buf, self.grid.0, self.view, self.w, rect, canvas),
         }
     }
 
@@ -1513,7 +1894,7 @@ impl Pattern {
                     draw_tile_offset(
                         out, gw, rows, t.x, t.y,
                         ox as f64, oy as f64 - y0 as f64,
-                        t.size(base), t.depth & 1 == 1, t.rot as usize,
+                        t.size(base), t.depth & 1 == 1, t.rot as usize, t.mirror,
                         self.cfg.fg, self.cfg.bg, &self.polys[t.motif as usize], clip,
                     );
                 }
@@ -1573,7 +1954,7 @@ pub fn tile_shm(
         y1: ch,
     };
     draw_tile(
-        &mut buf, w, h, margin, margin, size, invert, 0, fg, bg, &polys, clip,
+        &mut buf, w, h, margin, margin, size, invert, 0, 0, fg, bg, &polys, clip,
     );
     (w, h, downsample_full_buf(&buf, w, h))
 }
@@ -1604,7 +1985,7 @@ pub fn render_mosaic(w: usize, h: usize, tiles: &[MosaicTile], fg: u32, bg: u32)
     let polys: Vec<_> = CARLSON_MOTIFS.iter().map(|m| tile_polygons(m)).collect();
     for t in tiles {
         draw_tile(
-            &mut buf, w, h, t.x, t.y, t.size, t.invert, (t.rot & 3) as usize,
+            &mut buf, w, h, t.x, t.y, t.size, t.invert, (t.rot & 3) as usize, 0,
             fg, bg, &polys[t.motif], clip,
         );
     }
@@ -1655,6 +2036,7 @@ pub fn sheet() -> (usize, usize, Vec<u8>) {
                 y0,
                 tile,
                 false,
+                0,
                 0,
                 SHEET_FG,
                 SHEET_TILE_BG,
@@ -1822,49 +2204,55 @@ mod tests {
     }
 
     /// Incremental dirty-rect repaints must reproduce a full redraw exactly;
-    /// otherwise stale/missing regions show up as artifacts over time.
+    /// otherwise stale/missing regions show up as artifacts over time. Checked
+    /// for the plain, radial and mirrored (symmetric) subdivision strategies.
     #[test]
     fn incremental_repaints_match_a_full_redraw() {
-        // The live daemon's settings: dense subdivision, radial gradient,
-        // one motif excluded, with all three animations running.
-        let cfg = Config {
-            base: 128,
-            passes: 2,
-            probability: 0.96,
-            gradient: crate::settings::Gradient::RadiusInv,
-            fg: 0xFF2E3440,
-            bg: 0xFF3B4252,
-            debug_tiles: false,
-            excluded: 1 << 9,
-            mapping: crate::settings::Mapping::Linear,
-            gravity_radius: 0.2,
-            gravity_depth: 3.0,
-            gravity_swirl: 1.2,
-        };
-        let (w, h) = (1024, 768);
-        let mut p = Pattern::new(w, h, cfg);
-        let mut canvas = p.downsample_full();
+        use crate::settings::{Mapping, SubdivisionStrategy};
+        for strategy in [
+            SubdivisionStrategy::RadiusInv,
+            SubdivisionStrategy::SymmetricIn,
+            SubdivisionStrategy::SymmetricOut,
+        ] {
+            // The live daemon's settings: dense subdivision, radial strategy,
+            // one motif excluded, with all three animations running.
+            let cfg = Config {
+                base: 128,
+                passes: 2,
+                probability: 0.96,
+                subdivision_strategy: strategy,
+                fg: 0xFF2E3440,
+                bg: 0xFF3B4252,
+                debug_tiles: false,
+                excluded: 1 << 9,
+                mapping: Mapping::Linear,
+                ..Config::default()
+            };
+            let (w, h) = (1024, 768);
+            let mut p = Pattern::new(w, h, cfg);
+            let mut canvas = p.downsample_full();
 
-        // Compare the shadow canvas with a full render after one op's rects
-        // have been applied to it.
-        let check = |p: &Pattern, canvas: &[u8], label: &str| {
-            let full = p.downsample_full();
-            let diff = canvas.iter().zip(&full).filter(|(a, b)| a != b).count();
-            assert_eq!(diff, 0, "{label}: {diff} canvas bytes differ from a full render");
-        };
+            // Compare the shadow canvas with a full render after one op's rects
+            // have been applied to it.
+            let check = |p: &Pattern, canvas: &[u8], label: &str| {
+                let full = p.downsample_full();
+                let diff = canvas.iter().zip(&full).filter(|(a, b)| a != b).count();
+                assert_eq!(diff, 0, "{label}: {diff} canvas bytes differ from a full render");
+            };
 
-        for round in 0..3 {
-            let rects = p.rotate(10);
-            for r in rects { p.downsample_into(&mut canvas, r); }
-            check(&p, &canvas, &format!("round {round} rotate"));
+            for round in 0..3 {
+                let rects = p.rotate(10);
+                for r in rects { p.downsample_into(&mut canvas, r); }
+                check(&p, &canvas, &format!("{strategy:?} round {round} rotate"));
 
-            let rects = p.resorb(5);
-            for r in rects { p.downsample_into(&mut canvas, r); }
-            check(&p, &canvas, &format!("round {round} resorb"));
+                let rects = p.resorb(5);
+                for r in rects { p.downsample_into(&mut canvas, r); }
+                check(&p, &canvas, &format!("{strategy:?} round {round} resorb"));
 
-            let rects = p.mutate(6);
-            for r in rects { p.downsample_into(&mut canvas, r); }
-            check(&p, &canvas, &format!("round {round} mutate"));
+                let rects = p.mutate(6);
+                for r in rects { p.downsample_into(&mut canvas, r); }
+                check(&p, &canvas, &format!("{strategy:?} round {round} mutate"));
+            }
         }
     }
 
@@ -1901,7 +2289,7 @@ mod tests {
         let clip = super::Clip { x0: 0, y0: 0, x1: w * super::SS, y1: h * super::SS };
         for (ox, oy) in [(0.0, -100.0), (-100.0, 0.0), (100.0, 100.0)] {
             super::draw_tile_offset(
-                &mut buf, w, h, 0, 0, ox, oy, 16, false, 0,
+                &mut buf, w, h, 0, 0, ox, oy, 16, false, 0, 0,
                 0xFF00_0000, 0xFFFF_FFFF, &polys, clip,
             );
         }
@@ -1929,7 +2317,7 @@ mod tests {
         let (w, h) = (5120, 1440);
         let cfg = Config {
             base: 128, passes: 2, probability: 0.96,
-            gradient: crate::settings::Gradient::RadiusInv,
+            subdivision_strategy: crate::settings::SubdivisionStrategy::RadiusInv,
             fg: 0xFF2E3440, bg: 0xFF3B4252, debug_tiles: false,
             excluded: 1 << 9, mapping,
             ..Config::default()
@@ -1962,45 +2350,54 @@ mod tests {
     /// once left holes along the edge band.
     #[test]
     fn periodic_source_matches_a_naive_torus_render() {
-        let cfg = Config { base: 64, passes: 2, probability: 0.8, ..Config::default() };
-        let (w, h) = (200, 130); // deliberately not a whole number of tiles
-        let p = Pattern::new(w, h, cfg);
-        let incremental = p.periodic_source();
+        use crate::settings::SubdivisionStrategy;
+        for strategy in [SubdivisionStrategy::None, SubdivisionStrategy::SymmetricIn] {
+            let cfg = Config {
+                base: 64,
+                passes: 2,
+                probability: 0.8,
+                subdivision_strategy: strategy,
+                ..Config::default()
+            };
+            let (w, h) = (200, 130); // deliberately not a whole number of tiles
+            let p = Pattern::new(w, h, cfg);
+            let incremental = p.periodic_source();
 
-        let (gw, gh) = p.grid;
-        let (cw, ch) = (gw * super::SS, gh * super::SS);
-        let mut naive = vec![cfg.bg; cw * ch];
-        let clip = super::Clip { x0: 0, y0: 0, x1: cw, y1: ch };
-        let (wi, hi) = (gw as isize, gh as isize);
-        for t in &p.tiles {
-            let r = t.rect(cfg.base);
-            let m = super::overflow_margin(r.w);
-            let mut xs = vec![0isize];
-            if r.x < m {
-                xs.push(wi);
-            }
-            if r.x + r.w + m > gw {
-                xs.push(-wi);
-            }
-            let mut ys = vec![0isize];
-            if r.y < m {
-                ys.push(hi);
-            }
-            if r.y + r.h + m > gh {
-                ys.push(-hi);
-            }
-            for &ox in &xs {
-                for &oy in &ys {
-                    super::draw_tile_offset(
-                        &mut naive, gw, gh, t.x, t.y, ox as f64, oy as f64,
-                        t.size(cfg.base), t.depth & 1 == 1, t.rot as usize,
-                        cfg.fg, cfg.bg, &p.polys[t.motif as usize], clip,
-                    );
+            let (gw, gh) = p.grid;
+            let (cw, ch) = (gw * super::SS, gh * super::SS);
+            let mut naive = vec![cfg.bg; cw * ch];
+            let clip = super::Clip { x0: 0, y0: 0, x1: cw, y1: ch };
+            let (wi, hi) = (gw as isize, gh as isize);
+            for t in &p.tiles {
+                let r = t.rect(cfg.base);
+                let m = super::overflow_margin(r.w);
+                let mut xs = vec![0isize];
+                if r.x < m {
+                    xs.push(wi);
+                }
+                if r.x + r.w + m > gw {
+                    xs.push(-wi);
+                }
+                let mut ys = vec![0isize];
+                if r.y < m {
+                    ys.push(hi);
+                }
+                if r.y + r.h + m > gh {
+                    ys.push(-hi);
+                }
+                for &ox in &xs {
+                    for &oy in &ys {
+                        super::draw_tile_offset(
+                            &mut naive, gw, gh, t.x, t.y, ox as f64, oy as f64,
+                            t.size(cfg.base), t.depth & 1 == 1, t.rot as usize, t.mirror,
+                            cfg.fg, cfg.bg, &p.polys[t.motif as usize], clip,
+                        );
+                    }
                 }
             }
+            let diff = incremental.iter().zip(&naive).filter(|(a, b)| a != b).count();
+            assert_eq!(diff, 0, "{strategy:?}: {diff} px differ from a naive torus render");
         }
-        let diff = incremental.iter().zip(&naive).filter(|(a, b)| a != b).count();
-        assert_eq!(diff, 0, "{diff} px differ from a naive torus render");
     }
 
     #[test]
@@ -2137,6 +2534,222 @@ mod tests {
         let colors: std::collections::HashSet<[u8; 3]> =
             out.chunks_exact(4).map(|px| [px[0], px[1], px[2]]).collect();
         assert!(colors.len() > 2);
+    }
+
+    fn assert_mirrored(out: &[u8], w: usize, h: usize, label: &str) {
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                let lr = (y * w + (w - 1 - x)) * 4;
+                assert_eq!(
+                    out[i..i + 4],
+                    out[lr..lr + 4],
+                    "{label}: not left-right mirrored at ({x},{y})"
+                );
+                let ud = ((h - 1 - y) * w + x) * 4;
+                assert_eq!(
+                    out[i..i + 4],
+                    out[ud..ud + 4],
+                    "{label}: not top-bottom mirrored at ({x},{y})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn subdivision_factor_endpoints() {
+        use crate::settings::SubdivisionStrategy;
+        let (w, h) = (800.0, 600.0);
+        let at = |s, x: f64, y: f64| super::subdivision_factor(s, x, y, w, w, h);
+        // Top-left corner and screen centre.
+        assert!(at(SubdivisionStrategy::SymmetricIn, 0.0, 0.0) < 1e-9);
+        assert!((at(SubdivisionStrategy::SymmetricIn, w / 2.0, h / 2.0) - 1.0).abs() < 1e-9);
+        assert!((at(SubdivisionStrategy::SymmetricOut, 0.0, 0.0) - 1.0).abs() < 1e-9);
+        assert!(at(SubdivisionStrategy::SymmetricOut, w / 2.0, h / 2.0) < 1e-9);
+        // Same radial ramp as radius/radius-inv.
+        for (x, y) in [(0.0, 0.0), (100.0, 50.0), (400.0, 300.0), (800.0, 600.0)] {
+            assert!(
+                (at(SubdivisionStrategy::SymmetricIn, x, y)
+                    - at(SubdivisionStrategy::RadiusInv, x, y))
+                .abs()
+                    < 1e-12
+            );
+            assert!(
+                (at(SubdivisionStrategy::SymmetricOut, x, y)
+                    - at(SubdivisionStrategy::Radius, x, y))
+                .abs()
+                    < 1e-12
+            );
+        }
+    }
+
+    fn assert_tiles_mirrored(p: &Pattern) {
+        let (gw, gh) = p.grid;
+        let quarter: Vec<_> = p.tiles.iter().filter(|t| t.mirror == 0).collect();
+        assert!(quarter.iter().all(|t| t.x < gw / 2 && t.y < gh / 2));
+        for t in &quarter {
+            let s = t.size(p.cfg.base);
+            for (x, y, mirror) in [
+                (t.x, t.y, 0),
+                (t.x, gh - t.y - s, super::MIRROR_Y),
+                (gw - t.x - s, t.y, super::MIRROR_X),
+                (gw - t.x - s, gh - t.y - s, super::MIRROR_X | super::MIRROR_Y),
+            ] {
+                let found = p
+                    .tiles
+                    .iter()
+                    .find(|tt| tt.x == x && tt.y == y)
+                    .expect("missing mirror tile");
+                assert_eq!(found.mirror, mirror);
+                assert_eq!(
+                    (found.depth, found.motif, found.rot),
+                    (t.depth, t.motif, t.rot)
+                );
+            }
+        }
+        assert_eq!(p.tiles.len(), quarter.len() * 4);
+    }
+
+    #[test]
+    fn symmetric_pattern_mirrors_the_top_left_quarter() {
+        use crate::settings::SubdivisionStrategy;
+        let cfg = Config {
+            base: 64,
+            passes: 3,
+            probability: 0.9,
+            subdivision_strategy: SubdivisionStrategy::SymmetricIn,
+            ..Config::default()
+        };
+        let (w, h) = (600, 350);
+        let p = Pattern::new(w, h, cfg);
+        // Even tile counts, grid centred on the screen.
+        assert_eq!(p.grid, (640, 384));
+        assert_eq!(p.view, (20, 17));
+        assert_tiles_mirrored(&p);
+    }
+
+    /// Animations act on the top-left quarter and rebuild the mirror images,
+    /// so the pattern stays exactly symmetric when rotating, mutating and
+    /// resorbing.
+    #[test]
+    fn symmetric_animation_keeps_the_mirror() {
+        use crate::settings::SubdivisionStrategy;
+        for strategy in [
+            SubdivisionStrategy::SymmetricIn,
+            SubdivisionStrategy::SymmetricOut,
+        ] {
+            let cfg = Config {
+                base: 64,
+                passes: 3,
+                probability: 0.9,
+                subdivision_strategy: strategy,
+                ..Config::default()
+            };
+            let (w, h) = (512, 256);
+            let mut p = Pattern::new(w, h, cfg);
+            let before = p.downsample_full();
+            for round in 0..5 {
+                p.rotate(20);
+                assert_tiles_mirrored(&p);
+                p.mutate(20);
+                assert_tiles_mirrored(&p);
+                p.resorb(20);
+                assert_tiles_mirrored(&p);
+                let out = p.downsample_full();
+                assert_mirrored(&out, w, h, &format!("{strategy:?} round {round}"));
+            }
+            assert_ne!(p.downsample_full(), before, "the animation changed nothing");
+        }
+    }
+
+    #[test]
+    fn symmetric_render_is_mirrored() {
+        use crate::settings::SubdivisionStrategy;
+        for strategy in [
+            SubdivisionStrategy::SymmetricIn,
+            SubdivisionStrategy::SymmetricOut,
+        ] {
+            // Whole tiles and deliberately non-tile-aligned screens.
+            for (w, h) in [(512, 256), (600, 350)] {
+                let cfg = Config {
+                    base: 64,
+                    passes: 3,
+                    probability: 0.9,
+                    subdivision_strategy: strategy,
+                    ..Config::default()
+                };
+                let pattern = Pattern::new(w, h, cfg);
+                let out = pattern.downsample_full();
+                assert_mirrored(&out, w, h, &format!("{strategy:?} {w}x{h}"));
+                let colors: std::collections::HashSet<[u8; 3]> =
+                    out.chunks_exact(4).map(|px| [px[0], px[1], px[2]]).collect();
+                assert!(colors.len() > 2);
+            }
+        }
+    }
+
+    #[test]
+    fn symmetric_strategies_favour_centre_or_corner() {
+        use crate::settings::SubdivisionStrategy;
+        let base = 128;
+        let (w, h) = (1024, 768);
+        let count = |strategy| {
+            let cfg = Config {
+                base,
+                passes: 3,
+                probability: 1.0,
+                subdivision_strategy: strategy,
+                ..Config::default()
+            };
+            let p = Pattern::new(w, h, cfg);
+            let corner = p
+                .tiles
+                .iter()
+                .filter(|t| t.x < base && t.y < base)
+                .count();
+            let centre = p
+                .tiles
+                .iter()
+                .filter(|t| {
+                    t.x >= w / 2 - base
+                        && t.x < w / 2 + base
+                        && t.y >= h / 2 - base
+                        && t.y < h / 2 + base
+                })
+                .count();
+            (corner, centre)
+        };
+        let (corner_in, centre_in) = count(SubdivisionStrategy::SymmetricIn);
+        assert!(
+            centre_in > 4 * corner_in,
+            "symmetric-in: corner {corner_in}, centre {centre_in}"
+        );
+        let (corner_out, centre_out) = count(SubdivisionStrategy::SymmetricOut);
+        assert!(
+            corner_out > centre_out,
+            "symmetric-out: corner {corner_out}, centre {centre_out}"
+        );
+    }
+
+    #[test]
+    fn symmetric_warps_fill_the_screen() {
+        use crate::settings::{Mapping, SubdivisionStrategy};
+        for mapping in [Mapping::Hyperbolic, Mapping::Gravity] {
+            for strategy in [
+                SubdivisionStrategy::SymmetricIn,
+                SubdivisionStrategy::SymmetricOut,
+            ] {
+                let cfg = Config {
+                    mapping,
+                    subdivision_strategy: strategy,
+                    ..Config::default()
+                };
+                let pattern = Pattern::new(320, 240, cfg);
+                let out = pattern.downsample_full();
+                assert_eq!(out.len(), 320 * 240 * 4);
+                assert!(out.chunks_exact(4).all(|px| px[3] == 0xFF));
+            }
+        }
     }
 
     #[test]

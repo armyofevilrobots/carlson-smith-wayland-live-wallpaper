@@ -50,15 +50,35 @@ impl Mapping {
     }
 }
 
+/// How the subdivision probability varies across the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Gradient {
+pub enum SubdivisionStrategy {
+    /// Uniform probability.
     None,
+    /// 1 at the left edge, 0 at the right edge.
     Left,
+    /// 0 at the left edge, 1 at the right edge.
     Right,
     /// 0 at the centre of the screen, 1 at the four corners.
     Radius,
     /// 1 at the centre of the screen, 0 at the four corners.
     RadiusInv,
+    /// 1 at the centre, 0 at the top-left corner; the top-left quarter is
+    /// mirrored into the other three quarters.
+    SymmetricIn,
+    /// 0 at the centre, 1 at the top-left corner; the top-left quarter is
+    /// mirrored into the other three quarters.
+    SymmetricOut,
+}
+
+impl SubdivisionStrategy {
+    /// Whether the pattern is built from the top-left quarter and mirrored.
+    pub fn is_symmetric(self) -> bool {
+        matches!(
+            self,
+            SubdivisionStrategy::SymmetricIn | SubdivisionStrategy::SymmetricOut
+        )
+    }
 }
 
 /// Default background: navy.
@@ -72,7 +92,6 @@ pub struct Config {
     pub base: usize,
     pub passes: usize,
     pub probability: f64,
-    pub gradient: Gradient,
     pub fg: u32,
     pub bg: u32,
     pub debug_tiles: bool,
@@ -80,6 +99,8 @@ pub struct Config {
     pub excluded: u16,
     /// Screen mapping of the pattern.
     pub mapping: Mapping,
+    /// How the subdivision probability varies across the screen.
+    pub subdivision_strategy: SubdivisionStrategy,
     /// Gravity mapping: throat radius as a fraction of `min(w, h)`.
     pub gravity_radius: f64,
     /// Gravity mapping: depth (slope multiplier at the throat).
@@ -94,12 +115,12 @@ impl Default for Config {
             base: 128,
             passes: 3,
             probability: 0.5,
-            gradient: Gradient::None,
             fg: DEFAULT_FG,
             bg: DEFAULT_BG,
             debug_tiles: false,
             excluded: 0,
             mapping: Mapping::Linear,
+            subdivision_strategy: SubdivisionStrategy::None,
             gravity_radius: default_gravity_radius(),
             gravity_depth: default_gravity_depth(),
             gravity_swirl: default_gravity_swirl(),
@@ -224,8 +245,12 @@ pub struct Settings {
     pub fg: Option<String>,
     #[serde(default)]
     pub bg: Option<String>,
-    #[serde(default = "default_gradient")]
-    pub gradient: String,
+    /// Subdivision strategy: how the subdivision probability varies across
+    /// the screen (`none`, `left`, `right`, `radius`, `radius-inv`,
+    /// `symmetric-in`, `symmetric-out`). Serialized as `subdivision_strategy`;
+    /// the old `gradient` key is still accepted.
+    #[serde(default = "default_subdivision_strategy", alias = "gradient")]
+    pub subdivision_strategy: String,
     #[serde(default)]
     pub mapping: Mapping,
     /// Gravity mapping: throat radius as a fraction of `min(w, h)`.
@@ -279,7 +304,7 @@ pub struct Settings {
     pub accordions: HashMap<String, bool>,
 }
 
-fn default_gradient() -> String {
+fn default_subdivision_strategy() -> String {
     "none".into()
 }
 fn default_probability() -> f64 {
@@ -335,7 +360,7 @@ impl Default for Settings {
             theme: None,
             fg: None,
             bg: None,
-            gradient: default_gradient(),
+            subdivision_strategy: default_subdivision_strategy(),
             mapping: Mapping::default(),
             gravity_radius: default_gravity_radius(),
             gravity_depth: default_gravity_depth(),
@@ -469,7 +494,7 @@ impl Settings {
             base: self.tile_size.max(1),
             passes: self.passes,
             probability: self.probability.clamp(0.0, 1.0),
-            gradient: gradient_from_name(&self.gradient),
+            subdivision_strategy: subdivision_strategy_from_name(&self.subdivision_strategy),
             fg,
             bg,
             debug_tiles: self.debug_tiles,
@@ -482,24 +507,28 @@ impl Settings {
     }
 }
 
-pub fn gradient_name(g: Gradient) -> String {
+pub fn subdivision_strategy_name(g: SubdivisionStrategy) -> String {
     match g {
-        Gradient::None => "none",
-        Gradient::Left => "left",
-        Gradient::Right => "right",
-        Gradient::Radius => "radius",
-        Gradient::RadiusInv => "radius-inv",
+        SubdivisionStrategy::None => "none",
+        SubdivisionStrategy::Left => "left",
+        SubdivisionStrategy::Right => "right",
+        SubdivisionStrategy::Radius => "radius",
+        SubdivisionStrategy::RadiusInv => "radius-inv",
+        SubdivisionStrategy::SymmetricIn => "symmetric-in",
+        SubdivisionStrategy::SymmetricOut => "symmetric-out",
     }
     .to_string()
 }
 
-pub fn gradient_from_name(s: &str) -> Gradient {
+pub fn subdivision_strategy_from_name(s: &str) -> SubdivisionStrategy {
     match s {
-        "left" => Gradient::Left,
-        "right" => Gradient::Right,
-        "radius" => Gradient::Radius,
-        "radius-inv" => Gradient::RadiusInv,
-        _ => Gradient::None,
+        "left" => SubdivisionStrategy::Left,
+        "right" => SubdivisionStrategy::Right,
+        "radius" => SubdivisionStrategy::Radius,
+        "radius-inv" => SubdivisionStrategy::RadiusInv,
+        "symmetric-in" => SubdivisionStrategy::SymmetricIn,
+        "symmetric-out" => SubdivisionStrategy::SymmetricOut,
+        _ => SubdivisionStrategy::None,
     }
 }
 
@@ -556,7 +585,33 @@ mod tests {
         let s: Settings = toml::from_str("probability = 0.2\n").unwrap();
         assert_eq!(s.probability, 0.2);
         assert_eq!(s.tile_size, 128);
-        assert_eq!(s.gradient, "none");
+        assert_eq!(s.subdivision_strategy, "none");
+    }
+
+    /// `subdivision_strategy` round-trips, and the old `gradient` key is still
+    /// accepted (the daemon used to be launched with `--gradient`).
+    #[test]
+    fn subdivision_strategy_round_trips_and_accepts_legacy_gradient_key() {
+        let s: Settings = toml::from_str("subdivision_strategy = \"symmetric-in\"\n").unwrap();
+        assert_eq!(s.subdivision_strategy, "symmetric-in");
+        let s: Settings = toml::from_str("gradient = \"radius\"\n").unwrap();
+        assert_eq!(s.subdivision_strategy, "radius");
+        let text = toml::to_string_pretty(&s).unwrap();
+        assert!(text.contains("subdivision_strategy"), "expected the new key:\n{text}");
+        assert!(!text.contains("gradient"), "the old key must not be written:\n{text}");
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.subdivision_strategy, "radius");
+    }
+
+    #[test]
+    fn symmetric_subdivision_strategies_parse() {
+        for name in ["symmetric-in", "symmetric-out"] {
+            let s = subdivision_strategy_from_name(name);
+            assert!(s.is_symmetric());
+            assert_eq!(subdivision_strategy_name(s), name);
+        }
+        assert!(!subdivision_strategy_from_name("radius-inv").is_symmetric());
+        assert!(!subdivision_strategy_from_name("none").is_symmetric());
     }
 
     #[test]

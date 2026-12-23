@@ -137,20 +137,28 @@ pub fn show(
                     }
                 });
 
-                // Gradient ------------------------------------------------------
+                // Subdivision strategy -----------------------------------------
                 ui.horizontal(|ui| {
-                    ui.label("Gradient");
-                    let options = ["none", "left", "right", "radius", "radius-inv"];
-                    let mut sel = settings.gradient.clone();
-                    egui::ComboBox::from_id_salt("gradient_combo")
+                    ui.label("Subdivision strategy");
+                    let options = [
+                        "none",
+                        "left",
+                        "right",
+                        "radius",
+                        "radius-inv",
+                        "symmetric-in",
+                        "symmetric-out",
+                    ];
+                    let mut sel = settings.subdivision_strategy.clone();
+                    egui::ComboBox::from_id_salt("subdivision_strategy_combo")
                         .selected_text(sel.clone())
                         .show_ui(ui, |ui| {
                             for o in options {
                                 ui.selectable_value(&mut sel, o.to_string(), o);
                             }
                         });
-                    if sel != settings.gradient {
-                        settings.gradient = sel;
+                    if sel != settings.subdivision_strategy {
+                        settings.subdivision_strategy = sel;
                         changed = true;
                     }
                 });

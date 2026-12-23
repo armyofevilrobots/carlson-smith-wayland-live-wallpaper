@@ -4,8 +4,8 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 
 ## Domain: Carlson multi-scale Truchet
 - Based on Christopher Carlson, “Multi-Scale Truchet Patterns” (Bridges 2018) / reference `MultiScaleTruchetPatterns.wl` behavior.
-- Start with a grid of base tiles (`--tile-size`), then run subdivision passes: each candidate tile subdivides into 4 with probability `clamp(--probability * gradient_factor, 0..1)`.
-- Gradient is linear over the full grid width: `left = 1 - t` (100% left, 0% right), `right = t`, `none = 1`. `radius` ramps linearly with distance from screen centre, normalised so the four corners reach 1.0; `radius-inv` inverts it. Clamp passes to `floor(log2(tile_size))`.
+- Start with a grid of base tiles (`--tile-size`), then run subdivision passes: each candidate tile subdivides into 4 with probability `clamp(--probability * subdivision_factor, 0..1)`.
+- Subdivision strategy (`--subdivision-strategy`, config `subdivision_strategy`, older name `gradient` still accepted): `none = 1`. `left = 1 - t` (100% left, 0% right) and `right = t` over the full grid width. `radius` ramps linearly with distance from screen centre, normalised so the four corners reach 1.0; `radius-inv` inverts it. `symmetric-in` = same radial ramp as `radius-inv` (1 at centre, 0 at top-left corner), `symmetric-out` = same as `radius` — both build the pattern from the top-left quarter and mirror it. Clamp passes to `floor(log2(tile_size))`.
 - Draw order: largest tiles first, smaller on top. Alternate fg/bg by subdivision depth (odd depth swaps).
 - Motif = perfect matching of 8 edge connection points (2 per edge, at 1/3 and 2/3). Compute closed circuits by alternating internal/external connections; a circuit starting at an even-numbered point is ink, odd is background.
 - Render circuits as arc polygons (circular arcs tangent to edge normals), filled with a **nonzero-winding** scanline rule (matches Mathematica `Polygon`; even-odd "xors" self-overlapping circuits and mangles tiles). 2x supersample then box-downsample for AA.
@@ -41,7 +41,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 
 ## Rotation / resorption / shape mutation
 - Rotation: pick a random tile (any scale), `rot = (rot+1) % 4`; rotation is around tile center in unit coords before scaling into the tile rect.
-- Resorption: pick a random tile; roll against the same `gradient*probability`.
+- Resorption: pick a random tile; roll against the same `subdivision_strategy*probability`.
   - Subdivide (`roll < p`) only if `depth < max_depth` (replace with 4 children at `depth+1`, fresh random rotations). Skip if it would go below min size.
   - Join (`roll >= p`) only if `depth > 0` and the exact 4 sibling quadrants exist at the same depth (replace with parent at `depth-1`, fresh random rotation). Skip invalid/incomplete cases (no forced fallback).
 - Shape mutation: like rotation (pure random picks, no probability roll), but the picked tile gets `motif_picker.random_other(rng, current)` — a random *different* allowed motif; position/size/rotation untouched.
@@ -55,7 +55,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 
 ## Two-process architecture (daemon + Settings GUI)
 - `src/lib.rs` (`carlson_wallpaper`) holds the shared contract plus render tooling: `settings` module
-  (`Settings`/`Config`/`Gradient`/`ScheduleType`, theme palette `ThemeArg` + 142 themes, motif names, config
+  (`Settings`/`Config`/`SubdivisionStrategy`/`ScheduleType`, theme palette `ThemeArg` + 142 themes, motif names, config
   load/save with atomic temp+rename, `to_toml_string`/`from_toml_str`), the pattern engine (`truchet`), and the
   dependency-free PNG writer (`png`) so examples can render media.
 - Daemon bin `carlson-smith-wayland-live-wallpaper` (`src/main.rs` + `app.rs`, `args.rs`, `gui_manager.rs`, `timerfd.rs`, and `integration/{dbus,dms}.rs`): layer-shell pattern, shift-super-click detection, control service, GUI lifecycle. Links no egui/eframe.
@@ -119,6 +119,17 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   `√(1+C²/r⁴)` outside it), with `C = depth·r_t²`, wound by `Omega(r) = swirl·r_t²/(r²+r_t²)`. rho is a
   4096-sample 1-D table built per warp; theta uses atan2. Mip level = largest singular value of the polar
   Jacobian `[[rho', 0], [rho·Omega', rho/r]]` (the `/r` matters: per pixel, not per radian).
+- Subdivision strategies `symmetric-in`/`symmetric-out` (`SubdivisionStrategy::is_symmetric`): the tile grid is rounded
+  up to an even tile count in each direction and centred on the screen (`Pattern::view`), so the mirror axes run
+  through the screen centre. Only the top-left quarter is generated; `mirror_quarter` builds the other three quarters
+  with `TileState::mirror` flags (`MIRROR_X`/`MIRROR_Y`, applied after the quarter-turn rotation in
+  `draw_tile_offset`), and the three copies share depth/motif/rotation. The pattern buffer covers the whole torus grid
+  (`grid.0*SS x grid.1*SS`); the screen is the window at `view`. The screen buffer is drawn for the top-left quarter
+  only and pixel-mirrored into the other quadrants (`Pattern::mirror_buffer_rect`), so renders are exactly symmetric
+  even where arc overhangs overlap. Animations pick a top-left tile, apply the op there, and call `rebuild_mirrors`
+  (the top-left quarter is the source of truth), so symmetry survives rotate/mutate/resorb. Renamed from `gradient`:
+  CLI `--subdivision-strategy` keeps `--gradient` as a hidden alias and config `subdivision_strategy` keeps a serde
+  alias for `gradient`.
 - Follow DMS/Dux theme (`--follow-dux-theme`, config key `follow_dux_theme`, GUI toggle right after the theme
   selector which disables it): daemon `integration/dms.rs` reads `~/.config/dms/settings.json` (`customThemeFile` +
   `registryThemeVariants`), maps id/variant/mode onto `--theme` names (candidates `{id}-{variant}-{mode}`,
@@ -148,7 +159,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - Background surface keeps `KeyboardInteractivity::OnDemand` only so shift-super-click can be read (SCT `Modifiers` tracked in `update_modifiers`).
 
 ## CLI/config surface (current)
-- `--gradient`, `--probability`, `--tile-size`, `--passes`
+- `--subdivision-strategy` (alias `--gradient`), `--probability`, `--tile-size`, `--passes`
 - `--fg`, `--bg`, `--theme` (named palettes, including themes imported from the dux-plugin-registry; explicit `--fg`/`--bg` override theme)
 - `--rotation-rate` / `--rotation-type` (`batch|continuous`)
 - `--resorption-rate` / `--resorption-type` (`batch|continuous`; subdivide/rejoin — the engine op is `Pattern::resorb`)

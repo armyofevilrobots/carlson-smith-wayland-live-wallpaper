@@ -86,14 +86,14 @@ Options:
           
           [default: 1.2]
 
-      --gradient <GRADIENT>
-          Gradient controlling subdivision probability: horizontal (left/right) or radial (radius/radius-inv)
+      --subdivision-strategy <SUBDIVISION_STRATEGY>
+          Subdivision strategy controlling how the subdivision probability varies across the screen: uniform (none), horizontal (left/right), radial (radius/radius-inv) or mirrored quadrants (symmetric-in/symmetric-out)
           
           [default: none]
-          [possible values: none, left, right, radius, radius-inv]
+          [possible values: none, left, right, radius, radius-inv, symmetric-in, symmetric-out]
 
       --probability <PROBABILITY>
-          Base subdivision probability (0.0-1.0), multiplied by gradient factor
+          Base subdivision probability (0.0-1.0), multiplied by the subdivision-strategy factor
           
           [default: 0.5]
 

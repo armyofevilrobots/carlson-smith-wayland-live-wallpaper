@@ -107,7 +107,7 @@ fn make_pattern(theme: &str, w: usize, h: usize) -> Result<Pattern, String> {
         base: 128,
         passes: 3,
         probability: 0.5,
-        gradient: carlson_wallpaper::settings::Gradient::None,
+        subdivision_strategy: carlson_wallpaper::settings::SubdivisionStrategy::None,
         fg,
         bg,
         debug_tiles: false,
