@@ -86,6 +86,14 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   `incremental_repaints_match_a_full_redraw` compares the shadow canvas against a full render after each op.
 - Hyperbolic LUT stores *unwrapped* source coordinates: wrapping before interpolation tears the image along the
   wrap line (LUT nodes interpolate w-1 -> 0). Wrap only in the final sampling step.
+- Hyperbolic performance (profile with `cargo test --release --lib profile_hyperbolic -- --ignored --nocapture`,
+  5120x1440): the warp dominated (~1.2s per refresh: warp_image 901ms, periodic_source 255ms, mips 28ms).
+  Optimizations: warp_image uses fixed-point bilinear (weights sum to 256), a reciprocal-based wrap instead of
+  fmod, per-row LUT interpolation, nearest mip level (not blended), and row-parallel threads
+  (`std::thread::scope`, capped at 8); periodic_source starts from the on-screen pattern and only redraws the
+  edge band + off-screen area, clipped to those rects (drawing a tile outside them would erase deeper tiles);
+  the warp is throttled to one refresh per `WARP_MIN_INTERVAL` (500ms). Now ~105ms wall per refresh and ~64%
+  of one core while animating (from ~118%).
 - The wrap period is the **tile grid** (`Pattern::grid` = `ncx*base x ncy*base`), not the screen size: the screen
   is often not a whole number of tiles, so wrapping at `w`/`h` slices tiles mid-shape and produces sharp cusps
   where mismatched tiles join.

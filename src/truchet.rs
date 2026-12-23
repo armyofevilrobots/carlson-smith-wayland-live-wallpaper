@@ -259,8 +259,9 @@ fn arc(p1: Pt, t1: Pt, p2: Pt, t2: Pt) -> Vec<Pt> {
 }
 
 /// How often animation updates may refresh the hyperbolic warp. The warp
-/// touches the whole canvas, so it is throttled rather than done per tick.
-const WARP_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+/// touches the whole canvas, so it is throttled rather than done per tick;
+/// this caps its CPU use at roughly one warp every half second.
+const WARP_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Sampling LUT for the hyperbolic warp: for nodes of a coarse output grid,
 /// the corresponding source coordinate (output-resolution pixels) and the
@@ -412,21 +413,41 @@ impl WarpMips {
 
     /// Bilinear sample with wrapping at a fractional mip level.
     fn sample(&self, x: f32, y: f32, level: f32) -> u32 {
-        let level = level.clamp(0.0, (self.levels.len() - 1) as f32);
-        let lo = level.floor() as usize;
-        let hi = (lo + 1).min(self.levels.len() - 1);
-        let t = level - lo as f32;
-        let a = self.sample_level(lo, x, y);
-        if t <= 0.0 || hi == lo {
-            return a;
-        }
-        lerp_rgb(a, self.sample_level(hi, x, y), t)
+        // Nearest level: blending two mip levels doubled the per-pixel cost
+        // for a difference that is invisible on a blurred minified image.
+        let level = level.round().clamp(0.0, (self.levels.len() - 1) as f32) as usize;
+        self.sample_level(level, x, y)
     }
 
+    #[inline]
     fn sample_level(&self, level: usize, x: f32, y: f32) -> u32 {
         let (w, h, buf) = &self.levels[level];
-        let scale = 1.0 / (1usize << level) as f32;
-        sample_wrapped(buf, *w, *h, x * scale, y * scale)
+        // `x`/`y` are already wrapped to one period at level 0 by the caller;
+        // scale down and wrap the remainder with cheap compares (no fmod).
+        let inv = 1.0 / (1usize << level) as f32;
+        let mut x = x * inv;
+        let mut y = y * inv;
+        let (wf, hf) = (*w as f32, *h as f32);
+        if x >= wf {
+            x -= wf * (x / wf).floor();
+        }
+        if y >= hf {
+            y -= hf * (y / hf).floor();
+        }
+        let xf = x.floor();
+        let yf = y.floor();
+        let x0 = (xf as usize).min(*w - 1);
+        let y0 = (yf as usize).min(*h - 1);
+        let x1 = if x0 + 1 == *w { 0 } else { x0 + 1 };
+        let y1 = if y0 + 1 == *h { 0 } else { y0 + 1 };
+        lerp_color(
+            buf[y0 * w + x0],
+            buf[y0 * w + x1],
+            buf[y1 * w + x0],
+            buf[y1 * w + x1],
+            x - xf,
+            y - yf,
+        )
     }
 }
 
@@ -434,79 +455,80 @@ fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// Positive modulo via a reciprocal multiply (cheaper than fmod/rem_euclid).
+#[inline]
+fn wrap_f32(x: f32, period: f32) -> f32 {
+    let m = (x * (1.0 / period)).floor();
+    x - m * period
+}
+
+#[inline]
 fn lerp_color(a: u32, b: u32, c: u32, d: u32, tx: f32, ty: f32) -> u32 {
-    // Colors are 0xAARRGGBB: channel `sh` is the byte at that shift.
-    let chan = |sh: u32| {
-        let mix = |x: u32, y: u32, t: f32| {
-            let (x, y) = (x as f32, y as f32);
-            (x + (y - x) * t).round().clamp(0.0, 255.0) as u32
-        };
-        let top = mix((a >> sh) & 0xFF, (b >> sh) & 0xFF, tx);
-        let bot = mix((c >> sh) & 0xFF, (d >> sh) & 0xFF, tx);
-        mix(top, bot, ty)
-    };
-    0xFF00_0000 | (chan(16) << 16) | (chan(8) << 8) | chan(0)
+    // Colors are 0xAARRGGBB. Fixed-point bilinear: weights sum to 256, so each
+    // blend is two multiplies and a shift per channel (no f32 round/clamp).
+    let tx = (tx * 256.0) as u32;
+    let ty = (ty * 256.0) as u32;
+    let (itx, ity) = (256 - tx, 256 - ty);
+    let mut out = 0xFF00_0000u32;
+    for sh in [0u32, 8, 16] {
+        let top = (((a >> sh) & 0xFF) * itx + ((b >> sh) & 0xFF) * tx + 128) >> 8;
+        let bot = (((c >> sh) & 0xFF) * itx + ((d >> sh) & 0xFF) * tx + 128) >> 8;
+        let v = (top * ity + bot * ty + 128) >> 8;
+        out |= (v & 0xFF) << sh;
+    }
+    out
 }
 
-/// Straight RGB interpolation between two opaque colors.
-fn lerp_rgb(a: u32, b: u32, t: f32) -> u32 {
-    let mix = |sh: u32| {
-        let x = ((a >> sh) & 0xFF) as f32;
-        let y = ((b >> sh) & 0xFF) as f32;
-        (x + (y - x) * t).round().clamp(0.0, 255.0) as u32
-    };
-    0xFF00_0000 | (mix(16) << 16) | (mix(8) << 8) | mix(0)
-}
 
-/// Bilinear sample with wrapping (the pattern joins seamlessly across edges).
-fn sample_wrapped(buf: &[u32], w: usize, h: usize, x: f32, y: f32) -> u32 {
-    let x = x.rem_euclid(w as f32);
-    let y = y.rem_euclid(h as f32);
-    let xf = x.floor();
-    let yf = y.floor();
-    let x0 = (xf as usize) % w;
-    let y0 = (yf as usize) % h;
-    let x1 = (x0 + 1) % w;
-    let y1 = (y0 + 1) % h;
-    let tx = x - xf;
-    let ty = y - yf;
-    lerp_color(
-        buf[y0 * w + x0],
-        buf[y0 * w + x1],
-        buf[y1 * w + x0],
-        buf[y1 * w + x1],
-        tx,
-        ty,
-    )
-}
 
 /// Warp the source into the output-resolution image through the LUT,
 /// interpolating coordinates and mip level between nodes.
 fn warp_image(mips: &WarpMips, lut: &WarpLut, out: &mut [u32], w: usize, h: usize) {
+    // Rows are independent: split the canvas across cores when it is big
+    // enough to be worth it.
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(8);
+    if threads <= 1 || h < 64 {
+        warp_rows(mips, lut, out, w, 0);
+        return;
+    }
+    let band = h.div_ceil(threads);
+    std::thread::scope(|scope| {
+        for (i, chunk) in out.chunks_mut(band * w).enumerate() {
+            let y0 = i * band;
+            scope.spawn(move || warp_rows(mips, lut, chunk, w, y0));
+        }
+    });
+}
+
+/// Warp rows `y0..y0 + out.len()/w` of the image into `out`.
+fn warp_rows(mips: &WarpMips, lut: &WarpLut, out: &mut [u32], w: usize, y0: usize) {
     let step = lut.step;
-    for y in 0..h {
+    let (period_w, period_h) = (mips.levels[0].0 as f32, mips.levels[0].1 as f32);
+    // Vertical LUT interpolation, computed once per row.
+    let mut row_sx = vec![0f32; lut.cols];
+    let mut row_sy = vec![0f32; lut.cols];
+    let mut row_l = vec![0f32; lut.cols];
+    for (row, out_row) in out.chunks_mut(w).enumerate() {
+        let y = y0 + row;
         let gy = (y / step).min(lut.rows.saturating_sub(2));
         let fy = (y - gy * step) as f32 / step as f32;
         let row0 = gy * lut.cols;
         let row1 = row0 + lut.cols;
-        for x in 0..w {
+        for i in 0..lut.cols {
+            row_sx[i] = lerp_f32(lut.sx[row0 + i], lut.sx[row1 + i], fy);
+            row_sy[i] = lerp_f32(lut.sy[row0 + i], lut.sy[row1 + i], fy);
+            row_l[i] = lerp_f32(lut.level[row0 + i], lut.level[row1 + i], fy);
+        }
+        for (x, px) in out_row.iter_mut().enumerate() {
             let gx = (x / step).min(lut.cols.saturating_sub(2));
             let fx = (x - gx * step) as f32 / step as f32;
-            let i00 = row0 + gx;
-            let i10 = i00 + 1;
-            let i01 = row1 + gx;
-            let i11 = i01 + 1;
-            let interp = |vals: &[f32]| {
-                lerp_f32(
-                    lerp_f32(vals[i00], vals[i10], fx),
-                    lerp_f32(vals[i01], vals[i11], fx),
-                    fy,
-                )
-            };
-            let sx = interp(&lut.sx);
-            let sy = interp(&lut.sy);
-            let level = interp(&lut.level);
-            out[y * w + x] = mips.sample(sx, sy, level);
+            let sx = wrap_f32(lerp_f32(row_sx[gx], row_sx[gx + 1], fx), period_w);
+            let sy = wrap_f32(lerp_f32(row_sy[gx], row_sy[gx + 1], fx), period_h);
+            let level = lerp_f32(row_l[gx], row_l[gx + 1], fx);
+            *px = mips.sample(sx, sy, level);
         }
     }
 }
@@ -1298,12 +1320,52 @@ impl Pattern {
     /// This is the warp source; sampling it with wrapping is then continuous.
     fn periodic_source(&self) -> Vec<u32> {
         let (gw, gh) = self.grid;
-        let cw = gw * SS;
-        let ch = gh * SS;
+        let (cw, ch) = (gw * SS, gh * SS);
         let mut buf = vec![self.cfg.bg; cw * ch];
-        let clip = Clip { x0: 0, y0: 0, x1: cw, y1: ch };
+        // Split the canvas into disjoint row bands and draw every tile that
+        // reaches a band, clipped to it. The bands partition the canvas, so the
+        // result is exactly a full torus render (same tiles, same depth order),
+        // just parallelised.
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(8);
+        // Bands are whole output rows (draw_tile works in output units).
+        let band_rows = gh.div_ceil(threads).max(1);
+        std::thread::scope(|scope| {
+            for (i, chunk) in buf.chunks_mut(band_rows * SS * cw).enumerate() {
+                let y0 = i * band_rows;
+                let rows = chunk.len() / (cw * SS);
+                scope.spawn(move || self.draw_torus_band(y0, rows, chunk));
+            }
+        });
+        buf
+    }
+
+    /// Draw all tiles (with wrapped copies) that reach rows `y0..y0+rows` into
+    /// `out` (a band of the torus canvas, `gw` wide).
+    fn draw_torus_band(&self, y0: usize, rows: usize, out: &mut [u32]) {
+        let (gw, gh) = self.grid;
         let base = self.cfg.base;
         let (wi, hi) = (gw as isize, gh as isize);
+        let clip = Clip { x0: 0, y0: 0, x1: gw * SS, y1: rows * SS };
+        // Absolute band extent, in output pixels.
+        let band = Rect { x: 0, y: y0, w: gw, h: rows };
+
+        // Does the tile, drawn at `(ox, oy)`, reach the band? Use the
+        // *unclamped* extent: a wrapped copy straddles the canvas edge, and
+        // clamping would hide the part that lands on the other side.
+        let reaches = |r: Rect, m: usize, ox: isize, oy: isize| {
+            let x0 = r.x as isize - m as isize + ox;
+            let y0 = r.y as isize - m as isize + oy;
+            let x1 = r.x as isize + r.w as isize + m as isize + ox;
+            let y1 = r.y as isize + r.h as isize + m as isize + oy;
+            x0 < (band.x + band.w) as isize
+                && x1 > band.x as isize
+                && y0 < (band.y + band.h) as isize
+                && y1 > band.y as isize
+        };
+
         for t in &self.tiles {
             let r = t.rect(base);
             let m = overflow_margin(r.w);
@@ -1323,15 +1385,18 @@ impl Pattern {
             }
             for &ox in &xs {
                 for &oy in &ys {
+                    if !reaches(r, m, ox, oy) {
+                        continue;
+                    }
                     draw_tile_offset(
-                        &mut buf, gw, gh, t.x, t.y, ox as f64, oy as f64,
+                        out, gw, rows, t.x, t.y,
+                        ox as f64, oy as f64 - y0 as f64,
                         t.size(base), t.depth & 1 == 1, t.rot as usize,
                         self.cfg.fg, self.cfg.bg, &self.polys[t.motif as usize], clip,
                     );
                 }
             }
         }
-        buf
     }
 
     /// Refresh the hyperbolic warp if the throttle interval elapsed. Returns
@@ -1348,10 +1413,14 @@ impl Pattern {
         self.last_warp = Some(now);
         // Build the source outside the borrow of `warped`.
         let periodic = self.periodic_source();
+        let t0 = std::time::Instant::now();
         let mips = WarpMips::from_ss(&periodic, self.grid.0, self.grid.1);
         let lut = self.warp.as_ref().unwrap();
         let warped = self.warped.as_mut().unwrap();
         warp_image(&mips, lut, warped, self.w, self.h);
+        if std::env::var_os("WARP_DEBUG").is_some() {
+            eprintln!("[warp-refresh] {:?}", t0.elapsed());
+        }
         Some(Rect { x: 0, y: 0, w: self.w, h: self.h })
     }
 }
@@ -1716,6 +1785,87 @@ mod tests {
             );
         }
         assert!(buf.iter().all(|&c| c == 0), "off-canvas tile painted something");
+    }
+
+    /// Timing probe for the hyperbolic pipeline (run manually with
+    /// --ignored --nocapture to profile).
+    #[test]
+    #[ignore]
+    fn profile_hyperbolic_pipeline() {
+        use std::time::Instant;
+        let (w, h) = (5120, 1440);
+        let cfg = Config {
+            base: 128, passes: 2, probability: 0.96,
+            gradient: crate::settings::Gradient::RadiusInv,
+            fg: 0xFF2E3440, bg: 0xFF3B4252, debug_tiles: false,
+            excluded: 1 << 9, mapping: crate::settings::Mapping::Hyperbolic,
+        };
+        // Construction = one full warp (LUT + periodic source + mips + warp).
+        let t = Instant::now();
+        let mut p = Pattern::new(w, h, cfg);
+        eprintln!("[prof] Pattern::new (incl. first warp): {:?}", t.elapsed());
+
+        let lut = p.warp.take().unwrap();
+        let t = Instant::now();
+        let periodic = p.periodic_source();
+        eprintln!("[prof] periodic_source: {:?}", t.elapsed());
+        let t = Instant::now();
+        let mips = super::WarpMips::from_ss(&periodic, p.grid.0, p.grid.1);
+        eprintln!("[prof] WarpMips::from_ss: {:?}", t.elapsed());
+        let t = Instant::now();
+        let mut warped = vec![0u32; w * h];
+        super::warp_image(&mips, &lut, &mut warped, w, h);
+        eprintln!("[prof] warp_image: {:?}", t.elapsed());
+        let t = Instant::now();
+        let _ = p.downsample_full();
+        eprintln!("[prof] downsample_full: {:?}", t.elapsed());
+        p.warp = Some(lut);
+    }
+
+    /// The incremental torus source must equal a naive render of every tile
+    /// (with wrapped copies) over the whole grid. Mixing coordinate spaces
+    /// once left holes along the edge band.
+    #[test]
+    fn periodic_source_matches_a_naive_torus_render() {
+        let cfg = Config { base: 64, passes: 2, probability: 0.8, ..Config::default() };
+        let (w, h) = (200, 130); // deliberately not a whole number of tiles
+        let p = Pattern::new(w, h, cfg);
+        let incremental = p.periodic_source();
+
+        let (gw, gh) = p.grid;
+        let (cw, ch) = (gw * super::SS, gh * super::SS);
+        let mut naive = vec![cfg.bg; cw * ch];
+        let clip = super::Clip { x0: 0, y0: 0, x1: cw, y1: ch };
+        let (wi, hi) = (gw as isize, gh as isize);
+        for t in &p.tiles {
+            let r = t.rect(cfg.base);
+            let m = super::overflow_margin(r.w);
+            let mut xs = vec![0isize];
+            if r.x < m {
+                xs.push(wi);
+            }
+            if r.x + r.w + m > gw {
+                xs.push(-wi);
+            }
+            let mut ys = vec![0isize];
+            if r.y < m {
+                ys.push(hi);
+            }
+            if r.y + r.h + m > gh {
+                ys.push(-hi);
+            }
+            for &ox in &xs {
+                for &oy in &ys {
+                    super::draw_tile_offset(
+                        &mut naive, gw, gh, t.x, t.y, ox as f64, oy as f64,
+                        t.size(cfg.base), t.depth & 1 == 1, t.rot as usize,
+                        cfg.fg, cfg.bg, &p.polys[t.motif as usize], clip,
+                    );
+                }
+            }
+        }
+        let diff = incremental.iter().zip(&naive).filter(|(a, b)| a != b).count();
+        assert_eq!(diff, 0, "{diff} px differ from a naive torus render");
     }
 
     #[test]
