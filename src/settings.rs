@@ -38,6 +38,16 @@ pub enum Mapping {
     /// Conformal hyperbolic warp: cells shrink toward two opposite ideal
     /// points, like hyperbolic graph paper in the Poincare disk.
     Hyperbolic,
+    /// Gravity-well warp: the pattern is stretched along the surface of a
+    /// 1/R potential funnel and wound around it by an orbital swirl.
+    Gravity,
+}
+
+impl Mapping {
+    /// Whether this mapping warps the pattern through a sampling LUT.
+    pub fn is_warped(self) -> bool {
+        matches!(self, Mapping::Hyperbolic | Mapping::Gravity)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +80,12 @@ pub struct Config {
     pub excluded: u16,
     /// Screen mapping of the pattern.
     pub mapping: Mapping,
+    /// Gravity mapping: throat radius as a fraction of `min(w, h)`.
+    pub gravity_radius: f64,
+    /// Gravity mapping: depth (slope multiplier at the throat).
+    pub gravity_depth: f64,
+    /// Gravity mapping: swirl angle at the well centre (radians).
+    pub gravity_swirl: f64,
 }
 
 impl Default for Config {
@@ -84,6 +100,9 @@ impl Default for Config {
             debug_tiles: false,
             excluded: 0,
             mapping: Mapping::Linear,
+            gravity_radius: default_gravity_radius(),
+            gravity_depth: default_gravity_depth(),
+            gravity_swirl: default_gravity_swirl(),
         }
     }
 }
@@ -209,6 +228,15 @@ pub struct Settings {
     pub gradient: String,
     #[serde(default)]
     pub mapping: Mapping,
+    /// Gravity mapping: throat radius as a fraction of `min(w, h)`.
+    #[serde(default = "default_gravity_radius")]
+    pub gravity_radius: f64,
+    /// Gravity mapping: depth (slope multiplier at the throat).
+    #[serde(default = "default_gravity_depth")]
+    pub gravity_depth: f64,
+    /// Gravity mapping: swirl angle at the well centre (radians).
+    #[serde(default = "default_gravity_swirl")]
+    pub gravity_swirl: f64,
     #[serde(default = "default_probability")]
     pub probability: f64,
     #[serde(default = "default_tile_size")]
@@ -269,6 +297,15 @@ fn default_schedule() -> String {
 fn default_retry_callback_delay() -> f64 {
     30.0
 }
+fn default_gravity_radius() -> f64 {
+    0.2
+}
+fn default_gravity_depth() -> f64 {
+    3.0
+}
+fn default_gravity_swirl() -> f64 {
+    1.2
+}
 
 /// Parse a duration like `30s`, `500ms`, `2m` (or a bare number of seconds)
 /// into seconds.
@@ -300,6 +337,9 @@ impl Default for Settings {
             bg: None,
             gradient: default_gradient(),
             mapping: Mapping::default(),
+            gravity_radius: default_gravity_radius(),
+            gravity_depth: default_gravity_depth(),
+            gravity_swirl: default_gravity_swirl(),
             probability: default_probability(),
             tile_size: default_tile_size(),
             passes: default_passes(),
@@ -435,6 +475,9 @@ impl Settings {
             debug_tiles: self.debug_tiles,
             excluded: self.exclude_mask()?,
             mapping: self.mapping,
+            gravity_radius: self.gravity_radius,
+            gravity_depth: self.gravity_depth,
+            gravity_swirl: self.gravity_swirl,
         })
     }
 }
@@ -514,6 +557,26 @@ mod tests {
         assert_eq!(s.probability, 0.2);
         assert_eq!(s.tile_size, 128);
         assert_eq!(s.gradient, "none");
+    }
+
+    #[test]
+    fn gravity_parameters_round_trip_and_default() {
+        let s: Settings = toml::from_str("mapping = \"gravity\"\n").unwrap();
+        assert_eq!(s.mapping, Mapping::Gravity);
+        assert_eq!(s.gravity_radius, 0.2);
+        assert_eq!(s.gravity_depth, 3.0);
+        assert_eq!(s.gravity_swirl, 1.2);
+
+        let mut s = Settings::default();
+        s.gravity_radius = 0.35;
+        s.gravity_depth = 5.5;
+        s.gravity_swirl = -0.8;
+        let text = toml::to_string_pretty(&s).unwrap();
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(
+            (back.gravity_radius, back.gravity_depth, back.gravity_swirl),
+            (0.35, 5.5, -0.8)
+        );
     }
 
     #[test]

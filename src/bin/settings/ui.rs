@@ -71,16 +71,52 @@ pub fn show(
                         .selected_text(match sel {
                             Mapping::Linear => "Linear",
                             Mapping::Hyperbolic => "Hyperbolic",
+                            Mapping::Gravity => "Gravity",
                         })
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut sel, Mapping::Linear, "Linear");
                             ui.selectable_value(&mut sel, Mapping::Hyperbolic, "Hyperbolic");
+                            ui.selectable_value(&mut sel, Mapping::Gravity, "Gravity");
                         });
                     if sel != settings.mapping {
                         settings.mapping = sel;
                         changed = true;
                     }
                 });
+
+                // Gravity well parameters -------------------------------------
+                if settings.mapping == Mapping::Gravity {
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut settings.gravity_radius, 0.02..=1.0)
+                                .text("Well radius"),
+                        )
+                        .on_hover_text("Throat radius as a fraction of the shorter screen side")
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut settings.gravity_depth, 0.0..=20.0)
+                                .text("Depth"),
+                        )
+                        .on_hover_text("How steep the well wall gets (slope multiplier at the throat)")
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut settings.gravity_swirl, -std::f64::consts::PI..=std::f64::consts::PI)
+                                .text("Swirl"),
+                        )
+                        .on_hover_text("Orbital winding at the well centre, in radians")
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                }
 
                 // Foreground / background colors --------------------------------
                 let (fg, bg) = settings

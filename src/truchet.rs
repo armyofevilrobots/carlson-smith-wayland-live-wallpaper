@@ -258,21 +258,24 @@ fn arc(p1: Pt, t1: Pt, p2: Pt, t2: Pt) -> Vec<Pt> {
         .collect()
 }
 
-/// How often animation updates may refresh the hyperbolic warp. The warp
-/// touches the whole canvas, so it is throttled rather than done per tick;
-/// this caps its CPU use at roughly one warp every half second.
+/// How often animation updates may refresh the warp. The warp touches the
+/// whole canvas, so it is throttled rather than done per tick; this caps its
+/// CPU use at roughly one warp every half second.
 const WARP_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// Sampling LUT for the hyperbolic warp: for nodes of a coarse output grid,
+/// Sampling LUT for the warped mappings: for nodes of a coarse output grid,
 /// the corresponding source coordinate (output-resolution pixels) and the
 /// local minification level (for mip filtering).
 ///
-/// The mapping is the conformal strip model of the hyperbolic plane:
+/// Hyperbolic: the conformal strip model of the hyperbolic plane,
 /// `w = tanh(z / 2)` sends the strip `|Im z| < pi/2` to the unit disk. Grid
 /// lines `Re z = const` and `Im z = const` become the two orthogonal families
 /// of geodesics/horocycles seen in hyperbolic graph paper, shrinking toward
 /// the two ideal points at `w = ±1`. The disk reaches the screen corners, so
 /// the pattern fills the whole background.
+///
+/// Gravity: the arc-length map of a `1/R` potential funnel (see
+/// [`GravityProfile`]).
 struct WarpLut {
     step: usize,
     cols: usize,
@@ -286,7 +289,7 @@ impl WarpLut {
     /// Every `LUT_STEP` output pixels, store the source coordinate.
     const LUT_STEP: usize = 8;
 
-    fn new(w: usize, h: usize, period: (usize, usize)) -> Self {
+    fn new(w: usize, h: usize, period: (usize, usize), cfg: Config) -> Self {
         let step = Self::LUT_STEP;
         let cols = w.div_ceil(step) + 1;
         let rows = h.div_ceil(step) + 1;
@@ -296,6 +299,13 @@ impl WarpLut {
         let radius = (cx * cx + cy * cy).sqrt();
         // 1:1 with the output at the centre, where |dz/dw| = 2.
         let k = radius / 2.0;
+        let gravity = GravityProfile::new(
+            radius,
+            cfg.gravity_radius,
+            cfg.gravity_depth,
+            cfg.gravity_swirl,
+            w.min(h) as f64,
+        );
 
         let mut sx = Vec::with_capacity(cols * rows);
         let mut sy = Vec::with_capacity(cols * rows);
@@ -304,7 +314,12 @@ impl WarpLut {
             let y = (j * step).min(h - 1) as f64;
             for i in 0..cols {
                 let x = (i * step).min(w - 1) as f64;
-                let (u, v, l) = hyperbolic_source(x, y, cx, cy, radius, k, period);
+                let (u, v, l) = match cfg.mapping {
+                    Mapping::Hyperbolic => hyperbolic_source(x, y, cx, cy, radius, k, period),
+                    Mapping::Gravity => gravity_source(x, y, cx, cy, radius, period, &gravity),
+                    // Linear never builds a LUT; keep it the identity.
+                    Mapping::Linear => (x, y, 0.0),
+                };
                 sx.push(u as f32);
                 sy.push(v as f32);
                 level.push(l);
@@ -352,6 +367,113 @@ fn hyperbolic_source(x: f64, y: f64, cx: f64, cy: f64, radius: f64, k: f64, peri
     (
         a * k + period.0 as f64 / 2.0,
         b * k + period.1 as f64 / 2.0,
+        level,
+    )
+}
+
+/// Radial profile of the gravity-well warp.
+///
+/// The well is the surface of revolution `Z(r) = -C/r` (the `1/R` potential
+/// funnel derived in Mirenberg, *Gravity Wells*, Fig. 10), softened at the
+/// throat `r_t` so it stays smooth at the centre. A point at screen radius
+/// `r` shows the pattern at the surface arc length
+///
+/// ```text
+/// rho(r) = integral_0^r sqrt(1 + (C / (r'^2 + r_t^2))^2) dr'
+/// ```
+///
+/// which is exactly `sqrt(1 + C^2/r^4)` outside the throat. `rho` is
+/// tabulated once per warp; the swirl is analytic.
+struct GravityProfile {
+    step: f64,
+    rho: Vec<f64>,
+    /// `C = depth * r_t^2`.
+    c: f64,
+    /// Throat radius `r_t` (output pixels).
+    rt: f64,
+    /// Swirl amplitude `Omega_0` (radians).
+    swirl: f64,
+}
+
+impl GravityProfile {
+    /// Table samples across `0..=radius`.
+    const SAMPLES: usize = 4096;
+
+    fn new(radius: f64, radius_frac: f64, depth: f64, swirl: f64, min_dim: f64) -> Self {
+        let rt = (radius_frac.clamp(0.02, 1.0) * min_dim).max(1.0);
+        let c = depth.clamp(0.0, 20.0) * rt * rt;
+        let swirl = swirl.clamp(-std::f64::consts::PI, std::f64::consts::PI);
+        let step = radius / Self::SAMPLES as f64;
+        // Cumulative trapezoid of the surface slope.
+        let slope = |r: f64| {
+            let d = r * r + rt * rt;
+            (1.0 + (c / d) * (c / d)).sqrt()
+        };
+        let mut rho = Vec::with_capacity(Self::SAMPLES + 1);
+        rho.push(0.0);
+        for i in 1..=Self::SAMPLES {
+            let a = (i - 1) as f64 * step;
+            let b = i as f64 * step;
+            rho.push(rho[i - 1] + 0.5 * (slope(a) + slope(b)) * step);
+        }
+        Self { step, rho, c, rt, swirl }
+    }
+
+    /// `(rho, d rho / dr)` at radius `r`.
+    fn radial(&self, r: f64) -> (f64, f64) {
+        let x = (r / self.step).clamp(0.0, Self::SAMPLES as f64);
+        let i = (x.floor() as usize).min(Self::SAMPLES - 1);
+        let f = x - i as f64;
+        let rho = self.rho[i] + (self.rho[i + 1] - self.rho[i]) * f;
+        let d = r * r + self.rt * self.rt;
+        (rho, (1.0 + (self.c / d) * (self.c / d)).sqrt())
+    }
+
+    /// `(Omega, d Omega / dr)` at radius `r`.
+    fn angular(&self, r: f64) -> (f64, f64) {
+        let rt2 = self.rt * self.rt;
+        let d = r * r + rt2;
+        (self.swirl * rt2 / d, -2.0 * self.swirl * rt2 * r / (d * d))
+    }
+}
+
+/// Map an output pixel to source coordinates for the gravity well.
+///
+/// Returns `(source_x, source_y, mip_level)`: `rho(r)` is the arc length
+/// along the funnel surface and `Omega(r)` winds the pattern around it (an
+/// orbiting body's angular velocity grows toward the centre).
+fn gravity_source(
+    x: f64,
+    y: f64,
+    cx: f64,
+    cy: f64,
+    radius: f64,
+    period: (usize, usize),
+    profile: &GravityProfile,
+) -> (f64, f64, f32) {
+    let dx = x - cx;
+    let dy = y - cy;
+    let r = (dx * dx + dy * dy).sqrt().min(radius);
+    let (rho, drho) = profile.radial(r);
+    let (omega, domega) = profile.angular(r);
+    let theta = dy.atan2(dx) + omega;
+
+    // Polar Jacobian in an orthonormal screen basis, columns (radial,
+    // tangential): [[drho, 0], [rho*domega, rho/r]]. Its largest singular
+    // value bounds how many source pixels one output pixel covers (mip level).
+    let tangential = if r > 0.0 { rho / r } else { drho };
+    let (ja, jb, jc) = (drho, tangential, rho * domega);
+    let (aa, bb, ab) = (ja * ja + jc * jc, jb * jb, jb * jc);
+    let lambda = 0.5 * (aa + bb + ((aa - bb) * (aa - bb) + 4.0 * ab * ab).sqrt());
+    let level = lambda.sqrt().max(1.0).log2() as f32;
+
+    // Coordinates stay *unwrapped* (see `hyperbolic_source`); sampling wraps.
+    // The half-period shift puts the well at the pattern's centre, away from
+    // the wrap line.
+    let (sin, cos) = theta.sin_cos();
+    (
+        period.0 as f64 / 2.0 + rho * cos,
+        period.1 as f64 / 2.0 + rho * sin,
         level,
     )
 }
@@ -884,7 +1006,7 @@ pub struct Pattern {
     motif_picker: MotifPicker,
     buf: Vec<u32>, // supersampled source pattern
     rng: Rng,
-    /// Hyperbolic mapping: output-resolution warped image of `buf`.
+    /// Warped mappings: output-resolution warped image of `buf`.
     warped: Option<Vec<u32>>,
     /// Sampling LUT for the warp (output pixel -> source SS pixel).
     warp: Option<WarpLut>,
@@ -1024,7 +1146,7 @@ impl Pattern {
             last_warp: None,
             grid,
         };
-        if cfg.mapping == Mapping::Hyperbolic {
+        if cfg.mapping.is_warped() {
             app.init_warp();
         }
         app
@@ -1032,7 +1154,7 @@ impl Pattern {
 
     /// Create the warp state and draw the first warped image.
     fn init_warp(&mut self) {
-        self.warp = Some(WarpLut::new(self.w, self.h, self.grid));
+        self.warp = Some(WarpLut::new(self.w, self.h, self.grid, self.cfg));
         self.warped = Some(vec![self.cfg.bg; self.w * self.h]);
         self.last_warp = Some(std::time::Instant::now());
         let periodic = self.periodic_source();
@@ -1399,8 +1521,8 @@ impl Pattern {
         }
     }
 
-    /// Refresh the hyperbolic warp if the throttle interval elapsed. Returns
-    /// the full-canvas dirty rect when it did.
+    /// Refresh the warp if the throttle interval elapsed. Returns the
+    /// full-canvas dirty rect when it did.
     fn refresh_warp_if_due(&mut self) -> Option<Rect> {
         let now = std::time::Instant::now();
         if let Some(last) = self.last_warp {
@@ -1413,14 +1535,10 @@ impl Pattern {
         self.last_warp = Some(now);
         // Build the source outside the borrow of `warped`.
         let periodic = self.periodic_source();
-        let t0 = std::time::Instant::now();
         let mips = WarpMips::from_ss(&periodic, self.grid.0, self.grid.1);
         let lut = self.warp.as_ref().unwrap();
         let warped = self.warped.as_mut().unwrap();
         warp_image(&mips, lut, warped, self.w, self.h);
-        if std::env::var_os("WARP_DEBUG").is_some() {
-            eprintln!("[warp-refresh] {:?}", t0.elapsed());
-        }
         Some(Rect { x: 0, y: 0, w: self.w, h: self.h })
     }
 }
@@ -1719,6 +1837,9 @@ mod tests {
             debug_tiles: false,
             excluded: 1 << 9,
             mapping: crate::settings::Mapping::Linear,
+            gravity_radius: 0.2,
+            gravity_depth: 3.0,
+            gravity_swirl: 1.2,
         };
         let (w, h) = (1024, 768);
         let mut p = Pattern::new(w, h, cfg);
@@ -1792,14 +1913,28 @@ mod tests {
     #[test]
     #[ignore]
     fn profile_hyperbolic_pipeline() {
+        profile_warp(crate::settings::Mapping::Hyperbolic);
+    }
+
+    /// Timing probe for the gravity pipeline (run manually with --ignored
+    /// --nocapture to profile).
+    #[test]
+    #[ignore]
+    fn profile_gravity_pipeline() {
+        profile_warp(crate::settings::Mapping::Gravity);
+    }
+
+    fn profile_warp(mapping: crate::settings::Mapping) {
         use std::time::Instant;
         let (w, h) = (5120, 1440);
         let cfg = Config {
             base: 128, passes: 2, probability: 0.96,
             gradient: crate::settings::Gradient::RadiusInv,
             fg: 0xFF2E3440, bg: 0xFF3B4252, debug_tiles: false,
-            excluded: 1 << 9, mapping: crate::settings::Mapping::Hyperbolic,
+            excluded: 1 << 9, mapping,
+            ..Config::default()
         };
+        eprintln!("[prof] mapping: {mapping:?}");
         // Construction = one full warp (LUT + periodic source + mips + warp).
         let t = Instant::now();
         let mut p = Pattern::new(w, h, cfg);
@@ -1884,13 +2019,138 @@ mod tests {
     }
 
     #[test]
+    fn gravity_profile_is_monotone_and_matches_the_surface_slope() {
+        // Radius 500, throat 0.2*300 = 60, depth 3, swirl 1.2.
+        let p = super::GravityProfile::new(500.0, 0.2, 3.0, 1.2, 300.0);
+        assert_eq!(p.radial(0.0).0, 0.0);
+        let mut prev = 0.0;
+        for i in 1..=100 {
+            let r = i as f64 * 5.0;
+            let (rho, drho) = p.radial(r);
+            assert!(rho > prev, "rho must increase at r={r}");
+            prev = rho;
+            // The analytic slope of the well surface at this radius.
+            let d = r * r + p.rt * p.rt;
+            let expect = (1.0 + (p.c / d) * (p.c / d)).sqrt();
+            assert!((drho - expect).abs() < 1e-9, "r={r}: slope {drho} vs {expect}");
+            if r >= 5.0 {
+                let (before, _) = p.radial(r - 5.0);
+                let numeric = (rho - before) / 5.0;
+                // A chord slope equals the point slope at some midpoint; the
+                // surface slope is monotone, so compare at r - 2.5.
+                let mid = r - 2.5;
+                let d = mid * mid + p.rt * p.rt;
+                let expect_mid = (1.0 + (p.c / d) * (p.c / d)).sqrt();
+                assert!(
+                    (numeric - expect_mid).abs() < 0.01,
+                    "r={r}: numeric slope {numeric} vs {expect_mid}"
+                );
+            }
+        }
+        // Far from the well the surface is flat: the slope returns to 1.
+        assert!((p.radial(500.0).1 - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn gravity_swirl_decays_from_the_centre() {
+        let p = super::GravityProfile::new(500.0, 0.2, 3.0, 1.2, 300.0);
+        assert!((p.angular(0.0).0 - 1.2).abs() < 1e-12);
+        let mut prev = p.angular(0.0).0;
+        for i in 1..=50 {
+            let omega = p.angular(i as f64 * 10.0).0;
+            assert!(omega < prev && omega > 0.0, "swirl must decay monotonically");
+            prev = omega;
+        }
+        // The analytic derivative matches a central difference.
+        let (_, domega) = p.angular(60.0);
+        let h = 1e-6;
+        let numeric = (p.angular(60.0 + h).0 - p.angular(60.0 - h).0) / (2.0 * h);
+        assert!((domega - numeric).abs() < 1e-6);
+    }
+
+    #[test]
+    fn gravity_lut_is_continuous_and_minifies_at_the_well() {
+        use crate::settings::Mapping;
+        let cfg = Config { mapping: Mapping::Gravity, ..Config::default() };
+        let lut = super::WarpLut::new(800, 600, (800, 600), cfg);
+        // The map is smooth and unwrapped, so neighbouring LUT nodes differ by
+        // at most a few source pixels per 8px step (a tear or fold would jump).
+        for j in 0..lut.rows {
+            for i in 0..lut.cols {
+                let at = j * lut.cols + i;
+                assert!(lut.sx[at].is_finite() && lut.sy[at].is_finite());
+                assert!(lut.level[at] >= 0.0 && lut.level[at].is_finite());
+                if i + 1 < lut.cols {
+                    let dx = (lut.sx[at + 1] - lut.sx[at]).abs();
+                    let dy = (lut.sy[at + 1] - lut.sy[at]).abs();
+                    assert!(dx < 8.0 * 32.0 && dy < 8.0 * 32.0, "jump at {i},{j}: {dx},{dy}");
+                }
+            }
+        }
+        // The well centre is strongly minified (the funnel packs pattern in);
+        // the far corner is far less so (the arc-length map gently shrinks the
+        // whole plane outward of the throat).
+        let center = (lut.rows / 2) * lut.cols + lut.cols / 2;
+        assert!(lut.level[center] > 1.0, "centre should be minified, got {}", lut.level[center]);
+        assert!(lut.level[0] < 1.0, "corner should be nearly 1:1, got {}", lut.level[0]);
+    }
+
+    #[test]
+    fn gravity_parameters_change_the_warp() {
+        use crate::settings::{Config, Mapping};
+        let base = Config { mapping: Mapping::Gravity, ..Config::default() };
+        let a = super::WarpLut::new(320, 240, (320, 240), base);
+        let deeper = super::WarpLut::new(
+            320,
+            240,
+            (320, 240),
+            Config { gravity_depth: base.gravity_depth + 4.0, ..base },
+        );
+        let swirled = super::WarpLut::new(
+            320,
+            240,
+            (320, 240),
+            Config { gravity_swirl: base.gravity_swirl - 1.0, ..base },
+        );
+        // A node a few LUT steps out from the centre, where the well bites.
+        let at = (a.rows / 2 + 2) * a.cols + a.cols / 2 + 3;
+        assert!(
+            (deeper.sx[at] - a.sx[at]).abs() > 0.5 || (deeper.sy[at] - a.sy[at]).abs() > 0.5,
+            "depth did not change the warp"
+        );
+        assert!(
+            (swirled.sx[at] - a.sx[at]).abs() > 0.5 || (swirled.sy[at] - a.sy[at]).abs() > 0.5,
+            "swirl did not change the warp"
+        );
+    }
+
+    #[test]
+    fn gravity_warp_fills_the_screen() {
+        use crate::settings::Mapping;
+        let cfg = Config { mapping: Mapping::Gravity, ..Config::default() };
+        let pattern = Pattern::new(320, 240, cfg);
+        let out = pattern.downsample_full();
+        assert_eq!(out.len(), 320 * 240 * 4);
+        // Every pixel is opaque: the well covers the whole background.
+        assert!(out.chunks_exact(4).all(|px| px[3] == 0xFF));
+        // Not a flat color (the pattern is actually visible).
+        let colors: std::collections::HashSet<[u8; 3]> =
+            out.chunks_exact(4).map(|px| [px[0], px[1], px[2]]).collect();
+        assert!(colors.len() > 2);
+    }
+
+    #[test]
     fn warp_preserves_colors() {
         // A uniform, asymmetric color must come out unchanged: any channel
         // swap (R<->B) would turn 0x804020 into 0x204080.
         let (w, h) = (64, 64);
         let color = 0xFF80_4020u32;
         let src = vec![color; w * h * 4]; // supersampled source
-        let lut = super::WarpLut::new(w, h, (w, h));
+        let cfg = crate::settings::Config {
+            mapping: crate::settings::Mapping::Hyperbolic,
+            ..crate::settings::Config::default()
+        };
+        let lut = super::WarpLut::new(w, h, (w, h), cfg);
         let mut out = vec![0u32; w * h];
         super::warp_image(&super::WarpMips::from_ss(&src, w, h), &lut, &mut out, w, h);
         assert!(out.iter().all(|&c| c == color), "color changed under the warp");
@@ -1900,7 +2160,11 @@ mod tests {
     fn warp_is_sharp_at_the_centre_and_minified_at_the_edges() {
         // Wide canvas: the disk circumscribes the screen, so the left/right
         // edge midpoints approach the ideal points and compress strongly.
-        let lut = super::WarpLut::new(1000, 300, (1000, 300));
+        let cfg = crate::settings::Config {
+            mapping: crate::settings::Mapping::Hyperbolic,
+            ..crate::settings::Config::default()
+        };
+        let lut = super::WarpLut::new(1000, 300, (1000, 300), cfg);
         let center = (lut.rows / 2) * lut.cols + lut.cols / 2;
         assert!(lut.level[center] < 0.2, "centre should be ~1:1, got {}", lut.level[center]);
         let left_mid = (lut.rows / 2) * lut.cols;

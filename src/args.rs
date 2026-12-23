@@ -72,9 +72,21 @@ pub struct Args {
     #[arg(long, default_value_t = 1080)]
     pub height: usize,
 
-    /// How the pattern is mapped onto the screen: linear or hyperbolic.
+    /// How the pattern is mapped onto the screen: linear, hyperbolic or gravity.
     #[arg(long, value_enum, default_value_t = carlson_wallpaper::settings::Mapping::Linear)]
     pub mapping: carlson_wallpaper::settings::Mapping,
+
+    /// Gravity mapping: throat radius as a fraction of the shorter screen side.
+    #[arg(long, default_value_t = 0.2)]
+    pub gravity_radius: f64,
+
+    /// Gravity mapping: depth (slope multiplier at the throat).
+    #[arg(long, default_value_t = 3.0)]
+    pub gravity_depth: f64,
+
+    /// Gravity mapping: swirl angle at the well centre, in radians.
+    #[arg(long, default_value_t = 1.2)]
+    pub gravity_swirl: f64,
 
     /// Gradient controlling subdivision probability: horizontal (left/right) or radial (radius/radius-inv).
     #[arg(long, value_enum, default_value_t = GradientArg::None)]
@@ -229,6 +241,15 @@ impl Args {
         if explicit("mapping") {
             s.mapping = self.mapping;
         }
+        if explicit("gravity_radius") {
+            s.gravity_radius = self.gravity_radius;
+        }
+        if explicit("gravity_depth") {
+            s.gravity_depth = self.gravity_depth;
+        }
+        if explicit("gravity_swirl") {
+            s.gravity_swirl = self.gravity_swirl;
+        }
         if explicit("gradient") {
             s.gradient = gradient_name(self.gradient.into());
         }
@@ -321,6 +342,20 @@ mod tests {
         assert_eq!(s.passes, 5);
         assert_eq!(s.tile_size, 64, "multi-word flags must override too");
         assert_eq!(s.probability, 0.9, "CLI default must not clobber config");
+    }
+
+    /// Gravity parameters follow the same defaults < config < explicit CLI
+    /// precedence as every other setting.
+    #[test]
+    fn gravity_args_override_only_when_explicit() {
+        let mut s = Settings::default();
+        s.gravity_depth = 9.0;
+        let matches = Args::command().get_matches_from(["prog", "--gravity-swirl", "0.5"]);
+        let args = Args::from_arg_matches(&matches).unwrap();
+        args.apply_cli(&mut s, &matches);
+        assert_eq!(s.gravity_swirl, 0.5);
+        assert_eq!(s.gravity_depth, 9.0, "CLI default must not clobber config");
+        assert_eq!(s.gravity_radius, 0.2);
     }
 
     #[test]

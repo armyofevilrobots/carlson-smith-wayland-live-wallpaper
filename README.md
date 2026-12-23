@@ -62,13 +62,29 @@ Options:
           [default: 1080]
 
       --mapping <MAPPING>
-          How the pattern is mapped onto the screen: linear or hyperbolic
+          How the pattern is mapped onto the screen: linear, hyperbolic or gravity
 
           Possible values:
           - linear:     Straight Euclidean tiling (default)
           - hyperbolic: Conformal hyperbolic warp: cells shrink toward two opposite ideal points, like hyperbolic graph paper in the Poincare disk
+          - gravity:    Gravity-well warp: the pattern is stretched along the surface of a 1/R potential funnel and wound around it by an orbital swirl
           
           [default: linear]
+
+      --gravity-radius <GRAVITY_RADIUS>
+          Gravity mapping: throat radius as a fraction of the shorter screen side
+          
+          [default: 0.2]
+
+      --gravity-depth <GRAVITY_DEPTH>
+          Gravity mapping: depth (slope multiplier at the throat)
+          
+          [default: 3]
+
+      --gravity-swirl <GRAVITY_SWIRL>
+          Gravity mapping: swirl angle at the well centre, in radians
+          
+          [default: 1.2]
 
       --gradient <GRADIENT>
           Gradient controlling subdivision probability: horizontal (left/right) or radial (radius/radius-inv)

@@ -81,19 +81,18 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   arrives within `--retry-callback-delay` (config `retry_callback_delay`, default 30s) one retry commit is
   allowed, rate-limited to one per delay so a stalled GPU can't cause commit spam.
 - Animation dirty rects: `Pattern::rotate/mutate/resorb` must return the *source* rects for linear mapping
-  (`warped_dirty(rects)` passes them through) and the throttled full-warp rect for hyperbolic. A regression here
+  (`warped_dirty(rects)` passes them through) and the throttled full-warp rect for warped mappings. A regression here
   silently freezes the shm canvas while the pattern keeps changing (hard-edged artifacts that grow over time) -
   `incremental_repaints_match_a_full_redraw` compares the shadow canvas against a full render after each op.
-- Hyperbolic LUT stores *unwrapped* source coordinates: wrapping before interpolation tears the image along the
-  wrap line (LUT nodes interpolate w-1 -> 0). Wrap only in the final sampling step.
-- Hyperbolic performance (profile with `cargo test --release --lib profile_hyperbolic -- --ignored --nocapture`,
-  5120x1440): the warp dominated (~1.2s per refresh: warp_image 901ms, periodic_source 255ms, mips 28ms).
-  Optimizations: warp_image uses fixed-point bilinear (weights sum to 256), a reciprocal-based wrap instead of
-  fmod, per-row LUT interpolation, nearest mip level (not blended), and row-parallel threads
-  (`std::thread::scope`, capped at 8); periodic_source starts from the on-screen pattern and only redraws the
-  edge band + off-screen area, clipped to those rects (drawing a tile outside them would erase deeper tiles);
-  the warp is throttled to one refresh per `WARP_MIN_INTERVAL` (500ms). Now ~105ms wall per refresh and ~64%
-  of one core while animating (from ~118%).
+- Warp LUTs (hyperbolic and gravity) store *unwrapped* source coordinates: wrapping before interpolation tears the
+  image along the wrap line (LUT nodes interpolate w-1 -> 0). Wrap only in the final sampling step.
+- Warp performance (profile with `cargo test --release --lib profile_hyperbolic -- --ignored --nocapture` or
+  `profile_gravity`, 5120x1440): the warp dominated (~1.2s per refresh: warp_image 901ms, periodic_source 255ms,
+  mips 28ms). Optimizations: warp_image uses fixed-point bilinear (weights sum to 256), a reciprocal-based wrap
+  instead of fmod, per-row LUT interpolation, nearest mip level (not blended), and row-parallel threads
+  (`std::thread::scope`, capped at 8); periodic_source splits the canvas into disjoint row bands and draws every
+  tile reaching a band (with wrapped copies) clipped to it, in parallel; the warp is throttled to one refresh per
+  `WARP_MIN_INTERVAL` (500ms). Now ~105ms wall per refresh and ~64% of one core while animating (from ~118%).
 - The wrap period is the **tile grid** (`Pattern::grid` = `ncx*base x ncy*base`), not the screen size: the screen
   is often not a whole number of tiles, so wrapping at `w`/`h` slices tiles mid-shape and produces sharp cusps
   where mismatched tiles join.
@@ -112,6 +111,14 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   analytic footprint `1/|1 - w^2|` (finite differences alias at high minification). LUT of source coords per 8px
   node; warp is throttled (`WARP_MIN_INTERVAL`) and reports a full-canvas dirty rect. Source sampling is
   phase-shifted by half a period so the imperfectly-seamless wrapped edges don't cross the screen centre.
+- Gravity mapping (`--mapping gravity`, config `mapping`, GUI dropdown under Appearance; parameters
+  `gravity_radius`/`gravity_depth`/`gravity_swirl` = throat as a fraction of min(w,h), slope multiplier at the
+  throat, and swirl radians): Mirenberg's gravity well is the surface of revolution `Z(r) = -C/r` (hyperbola
+  `X·Z = C`, from the banking formula `tan φ = V²/(Rg)` with `V² = GM/R`). The warp samples the surface arc
+  length `rho(r) = ∫₀ʳ √(1 + (C/(r²+r_t²))²) dr` (softened at the throat so it is smooth at the centre; exactly
+  `√(1+C²/r⁴)` outside it), with `C = depth·r_t²`, wound by `Omega(r) = swirl·r_t²/(r²+r_t²)`. rho is a
+  4096-sample 1-D table built per warp; theta uses atan2. Mip level = largest singular value of the polar
+  Jacobian `[[rho', 0], [rho·Omega', rho/r]]` (the `/r` matters: per pixel, not per radian).
 - Follow DMS/Dux theme (`--follow-dux-theme`, config key `follow_dux_theme`, GUI toggle right after the theme
   selector which disables it): daemon `integration/dms.rs` reads `~/.config/dms/settings.json` (`customThemeFile` +
   `registryThemeVariants`), maps id/variant/mode onto `--theme` names (candidates `{id}-{variant}-{mode}`,
