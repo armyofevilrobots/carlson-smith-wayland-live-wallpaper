@@ -54,11 +54,26 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - Process-control gotcha: `pkill -f name$` misses instances launched with args; match the actual command/args pattern.
 
 ## Two-process architecture (daemon + Settings GUI)
-- `src/lib.rs` (`carlson_wallpaper`) holds the shared contract plus render tooling: `settings` module
-  (`Settings`/`Config`/`SubdivisionStrategy`/`ScheduleType`, theme palette `ThemeArg` + 142 themes, motif names, config
-  load/save with atomic temp+rename, `to_toml_string`/`from_toml_str`), the pattern engine (`truchet`), and the
-  dependency-free PNG writer (`png`) so examples can render media.
-- Daemon bin `carlson-smith-wayland-live-wallpaper` (`src/main.rs` + `app.rs`, `args.rs`, `gui_manager.rs`, `timerfd.rs`, and `integration/{dbus,dms}.rs`): layer-shell pattern, shift-super-click detection, control service, GUI lifecycle. Links no egui/eframe.
+- `src/lib.rs` (`carlson_wallpaper`) holds the shared code: `settings` module
+  (`Settings`/`ScheduleType`, theme palette `ThemeArg` + 142 themes, config load/save with atomic temp+rename,
+  `to_toml_string`/`from_toml_str`), re-exports the pattern engine (`pub use truchet`, plus the config/motif types
+  from it in `settings`), the daemon application module (`app/`, see below), `integration/` (D-Bus control service,
+  DMS theme follower, power monitor), `gui_manager` (Settings GUI process lifecycle) and the dependency-free PNG
+  writer (`app/png.rs`, also re-exported as `carlson_wallpaper::png`) so examples can render media.
+- Pattern engine lives in the `truchet` library crate (`truchet/`, a workspace member; root depends on it by path).
+  Modules: `config` (`Config`, `Mapping`, `SubdivisionStrategy`, defaults, `subdivision_factor`), `motifs` (the 15
+  Figure 7 matchings, names/groups, arc geometry and `tile_polygons`), `rng` (`Rng`, `MotifPicker`),
+  `raster` (`Rect`, `Clip`, scanline `fill`, downsampling, shm conversion), `tiles` (`TileState`, mirror flags,
+  `draw_tile*`), `warp` (`WarpLut`, hyperbolic/gravity maps, `WarpMips`, `warp_image`), `pattern` (`Pattern`),
+  `media` (`render_with`, `tile_shm`, `render_mosaic`, `sheet`) and `tests/` grouped by module.
+  `carlson_wallpaper::truchet::*` still resolves through the re-export, and `carlson_wallpaper::settings`
+  re-exports `Config`/`Mapping`/`SubdivisionStrategy`/`CARLSON_MOTIF*` for compatibility.
+  Tests: `cargo test --workspace` (or `cargo nextest run --workspace`); `Makefile`'s `test` target uses `--workspace`
+  because nextest/cargo otherwise only run the root package's tests.
+- Daemon bin `carlson-smith-wayland-live-wallpaper` (`src/main.rs` poll loop): the application lives in `src/app/`
+  (`app/mod.rs` = `App`/Wayland state/animation/sleep, `app/args.rs` = CLI, `app/timerfd.rs` = timers,
+  `app/png.rs` = PNG writer), with `src/gui_manager.rs` and `src/integration/{dbus,dms,power}.rs` alongside. The
+  daemon crate links no egui/eframe.
 - GUI bin `carlson-smith-wallpaper-settings` (`src/bin/settings/`): ordinary winit/eframe (glow) window, `app_id = carlson-smith-wallpaper-settings`. Owns the config file; daemon only reads it.
 - GUI lifecycle: `gui_manager` thread owns spawn/close/reap. Spawn = sibling of the daemon binary (`--settings-bin` to override). Close = D-Bus `Close` on the GUI's own name (`org.carlsonsmith.Wallpaper.Settings`), which does `ctx.send_viewport_cmd(ViewportCommand::Close)` — thread-safe and wakes the winit loop; eframe then exits and the name is released. Re-showing an open window closes it and spawns a fresh one (bounded wait for the name to be released) so it appears focused on the active workspace; the GUI is single-instance (exits if the name is taken).
 - Daemon control service: `org.carlsonsmith.Wallpaper` (`Show`/`Hide`/`Toggle`/`GetEffectiveConfig`) on a zbus thread; methods only push to an mpsc consumed by `gui_manager` (it may block freely; the wallpaper loop never does). `--gui-show`/`--gui-hide` are clients handled before any Wayland/config init; error+exit(1) if no daemon owns the name.
@@ -86,7 +101,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   `incremental_repaints_match_a_full_redraw` compares the shadow canvas against a full render after each op.
 - Warp LUTs (hyperbolic and gravity) store *unwrapped* source coordinates: wrapping before interpolation tears the
   image along the wrap line (LUT nodes interpolate w-1 -> 0). Wrap only in the final sampling step.
-- Warp performance (profile with `cargo test --release --lib profile_hyperbolic -- --ignored --nocapture` or
+- Warp performance (profile with `cargo test --release -p truchet --lib profile_hyperbolic -- --ignored --nocapture` or
   `profile_gravity`, 5120x1440): the warp dominated (~1.2s per refresh: warp_image 901ms, periodic_source 255ms,
   mips 28ms). Optimizations: warp_image uses fixed-point bilinear (weights sum to 256), a reciprocal-based wrap
   instead of fmod, per-row LUT interpolation, nearest mip level (not blended), and row-parallel threads

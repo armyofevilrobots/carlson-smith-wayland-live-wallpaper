@@ -21,7 +21,7 @@ release:
 	$(CARGO) build --release
 
 test:
-	$(CARGO) test --release
+	$(CARGO) test --release --workspace
 
 # Regenerates media/animated.gif and every media/screen-<theme>.png
 # (requires the release build of the render examples).

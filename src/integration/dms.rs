@@ -12,8 +12,8 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use carlson_wallpaper::settings::theme::theme_from_name;
-use carlson_wallpaper::settings::theme_palette::REGISTRY_PALETTES;
+use crate::settings::theme::theme_from_name;
+use crate::settings::theme_palette::REGISTRY_PALETTES;
 
 /// `$HOME/.config/dms` (honours `XDG_CONFIG_HOME` would be wrong here: DMS uses
 /// `~/.config/dms`).

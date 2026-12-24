@@ -5,15 +5,24 @@
 //! * `carlson-smith-wallpaper-settings` — the Settings GUI, its own
 //!   winit/eframe window process.
 //!
-//! Shared beyond that: the pattern engine ([`truchet`]) and the dependency-free
-//! PNG writer ([`png`]) used by the daemon's offline modes, so tooling and
-//! examples can render the pattern too.
+//! Modules:
+//!
+//! * [`app`]: the daemon application ([`app::App`], plus `args`, `timerfd`
+//!   and `png` helpers);
+//! * [`integration`]: desktop-session integrations (D-Bus control service,
+//!   DMS theme following, display-sleep monitoring);
+//! * [`gui_manager`]: spawns and closes the Settings GUI process;
+//! * [`settings`]: the configuration contract and theme palettes;
+//! * [`truchet`]: the pattern engine, re-exported from its own library crate.
 //!
 //! The settings contract in [`settings`] is the main link: the GUI owns the
 //! config file and writes it; the daemon reads it (and applies explicit CLI
 //! overrides on top at startup). The daemon locates the GUI binary next to
 //! itself (`--settings-bin` to override) and drives its lifecycle over D-Bus.
 
-pub mod png;
+pub mod app;
+pub mod gui_manager;
+pub mod integration;
 pub mod settings;
-pub mod truchet;
+pub use app::png;
+pub use truchet;

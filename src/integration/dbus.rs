@@ -13,7 +13,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
 pub use crate::gui_manager::GuiCommand;
-use carlson_wallpaper::settings::Settings;
+use crate::settings::Settings;
 
 pub const DAEMON_BUS_NAME: &str = "org.carlsonsmith.Wallpaper";
 pub const DAEMON_OBJECT_PATH: &str = "/org/carlsonsmith/Wallpaper";

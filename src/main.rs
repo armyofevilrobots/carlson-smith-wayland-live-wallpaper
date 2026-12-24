@@ -23,19 +23,13 @@ use smithay_client_toolkit::{
 use std::os::unix::io::AsRawFd;
 use wayland_client::{globals::registry_queue_init, Connection};
 
-mod app;
-mod args;
-mod gui_manager;
-mod integration;
-mod timerfd;
-
-use app::App;
-use args::Args;
+use carlson_wallpaper::app::args::Args;
+use carlson_wallpaper::app::timerfd::{drain_timerfd, make_poll_timerfd, make_timerfd};
+use carlson_wallpaper::app::App;
+use carlson_wallpaper::integration::dbus::GuiCommand;
 use carlson_wallpaper::settings::{ScheduleType, Settings};
-use carlson_wallpaper::{png, truchet};
-use integration::dbus::GuiCommand;
+use carlson_wallpaper::{gui_manager, integration, png, truchet};
 use std::sync::{Arc, Mutex};
-use timerfd::{drain_timerfd, make_poll_timerfd, make_timerfd};
 
 /// Initial size of the shm slot pool; it grows on demand.
 const POOL_SIZE: usize = 16 * 1024 * 1024;
