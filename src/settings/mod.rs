@@ -1,0 +1,407 @@
+//! Shared configuration and types used by **both** halves of this project:
+//!
+//! * the wallpaper daemon (`carlson-smith-wayland-live-wallpaper`), and
+//! * the independent Settings GUI process (`carlson-smith-wallpaper-settings`).
+//!
+//! The two processes are otherwise independent: the GUI owns the config file
+//! (it is the only one that writes it), and the daemon only reads it.
+//!
+//! Submodules: [`theme`] (theme names and their color palettes) and
+//! [`theme_palette`] (the generated registry palettes).
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use self::theme::theme_from_name;
+
+pub mod theme;
+pub mod theme_palette;
+
+/// Animation scheduling: everything per second in one batch, or spread evenly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduleType {
+    /// Apply `*-rate` operations in one batch each second (default).
+    Batch,
+    /// Apply one operation at a time, spaced evenly.
+    Continuous,
+}
+
+// Re-exported from the `truchet` library crate so `carlson_wallpaper::settings`
+// stays the shared contract for both the daemon and the Settings GUI.
+pub use truchet::config::{Config, Mapping, SubdivisionStrategy, DEFAULT_BG, DEFAULT_FG};
+pub use truchet::motifs::{
+    motif_display_order, motif_index, CARLSON_MOTIF_GROUPS, CARLSON_MOTIF_NAMES, CARLSON_MOTIFS,
+};
+
+pub fn parse_color(s: &str) -> Result<u32, String> {
+    let named = match s.to_ascii_lowercase().as_str() {
+        "black" => Some(0x000000),
+        "white" => Some(0xFFFFFF),
+        "navy" => Some(0x22304F),
+        "red" => Some(0xCC3333),
+        "green" => Some(0x33AA55),
+        "blue" => Some(0x3366CC),
+        "yellow" => Some(0xDDCC33),
+        "orange" => Some(0xDD8833),
+        "purple" => Some(0x7744AA),
+        "magenta" => Some(0xCC4499),
+        "cyan" => Some(0x33AAAA),
+        "teal" => Some(0x227777),
+        "gray" | "grey" => Some(0x888888),
+        "darkgray" | "darkgrey" => Some(0x444444),
+        "lightgray" | "lightgrey" => Some(0xCCCCCC),
+        "brown" => Some(0x885533),
+        "pink" => Some(0xDD99AA),
+        "maroon" => Some(0x662222),
+        "olive" => Some(0x888833),
+        "beige" => Some(0xD8D0B8),
+        "cream" => Some(0xF0E8D0),
+        "slate" => Some(0x445566),
+        "indigo" => Some(0x334488),
+        "coral" => Some(0xDD6655),
+        "gold" => Some(0xCCAA44),
+        _ => None,
+    };
+    let rgb = if let Some(v) = named {
+        v
+    } else {
+        let hex = s.strip_prefix('#').unwrap_or(s);
+        if hex.len() != 6 {
+            return Err(format!(
+                "unknown color '{s}' (use #rrggbb or a named color)"
+            ));
+        }
+        u32::from_str_radix(hex, 16).map_err(|_| format!("invalid hex color '{s}'"))?
+    };
+    Ok(0xFF00_0000 | rgb)
+}
+
+/// Where the Settings window was last placed, per output, plus last-used output.
+///
+/// Kept for compatibility with older config files; the client can no longer
+/// position a normal (xdg_toplevel) window, so only the window size is applied.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct GuiSettings {
+    #[serde(default)]
+    pub last_output: Option<String>,
+    #[serde(default)]
+    pub positions: HashMap<String, [f32; 2]>,
+    /// Last known window size in logical pixels.
+    #[serde(default)]
+    pub size: Option<[f32; 2]>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Settings {
+    #[serde(default)]
+    pub theme: Option<String>,
+    #[serde(default)]
+    pub fg: Option<String>,
+    #[serde(default)]
+    pub bg: Option<String>,
+    /// Subdivision strategy: how the subdivision probability varies across
+    /// the screen (`none`, `left`, `right`, `radius`, `radius-inv`,
+    /// `symmetric-in`, `symmetric-out`). Serialized as `subdivision_strategy`;
+    /// the old `gradient` key is still accepted.
+    #[serde(default = "default_subdivision_strategy", alias = "gradient")]
+    pub subdivision_strategy: String,
+    #[serde(default)]
+    pub mapping: Mapping,
+    /// Gravity mapping: throat radius as a fraction of `min(w, h)`.
+    #[serde(default = "default_gravity_radius")]
+    pub gravity_radius: f64,
+    /// Gravity mapping: depth (slope multiplier at the throat).
+    #[serde(default = "default_gravity_depth")]
+    pub gravity_depth: f64,
+    /// Gravity mapping: swirl angle at the well centre (radians).
+    #[serde(default = "default_gravity_swirl")]
+    pub gravity_swirl: f64,
+    #[serde(default = "default_probability")]
+    pub probability: f64,
+    #[serde(default = "default_tile_size")]
+    pub tile_size: usize,
+    #[serde(default = "default_passes")]
+    pub passes: usize,
+    #[serde(default)]
+    pub rotation_rate: usize,
+    #[serde(default = "default_schedule")]
+    pub rotation_type: String,
+    #[serde(default)]
+    pub resorption_rate: usize,
+    #[serde(default = "default_schedule")]
+    pub resorption_type: String,
+    /// Tile-shape mutation: random tiles replaced with a random different
+    /// motif. (These keys used to mean the resorption animation; they mean
+    /// tile-shape replacement again now, so old configs map onto it.)
+    #[serde(default)]
+    pub mutation_rate: usize,
+    #[serde(default = "default_schedule")]
+    pub mutation_type: String,
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    #[serde(default)]
+    pub debug_tiles: bool,
+    /// Follow the theme currently set in DMS/Dux (`~/.config/dms/settings.json`).
+    #[serde(default)]
+    pub follow_dux_theme: bool,
+    /// Retry a stalled frame callback after this many seconds (the GPU can
+    /// stall without the display actually sleeping). Retries are rate-limited
+    /// to one per delay.
+    #[serde(default = "default_retry_callback_delay")]
+    pub retry_callback_delay: f64,
+    #[serde(default)]
+    pub gui: GuiSettings,
+    /// Open/closed state of the Settings window's collapsible sections,
+    /// keyed by section id (e.g. "appearance"). Serialized as the
+    /// `[accordions]` table.
+    #[serde(default)]
+    pub accordions: HashMap<String, bool>,
+}
+
+fn default_subdivision_strategy() -> String {
+    "none".into()
+}
+fn default_probability() -> f64 {
+    0.5
+}
+fn default_tile_size() -> usize {
+    128
+}
+fn default_passes() -> usize {
+    3
+}
+fn default_schedule() -> String {
+    "batch".into()
+}
+fn default_retry_callback_delay() -> f64 {
+    30.0
+}
+fn default_gravity_radius() -> f64 {
+    truchet::config::DEFAULT_GRAVITY_RADIUS
+}
+fn default_gravity_depth() -> f64 {
+    truchet::config::DEFAULT_GRAVITY_DEPTH
+}
+fn default_gravity_swirl() -> f64 {
+    truchet::config::DEFAULT_GRAVITY_SWIRL
+}
+
+/// Parse a duration like `30s`, `500ms`, `2m` (or a bare number of seconds)
+/// into seconds.
+pub fn parse_duration_secs(s: &str) -> Result<f64, String> {
+    let t = s.trim();
+    let split = t.find(|c: char| !(c.is_ascii_digit() || c == '.'));
+    let (num, unit) = match split {
+        Some(i) => (&t[..i], t[i..].trim()),
+        None => (t, "s"),
+    };
+    let value: f64 = num
+        .parse()
+        .map_err(|_| format!("invalid duration '{s}' (expected e.g. 30s, 500ms, 2m)"))?;
+    let scale = match unit {
+        "" | "s" | "sec" | "secs" => 1.0,
+        "ms" => 0.001,
+        "m" | "min" | "mins" => 60.0,
+        "h" => 3600.0,
+        _ => return Err(format!("unknown duration unit '{unit}' in '{s}'")),
+    };
+    Ok(value * scale)
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: None,
+            fg: None,
+            bg: None,
+            subdivision_strategy: default_subdivision_strategy(),
+            mapping: Mapping::default(),
+            gravity_radius: default_gravity_radius(),
+            gravity_depth: default_gravity_depth(),
+            gravity_swirl: default_gravity_swirl(),
+            probability: default_probability(),
+            tile_size: default_tile_size(),
+            passes: default_passes(),
+            rotation_rate: 0,
+            rotation_type: default_schedule(),
+            resorption_rate: 0,
+            resorption_type: default_schedule(),
+            mutation_rate: 0,
+            mutation_type: default_schedule(),
+            exclude: Vec::new(),
+            debug_tiles: false,
+            follow_dux_theme: false,
+            retry_callback_delay: default_retry_callback_delay(),
+            gui: GuiSettings::default(),
+            accordions: HashMap::new(),
+        }
+    }
+}
+
+/// Config directory: `$XDG_CONFIG_HOME/carlson-smith-wayland-live-wallpaper`
+/// (i.e. `~/.config/...` by default).
+pub fn config_dir() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("carlson-smith-wayland-live-wallpaper"))
+}
+
+pub fn config_path() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("config.toml"))
+}
+
+impl Settings {
+    /// Load from disk, falling back to defaults if missing or unreadable.
+    pub fn load() -> Self {
+        let Some(path) = config_path() else {
+            return Self::default();
+        };
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match toml::from_str::<Settings>(&text) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!(
+                        "warning: could not parse {}: {e}; using defaults",
+                        path.display()
+                    );
+                    Self::default()
+                }
+            },
+            Err(_) => Self::default(),
+        }
+    }
+
+    /// Atomically write the settings to disk (temp file + rename).
+    pub fn save(&self) -> std::io::Result<()> {
+        let Some(dir) = config_dir() else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no config dir",
+            ));
+        };
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("config.toml");
+        let text = toml::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let tmp = dir.join(".config.toml.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    /// Serialize to TOML (used to share the daemon's effective settings with
+    /// the Settings GUI over D-Bus).
+    pub fn to_toml_string(&self) -> Result<String, String> {
+        toml::to_string_pretty(self).map_err(|e| e.to_string())
+    }
+
+    /// Parse from TOML (inverse of [`Self::to_toml_string`]).
+    pub fn from_toml_str(text: &str) -> Result<Self, String> {
+        toml::from_str(text).map_err(|e| e.to_string())
+    }
+
+    pub fn rotation_schedule(&self) -> ScheduleType {
+        schedule_from_name(&self.rotation_type)
+    }
+    pub fn resorption_schedule(&self) -> ScheduleType {
+        schedule_from_name(&self.resorption_type)
+    }
+    pub fn mutation_schedule(&self) -> ScheduleType {
+        schedule_from_name(&self.mutation_type)
+    }
+
+    /// Resolve the foreground/background colors from theme + explicit overrides.
+    pub fn resolve_colors(&self) -> Result<(u32, u32), String> {
+        let (default_fg, default_bg) = match self.theme.as_deref().and_then(theme_from_name) {
+            Some(theme) => theme.colors(),
+            None => ("black", "navy"),
+        };
+        let fg = parse_color(self.fg.as_deref().unwrap_or(default_fg))?;
+        let bg = parse_color(self.bg.as_deref().unwrap_or(default_bg))?;
+        Ok((fg, bg))
+    }
+
+    fn exclude_mask(&self) -> Result<u16, String> {
+        let mut mask = 0u16;
+        for name in &self.exclude {
+            let name = name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let index = motif_index(name).ok_or_else(|| {
+                format!(
+                    "unknown tile name '{name}' in exclude (expected one of: {})",
+                    CARLSON_MOTIF_NAMES.join(", ")
+                )
+            })?;
+            mask |= 1u16 << index;
+        }
+        let all = (1u16 << CARLSON_MOTIF_NAMES.len()) - 1;
+        if mask == all {
+            return Err("cannot exclude all tile motifs".to_string());
+        }
+        Ok(mask)
+    }
+
+    /// Build the render config used by the pattern engine.
+    pub fn to_config(&self) -> Result<Config, String> {
+        let (fg, bg) = self.resolve_colors()?;
+        Ok(Config {
+            base: self.tile_size.max(1),
+            passes: self.passes,
+            probability: self.probability.clamp(0.0, 1.0),
+            subdivision_strategy: subdivision_strategy_from_name(&self.subdivision_strategy),
+            fg,
+            bg,
+            debug_tiles: self.debug_tiles,
+            excluded: self.exclude_mask()?,
+            mapping: self.mapping,
+            gravity_radius: self.gravity_radius,
+            gravity_depth: self.gravity_depth,
+            gravity_swirl: self.gravity_swirl,
+        })
+    }
+}
+
+pub fn subdivision_strategy_name(g: SubdivisionStrategy) -> String {
+    match g {
+        SubdivisionStrategy::None => "none",
+        SubdivisionStrategy::Left => "left",
+        SubdivisionStrategy::Right => "right",
+        SubdivisionStrategy::Radius => "radius",
+        SubdivisionStrategy::RadiusInv => "radius-inv",
+        SubdivisionStrategy::SymmetricIn => "symmetric-in",
+        SubdivisionStrategy::SymmetricOut => "symmetric-out",
+    }
+    .to_string()
+}
+
+pub fn subdivision_strategy_from_name(s: &str) -> SubdivisionStrategy {
+    match s {
+        "left" => SubdivisionStrategy::Left,
+        "right" => SubdivisionStrategy::Right,
+        "radius" => SubdivisionStrategy::Radius,
+        "radius-inv" => SubdivisionStrategy::RadiusInv,
+        "symmetric-in" => SubdivisionStrategy::SymmetricIn,
+        "symmetric-out" => SubdivisionStrategy::SymmetricOut,
+        _ => SubdivisionStrategy::None,
+    }
+}
+
+pub fn schedule_name(s: ScheduleType) -> String {
+    match s {
+        ScheduleType::Batch => "batch",
+        ScheduleType::Continuous => "continuous",
+    }
+    .to_string()
+}
+
+pub fn schedule_from_name(s: &str) -> ScheduleType {
+    match s {
+        "continuous" => ScheduleType::Continuous,
+        _ => ScheduleType::Batch,
+    }
+}
+
+#[cfg(test)]
+mod tests;

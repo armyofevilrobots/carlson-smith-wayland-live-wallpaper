@@ -1,0 +1,77 @@
+//! Deterministic PRNG and the shuffled motif deck.
+
+use crate::motifs::CARLSON_MOTIFS;
+
+/// Deterministic PRNG (splitmix64) so the pattern is stable per resolution.
+#[derive(Clone)]
+pub(crate) struct Rng(u64);
+
+impl Rng {
+    pub(crate) fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+    pub(crate) fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    pub(crate) fn next_f64(&mut self) -> f64 {
+        // [0, 1)
+        (self.next_u64() >> 11) as f64 / ((1u64 << 53) as f64)
+    }
+}
+
+/// Deals motif indices from a shuffled deck. Each pass through the deck
+/// contains every non-excluded Carlson motif exactly once, so a live tiling
+/// uses all allowed motifs before any of them repeats.
+pub(crate) struct MotifPicker {
+    /// Motif indices that are still allowed to be drawn.
+    allowed: Vec<u8>,
+    deck: Vec<u8>,
+    pos: usize,
+}
+
+impl MotifPicker {
+    pub(crate) fn new(excluded: u16) -> Self {
+        let allowed: Vec<u8> = (0..CARLSON_MOTIFS.len() as u8)
+            .filter(|&i| excluded & (1u16 << i) == 0)
+            .collect();
+        assert!(!allowed.is_empty(), "all Carlson motifs were excluded");
+        Self {
+            allowed,
+            deck: Vec::new(),
+            pos: 0,
+        }
+    }
+
+    /// A random allowed motif other than `current`, uniform over the allowed
+    /// set (returns `current` unchanged if it is the only allowed motif).
+    pub(crate) fn random_other(&self, rng: &mut Rng, current: u8) -> u8 {
+        let choices: Vec<u8> = self
+            .allowed
+            .iter()
+            .copied()
+            .filter(|&m| m != current)
+            .collect();
+        if choices.is_empty() {
+            return current;
+        }
+        choices[(rng.next_u64() as usize) % choices.len()]
+    }
+
+    pub(crate) fn next(&mut self, rng: &mut Rng) -> u8 {
+        if self.pos >= self.deck.len() {
+            self.deck = self.allowed.clone();
+            for i in (1..self.deck.len()).rev() {
+                let j = (rng.next_u64() as usize) % (i + 1);
+                self.deck.swap(i, j);
+            }
+            self.pos = 0;
+        }
+        let motif = self.deck[self.pos];
+        self.pos += 1;
+        motif
+    }
+}

@@ -1,0 +1,14 @@
+[package]
+name = "truchet"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Carlson multi-scale Truchet pattern engine: motifs, tiles, rasterisation and screen warps"
+
+[lib]
+name = "truchet"
+path = "src/lib.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }

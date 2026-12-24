@@ -1,0 +1,402 @@
+//! Screen warps for the pattern: the sampling LUT, the hyperbolic and
+//! gravity-well coordinate maps, the box-filtered mip chain and the
+//! per-pixel warp pass.
+
+use crate::config::{Config, Mapping};
+
+/// How often animation updates may refresh the warp. The warp touches the
+/// whole canvas, so it is throttled rather than done per tick; this caps its
+/// CPU use at roughly one warp every half second.
+pub(crate) const WARP_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Sampling LUT for the warped mappings: for nodes of a coarse output grid,
+/// the corresponding source coordinate (output-resolution pixels) and the
+/// local minification level (for mip filtering).
+///
+/// Hyperbolic: the conformal strip model of the hyperbolic plane,
+/// `w = tanh(z / 2)` sends the strip `|Im z| < pi/2` to the unit disk. Grid
+/// lines `Re z = const` and `Im z = const` become the two orthogonal families
+/// of geodesics/horocycles seen in hyperbolic graph paper, shrinking toward
+/// the two ideal points at `w = ±1`. The disk reaches the screen corners, so
+/// the pattern fills the whole background.
+///
+/// Gravity: the arc-length map of a `1/R` potential funnel (see
+/// [`GravityProfile`]).
+pub(crate) struct WarpLut {
+    pub(crate) step: usize,
+    pub(crate) cols: usize,
+    pub(crate) rows: usize,
+    pub(crate) sx: Vec<f32>,
+    pub(crate) sy: Vec<f32>,
+    pub(crate) level: Vec<f32>,
+}
+
+impl WarpLut {
+    /// Every `LUT_STEP` output pixels, store the source coordinate.
+    const LUT_STEP: usize = 8;
+
+    pub(crate) fn new(w: usize, h: usize, period: (usize, usize), cfg: Config) -> Self {
+        let step = Self::LUT_STEP;
+        let cols = w.div_ceil(step) + 1;
+        let rows = h.div_ceil(step) + 1;
+        let cx = w as f64 / 2.0;
+        let cy = h as f64 / 2.0;
+        // Reach the screen corners so every pixel is inside the disk.
+        let radius = (cx * cx + cy * cy).sqrt();
+        // 1:1 with the output at the centre, where |dz/dw| = 2.
+        let k = radius / 2.0;
+        let gravity = GravityProfile::new(
+            radius,
+            cfg.gravity_radius,
+            cfg.gravity_depth,
+            cfg.gravity_swirl,
+            w.min(h) as f64,
+        );
+
+        let mut sx = Vec::with_capacity(cols * rows);
+        let mut sy = Vec::with_capacity(cols * rows);
+        let mut level = Vec::with_capacity(cols * rows);
+        for j in 0..rows {
+            let y = (j * step).min(h - 1) as f64;
+            for i in 0..cols {
+                let x = (i * step).min(w - 1) as f64;
+                let (u, v, l) = match cfg.mapping {
+                    Mapping::Hyperbolic => hyperbolic_source(x, y, cx, cy, radius, k, period),
+                    Mapping::Gravity => gravity_source(x, y, cx, cy, radius, period, &gravity),
+                    // Linear never builds a LUT; keep it the identity.
+                    Mapping::Linear => (x, y, 0.0),
+                };
+                sx.push(u as f32);
+                sy.push(v as f32);
+                level.push(l);
+            }
+        }
+        Self { step, cols, rows, sx, sy, level }
+    }
+}
+
+/// Map an output pixel to source coordinates: disk -> strip -> wrapped source.
+///
+/// Returns `(source_x, source_y, mip_level)`. The local scale factor of the
+/// conformal map is `|dz/dw| = 2/|1 - w^2|`; with `k = radius/2` the footprint
+/// in source pixels per output pixel is `1/|1 - w^2|`, which is 1 at the
+/// centre and grows without bound toward the boundary.
+fn hyperbolic_source(x: f64, y: f64, cx: f64, cy: f64, radius: f64, k: f64, period: (usize, usize)) -> (f64, f64, f32) {
+    let mut wx = (x - cx) / radius;
+    let mut wy = (y - cy) / radius;
+    // The corners lie exactly on the boundary, where the map is singular.
+    let rr = (wx * wx + wy * wy).sqrt();
+    const MAX_R: f64 = 0.999;
+    if rr > MAX_R {
+        wx *= MAX_R / rr;
+        wy *= MAX_R / rr;
+    }
+    // q = (1 + w) / (1 - w) = e^z, with z = 2 atanh(w) = ln q.
+    let den = (1.0 - wx) * (1.0 - wx) + wy * wy;
+    let qx = ((1.0 + wx) * (1.0 - wx) - wy * wy) / den;
+    let qy = 2.0 * wy / den;
+    // z = ln q: Re z is the "radial" coordinate, Im z the angle-like one.
+    let a = (qx * qx + qy * qy).sqrt().ln();
+    let b = qy.atan2(qx);
+
+    // |1 - w^2|^2 = ((1-wx)^2 + wy^2) * ((1+wx)^2 + wy^2)
+    let d = ((1.0 - wx).powi(2) + wy * wy) * ((1.0 + wx).powi(2) + wy * wy);
+    let footprint = 1.0 / d.sqrt().max(1e-6);
+    let level = footprint.max(1.0).log2() as f32;
+
+    // Coordinates stay *unwrapped* (continuous) here: the LUT is interpolated
+    // between nodes, and wrapping now would jump from w-1 to 0 and tear the
+    // image along that line. Sampling wraps at the very end instead.
+    // The half-period phase shift moves the wrap line away from the centre.
+    // `period` is the tile grid (the pattern's true period), not the screen
+    // size: wrapping at the screen size would cut tiles mid-shape.
+    (
+        a * k + period.0 as f64 / 2.0,
+        b * k + period.1 as f64 / 2.0,
+        level,
+    )
+}
+
+/// Radial profile of the gravity-well warp.
+///
+/// The well is the surface of revolution `Z(r) = -C/r` (the `1/R` potential
+/// funnel derived in Mirenberg, *Gravity Wells*, Fig. 10), softened at the
+/// throat `r_t` so it stays smooth at the centre. A point at screen radius
+/// `r` shows the pattern at the surface arc length
+///
+/// ```text
+/// rho(r) = integral_0^r sqrt(1 + (C / (r'^2 + r_t^2))^2) dr'
+/// ```
+///
+/// which is exactly `sqrt(1 + C^2/r^4)` outside the throat. `rho` is
+/// tabulated once per warp; the swirl is analytic.
+pub(crate) struct GravityProfile {
+    step: f64,
+    rho: Vec<f64>,
+    /// `C = depth * r_t^2`.
+    pub(crate) c: f64,
+    /// Throat radius `r_t` (output pixels).
+    pub(crate) rt: f64,
+    /// Swirl amplitude `Omega_0` (radians).
+    swirl: f64,
+}
+
+impl GravityProfile {
+    /// Table samples across `0..=radius`.
+    const SAMPLES: usize = 4096;
+
+    pub(crate) fn new(radius: f64, radius_frac: f64, depth: f64, swirl: f64, min_dim: f64) -> Self {
+        let rt = (radius_frac.clamp(0.02, 1.0) * min_dim).max(1.0);
+        let c = depth.clamp(0.0, 20.0) * rt * rt;
+        let swirl = swirl.clamp(-std::f64::consts::PI, std::f64::consts::PI);
+        let step = radius / Self::SAMPLES as f64;
+        // Cumulative trapezoid of the surface slope.
+        let slope = |r: f64| {
+            let d = r * r + rt * rt;
+            (1.0 + (c / d) * (c / d)).sqrt()
+        };
+        let mut rho = Vec::with_capacity(Self::SAMPLES + 1);
+        rho.push(0.0);
+        for i in 1..=Self::SAMPLES {
+            let a = (i - 1) as f64 * step;
+            let b = i as f64 * step;
+            rho.push(rho[i - 1] + 0.5 * (slope(a) + slope(b)) * step);
+        }
+        Self { step, rho, c, rt, swirl }
+    }
+
+    /// `(rho, d rho / dr)` at radius `r`.
+    pub(crate) fn radial(&self, r: f64) -> (f64, f64) {
+        let x = (r / self.step).clamp(0.0, Self::SAMPLES as f64);
+        let i = (x.floor() as usize).min(Self::SAMPLES - 1);
+        let f = x - i as f64;
+        let rho = self.rho[i] + (self.rho[i + 1] - self.rho[i]) * f;
+        let d = r * r + self.rt * self.rt;
+        (rho, (1.0 + (self.c / d) * (self.c / d)).sqrt())
+    }
+
+    /// `(Omega, d Omega / dr)` at radius `r`.
+    pub(crate) fn angular(&self, r: f64) -> (f64, f64) {
+        let rt2 = self.rt * self.rt;
+        let d = r * r + rt2;
+        (self.swirl * rt2 / d, -2.0 * self.swirl * rt2 * r / (d * d))
+    }
+}
+
+/// Map an output pixel to source coordinates for the gravity well.
+///
+/// Returns `(source_x, source_y, mip_level)`: `rho(r)` is the arc length
+/// along the funnel surface and `Omega(r)` winds the pattern around it (an
+/// orbiting body's angular velocity grows toward the centre).
+fn gravity_source(
+    x: f64,
+    y: f64,
+    cx: f64,
+    cy: f64,
+    radius: f64,
+    period: (usize, usize),
+    profile: &GravityProfile,
+) -> (f64, f64, f32) {
+    let dx = x - cx;
+    let dy = y - cy;
+    let r = (dx * dx + dy * dy).sqrt().min(radius);
+    let (rho, drho) = profile.radial(r);
+    let (omega, domega) = profile.angular(r);
+    let theta = dy.atan2(dx) + omega;
+
+    // Polar Jacobian in an orthonormal screen basis, columns (radial,
+    // tangential): [[drho, 0], [rho*domega, rho/r]]. Its largest singular
+    // value bounds how many source pixels one output pixel covers (mip level).
+    let tangential = if r > 0.0 { rho / r } else { drho };
+    let (ja, jb, jc) = (drho, tangential, rho * domega);
+    let (aa, bb, ab) = (ja * ja + jc * jc, jb * jb, jb * jc);
+    let lambda = 0.5 * (aa + bb + ((aa - bb) * (aa - bb) + 4.0 * ab * ab).sqrt());
+    let level = lambda.sqrt().max(1.0).log2() as f32;
+
+    // Coordinates stay *unwrapped* (see `hyperbolic_source`); sampling wraps.
+    // The half-period shift puts the well at the pattern's centre, away from
+    // the wrap line.
+    let (sin, cos) = theta.sin_cos();
+    (
+        period.0 as f64 / 2.0 + rho * cos,
+        period.1 as f64 / 2.0 + rho * sin,
+        level,
+    )
+}
+
+/// Box-filtered mip chain of the output-resolution pattern, used so that
+/// strongly minified regions of the warp average instead of aliasing.
+pub(crate) struct WarpMips {
+    /// (width, height, pixels) per level; level 0 is output resolution.
+    levels: Vec<(usize, usize, Vec<u32>)>,
+}
+
+impl WarpMips {
+    pub(crate) fn from_ss(buf: &[u32], w: usize, h: usize) -> Self {
+        // SS -> 1x: average each 2x2 block.
+        let mut base = vec![0u32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * 2) * (w * 2) + x * 2;
+                let avg = |sh: u32| {
+                    let sum = (buf[i] >> sh & 0xFF)
+                        + (buf[i + 1] >> sh & 0xFF)
+                        + (buf[i + w * 2] >> sh & 0xFF)
+                        + (buf[i + w * 2 + 1] >> sh & 0xFF);
+                    (sum / 4) & 0xFF
+                };
+                base[y * w + x] = 0xFF00_0000 | (avg(16) << 16) | (avg(8) << 8) | avg(0);
+            }
+        }
+        let mut levels = vec![(w, h, base)];
+        loop {
+            let (pw, ph, prev) = levels.last().unwrap();
+            if *pw <= 4 || *ph <= 4 {
+                break;
+            }
+            let (nw, nh) = ((pw / 2).max(1), (ph / 2).max(1));
+            let mut next = vec![0u32; nw * nh];
+            for y in 0..nh {
+                for x in 0..nw {
+                    let mut acc = [0u32; 3];
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        // Wrap (don't clamp): every mip level must stay
+                        // periodic like the source, or minified regions show
+                        // a discontinuity at the wrap boundary.
+                        let c = prev[((y * 2 + dy) % ph) * pw + ((x * 2 + dx) % pw)];
+                        acc[0] += (c >> 16) & 0xFF;
+                        acc[1] += (c >> 8) & 0xFF;
+                        acc[2] += c & 0xFF;
+                    }
+                    next[y * nw + x] = 0xFF00_0000
+                        | ((acc[0] / 4) << 16)
+                        | ((acc[1] / 4) << 8)
+                        | (acc[2] / 4);
+                }
+            }
+            levels.push((nw, nh, next));
+        }
+        Self { levels }
+    }
+
+    /// Bilinear sample with wrapping at a fractional mip level.
+    fn sample(&self, x: f32, y: f32, level: f32) -> u32 {
+        // Nearest level: blending two mip levels doubled the per-pixel cost
+        // for a difference that is invisible on a blurred minified image.
+        let level = level.round().clamp(0.0, (self.levels.len() - 1) as f32) as usize;
+        self.sample_level(level, x, y)
+    }
+
+    #[inline]
+    fn sample_level(&self, level: usize, x: f32, y: f32) -> u32 {
+        let (w, h, buf) = &self.levels[level];
+        // `x`/`y` are already wrapped to one period at level 0 by the caller;
+        // scale down and wrap the remainder with cheap compares (no fmod).
+        let inv = 1.0 / (1usize << level) as f32;
+        let mut x = x * inv;
+        let mut y = y * inv;
+        let (wf, hf) = (*w as f32, *h as f32);
+        if x >= wf {
+            x -= wf * (x / wf).floor();
+        }
+        if y >= hf {
+            y -= hf * (y / hf).floor();
+        }
+        let xf = x.floor();
+        let yf = y.floor();
+        let x0 = (xf as usize).min(*w - 1);
+        let y0 = (yf as usize).min(*h - 1);
+        let x1 = if x0 + 1 == *w { 0 } else { x0 + 1 };
+        let y1 = if y0 + 1 == *h { 0 } else { y0 + 1 };
+        lerp_color(
+            buf[y0 * w + x0],
+            buf[y0 * w + x1],
+            buf[y1 * w + x0],
+            buf[y1 * w + x1],
+            x - xf,
+            y - yf,
+        )
+    }
+}
+
+fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+/// Positive modulo via a reciprocal multiply (cheaper than fmod/rem_euclid).
+#[inline]
+fn wrap_f32(x: f32, period: f32) -> f32 {
+    let m = (x * (1.0 / period)).floor();
+    x - m * period
+}
+
+#[inline]
+fn lerp_color(a: u32, b: u32, c: u32, d: u32, tx: f32, ty: f32) -> u32 {
+    // Colors are 0xAARRGGBB. Fixed-point bilinear: weights sum to 256, so each
+    // blend is two multiplies and a shift per channel (no f32 round/clamp).
+    let tx = (tx * 256.0) as u32;
+    let ty = (ty * 256.0) as u32;
+    let (itx, ity) = (256 - tx, 256 - ty);
+    let mut out = 0xFF00_0000u32;
+    for sh in [0u32, 8, 16] {
+        let top = (((a >> sh) & 0xFF) * itx + ((b >> sh) & 0xFF) * tx + 128) >> 8;
+        let bot = (((c >> sh) & 0xFF) * itx + ((d >> sh) & 0xFF) * tx + 128) >> 8;
+        let v = (top * ity + bot * ty + 128) >> 8;
+        out |= (v & 0xFF) << sh;
+    }
+    out
+}
+
+
+
+/// Warp the source into the output-resolution image through the LUT,
+/// interpolating coordinates and mip level between nodes.
+pub(crate) fn warp_image(mips: &WarpMips, lut: &WarpLut, out: &mut [u32], w: usize, h: usize) {
+    // Rows are independent: split the canvas across cores when it is big
+    // enough to be worth it.
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(8);
+    if threads <= 1 || h < 64 {
+        warp_rows(mips, lut, out, w, 0);
+        return;
+    }
+    let band = h.div_ceil(threads);
+    std::thread::scope(|scope| {
+        for (i, chunk) in out.chunks_mut(band * w).enumerate() {
+            let y0 = i * band;
+            scope.spawn(move || warp_rows(mips, lut, chunk, w, y0));
+        }
+    });
+}
+
+/// Warp rows `y0..y0 + out.len()/w` of the image into `out`.
+fn warp_rows(mips: &WarpMips, lut: &WarpLut, out: &mut [u32], w: usize, y0: usize) {
+    let step = lut.step;
+    let (period_w, period_h) = (mips.levels[0].0 as f32, mips.levels[0].1 as f32);
+    // Vertical LUT interpolation, computed once per row.
+    let mut row_sx = vec![0f32; lut.cols];
+    let mut row_sy = vec![0f32; lut.cols];
+    let mut row_l = vec![0f32; lut.cols];
+    for (row, out_row) in out.chunks_mut(w).enumerate() {
+        let y = y0 + row;
+        let gy = (y / step).min(lut.rows.saturating_sub(2));
+        let fy = (y - gy * step) as f32 / step as f32;
+        let row0 = gy * lut.cols;
+        let row1 = row0 + lut.cols;
+        for i in 0..lut.cols {
+            row_sx[i] = lerp_f32(lut.sx[row0 + i], lut.sx[row1 + i], fy);
+            row_sy[i] = lerp_f32(lut.sy[row0 + i], lut.sy[row1 + i], fy);
+            row_l[i] = lerp_f32(lut.level[row0 + i], lut.level[row1 + i], fy);
+        }
+        for (x, px) in out_row.iter_mut().enumerate() {
+            let gx = (x / step).min(lut.cols.saturating_sub(2));
+            let fx = (x - gx * step) as f32 / step as f32;
+            let sx = wrap_f32(lerp_f32(row_sx[gx], row_sx[gx + 1], fx), period_w);
+            let sy = wrap_f32(lerp_f32(row_sy[gx], row_sy[gx + 1], fx), period_h);
+            let level = lerp_f32(row_l[gx], row_l[gx + 1], fx);
+            *px = mips.sample(sx, sy, level);
+        }
+    }
+}

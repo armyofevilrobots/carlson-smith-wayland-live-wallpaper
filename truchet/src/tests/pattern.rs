@@ -1,0 +1,471 @@
+use crate::config::Config;
+use crate::motifs::CARLSON_MOTIFS;
+use crate::pattern::Pattern;
+use crate::raster::{overflow_margin, Clip};
+use crate::tiles::{draw_tile_offset, MIRROR_X, MIRROR_Y};
+use crate::warp::{warp_image, WarpMips};
+use crate::SS;
+
+/// Shape mutation: tiles keep position/size but picked ones get a random
+/// *different* allowed motif; excluded motifs never appear.
+#[test]
+fn shape_mutations_replace_motifs_within_allowed_set() {
+    let excluded = 1u16 << 9; // "+"
+    let mut pattern = Pattern::new(
+        1920,
+        1080,
+        Config {
+            excluded,
+            ..Config::default()
+        },
+    );
+    let before: Vec<(usize, usize, usize, u8, u8)> = pattern
+        .tiles
+        .iter()
+        .map(|t| (t.x, t.y, t.depth, t.motif, t.rot))
+        .collect();
+    let dirty = pattern.mutate(300);
+    assert!(!dirty.is_empty(), "mutations should produce dirty rects");
+    let mut changed = 0;
+    for (t, b) in pattern.tiles.iter().zip(&before) {
+        // Position, size and rotation are untouched; only the motif moves.
+        assert_eq!((t.x, t.y, t.depth, t.rot), (b.0, b.1, b.2, b.4));
+        assert!(t.motif < CARLSON_MOTIFS.len() as u8);
+        assert_ne!(t.motif, 9, "excluded motif must never appear");
+        if t.motif != b.3 {
+            changed += 1;
+        } else {
+            // Unpicked tiles keep their motif entirely.
+            assert_eq!(t.motif, b.3);
+        }
+    }
+    assert!(changed > 0, "at least one tile should be mutated");
+}
+
+/// Many mutations never introduce an excluded motif.
+#[test]
+fn shape_mutations_respect_exclusions_over_time() {
+    let excluded = (1u16 << 9) | (1u16 << 4); // "+" and "-"
+    let mut pattern = Pattern::new(
+        1920,
+        1080,
+        Config {
+            excluded,
+            ..Config::default()
+        },
+    );
+    for _ in 0..20 {
+        pattern.mutate(200);
+        for t in &pattern.tiles {
+            assert!(t.motif < CARLSON_MOTIFS.len() as u8);
+            assert_ne!(t.motif, 9);
+            assert_ne!(t.motif, 4);
+        }
+    }
+}
+
+#[test]
+fn live_pattern_honors_exclusions() {
+    let excluded = (1u16 << 4) | (1u16 << 9); // "-" and "+"
+    let mut pattern = Pattern::new(
+        1920,
+        1080,
+        Config {
+            excluded,
+            ..Config::default()
+        },
+    );
+    for _ in 0..3 {
+        assert!(pattern.tiles.iter().all(|t| t.motif != 4 && t.motif != 9));
+        pattern.resorb(200);
+    }
+}
+
+#[test]
+fn live_pattern_uses_all_carlson_motifs() {
+    let mut pattern = Pattern::new(1920, 1080, Config::default());
+    let used: std::collections::HashSet<u8> = pattern.tiles.iter().map(|t| t.motif).collect();
+    assert_eq!(used.len(), CARLSON_MOTIFS.len());
+    assert!(used.iter().all(|&m| (m as usize) < CARLSON_MOTIFS.len()));
+
+    // Animation keeps dealing from the same shuffled deck.
+    pattern.resorb(200);
+    let used: std::collections::HashSet<u8> = pattern.tiles.iter().map(|t| t.motif).collect();
+    assert_eq!(used.len(), CARLSON_MOTIFS.len());
+}
+
+/// Incremental dirty-rect repaints must reproduce a full redraw exactly;
+/// otherwise stale/missing regions show up as artifacts over time. Checked
+/// for the plain, radial and mirrored (symmetric) subdivision strategies.
+#[test]
+fn incremental_repaints_match_a_full_redraw() {
+    use crate::{Mapping, SubdivisionStrategy};
+    for strategy in [
+        SubdivisionStrategy::RadiusInv,
+        SubdivisionStrategy::SymmetricIn,
+        SubdivisionStrategy::SymmetricOut,
+    ] {
+        // The live daemon's settings: dense subdivision, radial strategy,
+        // one motif excluded, with all three animations running.
+        let cfg = Config {
+            base: 128,
+            passes: 2,
+            probability: 0.96,
+            subdivision_strategy: strategy,
+            fg: 0xFF2E3440,
+            bg: 0xFF3B4252,
+            debug_tiles: false,
+            excluded: 1 << 9,
+            mapping: Mapping::Linear,
+            ..Config::default()
+        };
+        let (w, h) = (1024, 768);
+        let mut p = Pattern::new(w, h, cfg);
+        let mut canvas = p.downsample_full();
+
+        // Compare the shadow canvas with a full render after one op's rects
+        // have been applied to it.
+        let check = |p: &Pattern, canvas: &[u8], label: &str| {
+            let full = p.downsample_full();
+            let diff = canvas.iter().zip(&full).filter(|(a, b)| a != b).count();
+            assert_eq!(diff, 0, "{label}: {diff} canvas bytes differ from a full render");
+        };
+
+        for round in 0..3 {
+            let rects = p.rotate(10);
+            for r in rects { p.downsample_into(&mut canvas, r); }
+            check(&p, &canvas, &format!("{strategy:?} round {round} rotate"));
+
+            let rects = p.resorb(5);
+            for r in rects { p.downsample_into(&mut canvas, r); }
+            check(&p, &canvas, &format!("{strategy:?} round {round} resorb"));
+
+            let rects = p.mutate(6);
+            for r in rects { p.downsample_into(&mut canvas, r); }
+            check(&p, &canvas, &format!("{strategy:?} round {round} mutate"));
+        }
+    }
+}
+
+/// Timing probe for the hyperbolic pipeline (run manually with
+/// --ignored --nocapture to profile).
+#[test]
+#[ignore]
+fn profile_hyperbolic_pipeline() {
+    profile_warp(crate::Mapping::Hyperbolic);
+}
+
+/// Timing probe for the gravity pipeline (run manually with --ignored
+/// --nocapture to profile).
+#[test]
+#[ignore]
+fn profile_gravity_pipeline() {
+    profile_warp(crate::Mapping::Gravity);
+}
+
+fn profile_warp(mapping: crate::Mapping) {
+    use std::time::Instant;
+    let (w, h) = (5120, 1440);
+    let cfg = Config {
+        base: 128, passes: 2, probability: 0.96,
+        subdivision_strategy: crate::SubdivisionStrategy::RadiusInv,
+        fg: 0xFF2E3440, bg: 0xFF3B4252, debug_tiles: false,
+        excluded: 1 << 9, mapping,
+        ..Config::default()
+    };
+    eprintln!("[prof] mapping: {mapping:?}");
+    // Construction = one full warp (LUT + periodic source + mips + warp).
+    let t = Instant::now();
+    let mut p = Pattern::new(w, h, cfg);
+    eprintln!("[prof] Pattern::new (incl. first warp): {:?}", t.elapsed());
+
+    let lut = p.warp.take().unwrap();
+    let t = Instant::now();
+    let periodic = p.periodic_source();
+    eprintln!("[prof] periodic_source: {:?}", t.elapsed());
+    let t = Instant::now();
+    let mips = WarpMips::from_ss(&periodic, p.grid.0, p.grid.1);
+    eprintln!("[prof] WarpMips::from_ss: {:?}", t.elapsed());
+    let t = Instant::now();
+    let mut warped = vec![0u32; w * h];
+    warp_image(&mips, &lut, &mut warped, w, h);
+    eprintln!("[prof] warp_image: {:?}", t.elapsed());
+    let t = Instant::now();
+    let _ = p.downsample_full();
+    eprintln!("[prof] downsample_full: {:?}", t.elapsed());
+    p.warp = Some(lut);
+}
+
+/// The incremental torus source must equal a naive render of every tile
+/// (with wrapped copies) over the whole grid. Mixing coordinate spaces
+/// once left holes along the edge band.
+#[test]
+fn periodic_source_matches_a_naive_torus_render() {
+    use crate::SubdivisionStrategy;
+    for strategy in [SubdivisionStrategy::None, SubdivisionStrategy::SymmetricIn] {
+        let cfg = Config {
+            base: 64,
+            passes: 2,
+            probability: 0.8,
+            subdivision_strategy: strategy,
+            ..Config::default()
+        };
+        let (w, h) = (200, 130); // deliberately not a whole number of tiles
+        let p = Pattern::new(w, h, cfg);
+        let incremental = p.periodic_source();
+
+        let (gw, gh) = p.grid;
+        let (cw, ch) = (gw * SS, gh * SS);
+        let mut naive = vec![cfg.bg; cw * ch];
+        let clip = Clip { x0: 0, y0: 0, x1: cw, y1: ch };
+        let (wi, hi) = (gw as isize, gh as isize);
+        for t in &p.tiles {
+            let r = t.rect(cfg.base);
+            let m = overflow_margin(r.w);
+            let mut xs = vec![0isize];
+            if r.x < m {
+                xs.push(wi);
+            }
+            if r.x + r.w + m > gw {
+                xs.push(-wi);
+            }
+            let mut ys = vec![0isize];
+            if r.y < m {
+                ys.push(hi);
+            }
+            if r.y + r.h + m > gh {
+                ys.push(-hi);
+            }
+            for &ox in &xs {
+                for &oy in &ys {
+                    draw_tile_offset(
+                        &mut naive, gw, gh, t.x, t.y, ox as f64, oy as f64,
+                        t.size(cfg.base), t.depth & 1 == 1, t.rot as usize, t.mirror,
+                        cfg.fg, cfg.bg, &p.polys[t.motif as usize], clip,
+                    );
+                }
+            }
+        }
+        let diff = incremental.iter().zip(&naive).filter(|(a, b)| a != b).count();
+        assert_eq!(diff, 0, "{strategy:?}: {diff} px differ from a naive torus render");
+    }
+}
+
+#[test]
+fn hyperbolic_warp_fills_the_screen() {
+    use crate::Mapping;
+    let cfg = Config { mapping: Mapping::Hyperbolic, ..Config::default() };
+    let pattern = Pattern::new(320, 240, cfg);
+    let out = pattern.downsample_full();
+    assert_eq!(out.len(), 320 * 240 * 4);
+    // Every pixel is opaque: the disk covers the whole background.
+    assert!(out.chunks_exact(4).all(|px| px[3] == 0xFF));
+    // Not a flat color (the pattern is actually visible).
+    let colors: std::collections::HashSet<[u8; 3]> =
+        out.chunks_exact(4).map(|px| [px[0], px[1], px[2]]).collect();
+    assert!(colors.len() > 2);
+}
+
+#[test]
+fn gravity_warp_fills_the_screen() {
+    use crate::Mapping;
+    let cfg = Config { mapping: Mapping::Gravity, ..Config::default() };
+    let pattern = Pattern::new(320, 240, cfg);
+    let out = pattern.downsample_full();
+    assert_eq!(out.len(), 320 * 240 * 4);
+    // Every pixel is opaque: the well covers the whole background.
+    assert!(out.chunks_exact(4).all(|px| px[3] == 0xFF));
+    // Not a flat color (the pattern is actually visible).
+    let colors: std::collections::HashSet<[u8; 3]> =
+        out.chunks_exact(4).map(|px| [px[0], px[1], px[2]]).collect();
+    assert!(colors.len() > 2);
+}
+
+fn assert_mirrored(out: &[u8], w: usize, h: usize, label: &str) {
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            let lr = (y * w + (w - 1 - x)) * 4;
+            assert_eq!(
+                out[i..i + 4],
+                out[lr..lr + 4],
+                "{label}: not left-right mirrored at ({x},{y})"
+            );
+            let ud = ((h - 1 - y) * w + x) * 4;
+            assert_eq!(
+                out[i..i + 4],
+                out[ud..ud + 4],
+                "{label}: not top-bottom mirrored at ({x},{y})"
+            );
+        }
+    }
+}
+
+fn assert_tiles_mirrored(p: &Pattern) {
+    let (gw, gh) = p.grid;
+    let quarter: Vec<_> = p.tiles.iter().filter(|t| t.mirror == 0).collect();
+    assert!(quarter.iter().all(|t| t.x < gw / 2 && t.y < gh / 2));
+    for t in &quarter {
+        let s = t.size(p.cfg.base);
+        for (x, y, mirror) in [
+            (t.x, t.y, 0),
+            (t.x, gh - t.y - s, MIRROR_Y),
+            (gw - t.x - s, t.y, MIRROR_X),
+            (gw - t.x - s, gh - t.y - s, MIRROR_X | MIRROR_Y),
+        ] {
+            let found = p
+                .tiles
+                .iter()
+                .find(|tt| tt.x == x && tt.y == y)
+                .expect("missing mirror tile");
+            assert_eq!(found.mirror, mirror);
+            assert_eq!(
+                (found.depth, found.motif, found.rot),
+                (t.depth, t.motif, t.rot)
+            );
+        }
+    }
+    assert_eq!(p.tiles.len(), quarter.len() * 4);
+}
+
+#[test]
+fn symmetric_pattern_mirrors_the_top_left_quarter() {
+    use crate::SubdivisionStrategy;
+    let cfg = Config {
+        base: 64,
+        passes: 3,
+        probability: 0.9,
+        subdivision_strategy: SubdivisionStrategy::SymmetricIn,
+        ..Config::default()
+    };
+    let (w, h) = (600, 350);
+    let p = Pattern::new(w, h, cfg);
+    // Even tile counts, grid centred on the screen.
+    assert_eq!(p.grid, (640, 384));
+    assert_eq!(p.view, (20, 17));
+    assert_tiles_mirrored(&p);
+}
+
+/// Animations act on the top-left quarter and rebuild the mirror images,
+/// so the pattern stays exactly symmetric when rotating, mutating and
+/// resorbing.
+#[test]
+fn symmetric_animation_keeps_the_mirror() {
+    use crate::SubdivisionStrategy;
+    for strategy in [
+        SubdivisionStrategy::SymmetricIn,
+        SubdivisionStrategy::SymmetricOut,
+    ] {
+        let cfg = Config {
+            base: 64,
+            passes: 3,
+            probability: 0.9,
+            subdivision_strategy: strategy,
+            ..Config::default()
+        };
+        let (w, h) = (512, 256);
+        let mut p = Pattern::new(w, h, cfg);
+        let before = p.downsample_full();
+        for round in 0..5 {
+            p.rotate(20);
+            assert_tiles_mirrored(&p);
+            p.mutate(20);
+            assert_tiles_mirrored(&p);
+            p.resorb(20);
+            assert_tiles_mirrored(&p);
+            let out = p.downsample_full();
+            assert_mirrored(&out, w, h, &format!("{strategy:?} round {round}"));
+        }
+        assert_ne!(p.downsample_full(), before, "the animation changed nothing");
+    }
+}
+
+#[test]
+fn symmetric_render_is_mirrored() {
+    use crate::SubdivisionStrategy;
+    for strategy in [
+        SubdivisionStrategy::SymmetricIn,
+        SubdivisionStrategy::SymmetricOut,
+    ] {
+        // Whole tiles and deliberately non-tile-aligned screens.
+        for (w, h) in [(512, 256), (600, 350)] {
+            let cfg = Config {
+                base: 64,
+                passes: 3,
+                probability: 0.9,
+                subdivision_strategy: strategy,
+                ..Config::default()
+            };
+            let pattern = Pattern::new(w, h, cfg);
+            let out = pattern.downsample_full();
+            assert_mirrored(&out, w, h, &format!("{strategy:?} {w}x{h}"));
+            let colors: std::collections::HashSet<[u8; 3]> =
+                out.chunks_exact(4).map(|px| [px[0], px[1], px[2]]).collect();
+            assert!(colors.len() > 2);
+        }
+    }
+}
+
+#[test]
+fn symmetric_strategies_favour_centre_or_corner() {
+    use crate::SubdivisionStrategy;
+    let base = 128;
+    let (w, h) = (1024, 768);
+    let count = |strategy| {
+        let cfg = Config {
+            base,
+            passes: 3,
+            probability: 1.0,
+            subdivision_strategy: strategy,
+            ..Config::default()
+        };
+        let p = Pattern::new(w, h, cfg);
+        let corner = p
+            .tiles
+            .iter()
+            .filter(|t| t.x < base && t.y < base)
+            .count();
+        let centre = p
+            .tiles
+            .iter()
+            .filter(|t| {
+                t.x >= w / 2 - base
+                    && t.x < w / 2 + base
+                    && t.y >= h / 2 - base
+                    && t.y < h / 2 + base
+            })
+            .count();
+        (corner, centre)
+    };
+    let (corner_in, centre_in) = count(SubdivisionStrategy::SymmetricIn);
+    assert!(
+        centre_in > 4 * corner_in,
+        "symmetric-in: corner {corner_in}, centre {centre_in}"
+    );
+    let (corner_out, centre_out) = count(SubdivisionStrategy::SymmetricOut);
+    assert!(
+        corner_out > centre_out,
+        "symmetric-out: corner {corner_out}, centre {centre_out}"
+    );
+}
+
+#[test]
+fn symmetric_warps_fill_the_screen() {
+    use crate::{Mapping, SubdivisionStrategy};
+    for mapping in [Mapping::Hyperbolic, Mapping::Gravity] {
+        for strategy in [
+            SubdivisionStrategy::SymmetricIn,
+            SubdivisionStrategy::SymmetricOut,
+        ] {
+            let cfg = Config {
+                mapping,
+                subdivision_strategy: strategy,
+                ..Config::default()
+            };
+            let pattern = Pattern::new(320, 240, cfg);
+            let out = pattern.downsample_full();
+            assert_eq!(out.len(), 320 * 240 * 4);
+            assert!(out.chunks_exact(4).all(|px| px[3] == 0xFF));
+        }
+    }
+}
