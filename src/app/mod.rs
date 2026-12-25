@@ -3,9 +3,11 @@
 //! theme following and config reloading.
 
 pub mod args;
+pub mod click;
 pub mod png;
 pub mod timerfd;
 
+use click::ClickShortcut;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -85,8 +87,8 @@ pub struct App {
     /// motif (works like rotation-rate).
     mutation_rate: usize,
     mutation_type: ScheduleType,
-    /// Modifier state used for the shift-super-click shortcut.
-    modifiers: Modifiers,
+    /// Shift+Super+click detection on the background layer.
+    click: ClickShortcut,
     /// The daemon's effective settings, shared with the D-Bus control service
     /// so the Settings GUI can start in sync (CLI overrides included).
     shared: Arc<Mutex<Settings>>,
@@ -145,7 +147,7 @@ impl App {
             resorption_type,
             mutation_rate,
             mutation_type,
-            modifiers: Modifiers::default(),
+            click: ClickShortcut::default(),
             shared,
             gui_tx,
             last_config_mtime: config_mtime(),
@@ -785,6 +787,33 @@ impl SeatHandler for App {
     }
 }
 
+impl App {
+    /// Whether a background click is waiting for the focus-induced modifier
+    /// state (the main loop then polls with a short timeout to expire it).
+    pub fn has_pending_click(&self) -> bool {
+        self.click.has_pending()
+    }
+
+    /// Drop a pending click that waited too long for a modifier update.
+    pub fn expire_pending_click(&mut self) {
+        self.click.expire(Instant::now());
+    }
+
+    /// Send the command that opens the Settings window.
+    fn trigger_settings_shortcut(&mut self) {
+        if debug_input() {
+            eprintln!("input: shift+super+click -> show settings");
+        }
+        let _ = self.gui_tx.send(GuiCommand::Show);
+    }
+}
+
+/// Whether to log input decisions to stderr (the systemd journal) for
+/// debugging modifier/click issues.
+fn debug_input() -> bool {
+    std::env::var_os("CSW_DEBUG_INPUT").is_some()
+}
+
 impl KeyboardHandler for App {
     fn enter(
         &mut self,
@@ -796,6 +825,10 @@ impl KeyboardHandler for App {
         _raw: &[u32],
         _keysyms: &[smithay_client_toolkit::seat::keyboard::Keysym],
     ) {
+        self.click.on_enter();
+        if debug_input() {
+            eprintln!("input: keyboard focus gained");
+        }
     }
     fn leave(
         &mut self,
@@ -805,6 +838,10 @@ impl KeyboardHandler for App {
         _surface: &wl_surface::WlSurface,
         _serial: u32,
     ) {
+        self.click.on_leave();
+        if debug_input() {
+            eprintln!("input: keyboard focus lost");
+        }
     }
     fn press_key(
         &mut self,
@@ -843,7 +880,16 @@ impl KeyboardHandler for App {
         _raw_modifiers: RawModifiers,
         _layout: u32,
     ) {
-        self.modifiers = modifiers;
+        let fired = self.click.on_modifiers(modifiers, Instant::now());
+        if debug_input() {
+            eprintln!(
+                "input: modifiers shift={} logo={} alt={} -> fired={fired}",
+                modifiers.shift, modifiers.logo, modifiers.alt
+            );
+        }
+        if fired {
+            self.trigger_settings_shortcut();
+        }
     }
 }
 
@@ -859,8 +905,18 @@ impl PointerHandler for App {
         // window (a separate process; see gui_manager).
         for event in events {
             if let PointerEventKind::Press { button, .. } = event.kind {
-                if button == 0x110 && self.modifiers.shift && self.modifiers.logo {
-                    let _ = self.gui_tx.send(GuiCommand::Show);
+                if button == 0x110 {
+                    let fired = self.click.on_left_press(Instant::now());
+                    if debug_input() {
+                        eprintln!(
+                            "input: left press (focused={}, pending={}, fired={fired})",
+                            self.click.is_focused(),
+                            self.click.has_pending()
+                        );
+                    }
+                    if fired {
+                        self.trigger_settings_shortcut();
+                    }
                 }
             }
         }

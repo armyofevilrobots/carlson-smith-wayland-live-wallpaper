@@ -142,15 +142,20 @@ fn main() -> eframe::Result {
     // of the config file); fall back to the file if the daemon isn't running.
     let settings = dbus::fetch_daemon_config().unwrap_or_else(Settings::load);
 
-    // Single instance: the D-Bus name is owned while a Settings window runs.
-    match dbus::already_running() {
-        Ok(true) => {
+    // Single instance: own the D-Bus name for the lifetime of the window,
+    // claimed before the window is created so a second launch exits without
+    // opening another window and the daemon sees us as soon as we start.
+    let bus_conn = match dbus::claim_instance() {
+        dbus::ClaimResult::Owner(conn) => Some(conn),
+        dbus::ClaimResult::AlreadyRunning => {
             eprintln!("settings window is already running");
             return Ok(());
         }
-        Ok(false) => {}
-        Err(e) => eprintln!("warning: could not check for a running settings window: {e}"),
-    }
+        dbus::ClaimResult::Unavailable(e) => {
+            eprintln!("warning: could not check for a running settings window: {e}");
+            None
+        }
+    };
 
     let theme_names = carlson_wallpaper::settings::theme::all_theme_names();
     let inner_size = settings.gui.size.unwrap_or([420.0, 620.0]);
@@ -168,9 +173,11 @@ fn main() -> eframe::Result {
     eframe::run_native(
         APP_ID,
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
-            dbus::spawn_service(ctx);
+            if let Some(conn) = bus_conn {
+                dbus::spawn_service(conn, ctx);
+            }
             Ok(Box::new(SettingsApp {
                 settings: app_settings,
                 theme_names,

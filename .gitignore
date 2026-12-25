@@ -2,3 +2,4 @@
 *.pkg.tar.zst
 /build
 tools/__pycache__/
+Cargo.lock

@@ -2,9 +2,12 @@
 //!
 //! While the Settings window is open, its process owns
 //! `org.carlsonsmith.Wallpaper.Settings` and exposes a single `Close` method.
-//! The wallpaper daemon uses that to close the window (`--gui-hide`, toggling,
-//! re-showing). The close is graceful: it asks the winit event loop to close
-//! the viewport, so eframe can exit normally.
+//! The wallpaper daemon uses that to close the window (`--gui-hide`, toggling).
+//! The close is graceful: it asks the winit event loop to close the viewport,
+//! so eframe can exit normally.
+//!
+//! The name is claimed before the window is created ([`claim_instance`]) so a
+//! second launch exits without opening a window.
 
 use eframe::egui;
 use zbus::blocking::fdo::DBusProxy;
@@ -31,12 +34,33 @@ impl CloseInterface {
     }
 }
 
-/// Whether another Settings window process already owns the name.
-pub fn already_running() -> Result<bool, String> {
-    let conn = zbus::blocking::Connection::session().map_err(|e| e.to_string())?;
-    let dbus = DBusProxy::new(&conn).map_err(|e| e.to_string())?;
-    let name = zbus::names::WellKnownName::try_from(GUI_BUS_NAME).map_err(|e| e.to_string())?;
-    dbus.name_has_owner(name.into()).map_err(|e| e.to_string())
+/// Result of claiming the single-instance D-Bus name.
+pub enum ClaimResult {
+    /// This process owns the Settings bus name.
+    Owner(zbus::blocking::Connection),
+    /// Another Settings window already owns the name.
+    AlreadyRunning,
+    /// The session bus is unavailable; the window can still run, but the
+    /// daemon cannot control it over D-Bus.
+    Unavailable(String),
+}
+
+/// Claim the single-instance D-Bus name before the window is created, so a
+/// second launch exits without opening a window and the daemon's
+/// `gui_running()` check sees us as soon as we start.
+pub fn claim_instance() -> ClaimResult {
+    let conn = match zbus::blocking::Connection::session() {
+        Ok(conn) => conn,
+        Err(e) => return ClaimResult::Unavailable(e.to_string()),
+    };
+    match conn.request_name_with_flags(
+        GUI_BUS_NAME,
+        zbus::fdo::RequestNameFlags::DoNotQueue.into(),
+    ) {
+        Ok(_) => ClaimResult::Owner(conn),
+        Err(zbus::Error::NameTaken) => ClaimResult::AlreadyRunning,
+        Err(e) => ClaimResult::Unavailable(e.to_string()),
+    }
 }
 
 /// Fetch the wallpaper daemon's effective settings (config file + its CLI
@@ -65,12 +89,11 @@ fn owns_bus(conn: &zbus::blocking::Connection, name: &str) -> bool {
     }) == Some(true)
 }
 
-/// Own the D-Bus name and serve `Close` for the lifetime of the process.
-pub fn spawn_service(ctx: egui::Context) {
+/// Serve the `Close` method on the connection that already owns the Settings
+/// bus name (see [`claim_instance`]) for the lifetime of the process.
+pub fn spawn_service(conn: zbus::blocking::Connection, ctx: egui::Context) {
     std::thread::spawn(move || {
         let result = (|| -> zbus::Result<()> {
-            let conn = zbus::blocking::Connection::session()?;
-            conn.request_name(GUI_BUS_NAME)?;
             conn.object_server()
                 .at(GUI_OBJECT_PATH, CloseInterface { ctx })?;
             // Keep the connection (and its internal executor) alive forever.

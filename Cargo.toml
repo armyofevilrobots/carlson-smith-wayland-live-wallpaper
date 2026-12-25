@@ -25,6 +25,10 @@ path = "src/bin/settings/main.rs"
 # The pattern engine, split out into its own library crate.
 truchet = { path = "truchet" }
 
+# PNG output for --dump/--sheet and generated media. Already pulled in by
+# eframe/arboard; only the PNG codec is needed.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
 smithay-client-toolkit = "0.21"
 wayland-client = "0.31"
 clap = { version = "4", features = ["derive"] }

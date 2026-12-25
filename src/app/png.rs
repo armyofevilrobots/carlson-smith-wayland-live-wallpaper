@@ -1,48 +1,7 @@
-//! Minimal dependency-free PNG writer for debug dumps.
+//! PNG output for debug dumps and generated media.
 //!
-//! Uses uncompressed ("stored") deflate blocks — larger files, but no
-//! compression dependency.
-
-use std::io::Write;
-
-fn crc32(data: &[u8]) -> u32 {
-    let mut table = [0u32; 256];
-    for i in 0..256u32 {
-        let mut c = i;
-        for _ in 0..8 {
-            c = if c & 1 != 0 {
-                0xEDB8_8320 ^ (c >> 1)
-            } else {
-                c >> 1
-            };
-        }
-        table[i as usize] = c;
-    }
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in data {
-        crc = table[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);
-    }
-    crc ^ 0xFFFF_FFFF
-}
-
-fn adler32(data: &[u8]) -> u32 {
-    let (mut a, mut b) = (1u32, 0u32);
-    for &x in data {
-        a = (a + x as u32) % 65521;
-        b = (b + a) % 65521;
-    }
-    (b << 16) | a
-}
-
-fn chunk(out: &mut Vec<u8>, typ: &[u8; 4], data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    out.extend_from_slice(typ);
-    out.extend_from_slice(data);
-    let mut crc_input = Vec::with_capacity(typ.len() + data.len());
-    crc_input.extend_from_slice(typ);
-    crc_input.extend_from_slice(data);
-    out.extend_from_slice(&crc32(&crc_input).to_be_bytes());
-}
+//! Thin wrapper over the `image` crate (the workspace already pulls it in via
+//! eframe's clipboard support).
 
 /// Convert shm Argb8888 bytes (B, G, R, A on little-endian) to RGBA8.
 pub fn from_shm(bgra: &[u8]) -> Vec<u8> {
@@ -53,37 +12,79 @@ pub fn from_shm(bgra: &[u8]) -> Vec<u8> {
 
 /// Write an RGBA8 image as a PNG file.
 pub fn write(path: &str, w: usize, h: usize, rgba: &[u8]) -> std::io::Result<()> {
-    // Raw scanlines with filter byte 0.
-    let mut raw = Vec::with_capacity((w * 4 + 1) * h);
-    for y in 0..h {
-        raw.push(0);
-        raw.extend_from_slice(&rgba[y * w * 4..(y + 1) * w * 4]);
+    let width = u32::try_from(w).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "image width does not fit u32",
+        )
+    })?;
+    let height = u32::try_from(h).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "image height does not fit u32",
+        )
+    })?;
+    let expected = w
+        .checked_mul(h)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "image dimensions overflow",
+            )
+        })?;
+    if rgba.len() != expected {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "expected {expected} RGBA bytes for {w}x{h}, got {}",
+                rgba.len()
+            ),
+        ));
     }
-    // zlib stream: header + stored deflate blocks + adler32.
-    let mut idat = vec![0x78, 0x01];
-    let blocks: Vec<&[u8]> = raw.chunks(65535).collect();
-    let blocks: &[&[u8]] = if blocks.is_empty() {
-        &[&[][..]]
-    } else {
-        &blocks
-    };
-    for (i, block) in blocks.iter().enumerate() {
-        let last = i + 1 == blocks.len();
-        idat.push(if last { 1 } else { 0 });
-        idat.extend_from_slice(&(block.len() as u16).to_le_bytes());
-        idat.extend_from_slice(&(!block.len() as u16).to_le_bytes());
-        idat.extend_from_slice(block);
+    image::save_buffer_with_format(
+        path,
+        rgba,
+        width,
+        height,
+        image::ExtendedColorType::Rgba8,
+        image::ImageFormat::Png,
+    )
+    .map_err(|e| match e {
+        image::ImageError::IoError(e) => e,
+        e => std::io::Error::other(e),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_shm_swaps_blue_and_red() {
+        let shm = [0x10u8, 0x20, 0x30, 0xFF];
+        assert_eq!(from_shm(&shm), vec![0x30, 0x20, 0x10, 0xFF]);
     }
-    idat.extend_from_slice(&adler32(&raw).to_be_bytes());
 
-    let mut png: Vec<u8> = b"\x89PNG\r\n\x1a\n".to_vec();
-    let mut ihdr = Vec::new();
-    ihdr.extend_from_slice(&(w as u32).to_be_bytes());
-    ihdr.extend_from_slice(&(h as u32).to_be_bytes());
-    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
-    chunk(&mut png, b"IHDR", &ihdr);
-    chunk(&mut png, b"IDAT", &idat);
-    chunk(&mut png, b"IEND", &[]);
+    #[test]
+    fn write_round_trips_rgba_png() {
+        let rgba: Vec<u8> = vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 10, 20, 30, 128,
+        ];
+        let path =
+            std::env::temp_dir().join(format!("carlson-png-test-{}.png", std::process::id()));
+        write(path.to_str().unwrap(), 2, 2, &rgba).unwrap();
+        let img = image::open(&path).unwrap().to_rgba8();
+        assert_eq!(img.dimensions(), (2, 2));
+        assert_eq!(img.into_raw(), rgba);
+        let _ = std::fs::remove_file(&path);
+    }
 
-    std::fs::File::create(path)?.write_all(&png)
+    #[test]
+    fn write_rejects_a_mismatched_buffer() {
+        let path = std::env::temp_dir().join(format!("carlson-png-bad-{}.png", std::process::id()));
+        let err = write(path.to_str().unwrap(), 2, 2, &[0u8; 4]).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(!path.exists(), "no file should be created on invalid input");
+    }
 }

@@ -168,6 +168,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     loop {
         event_queue.dispatch_pending(&mut app)?;
         event_queue.flush()?;
+        app.expire_pending_click();
 
         if app.take_timers_dirty() {
             if app.is_asleep() {
@@ -217,7 +218,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             push(fd.as_raw_fd(), Role::Power);
         }
 
-        let poll_rc = unsafe { libc::poll(pollfds.as_mut_ptr(), pollfds.len() as _, -1) };
+        // A pending background click is waiting for the focus-induced
+        // modifier state: poll briefly so it can be expired if none arrives.
+        let poll_timeout = if app.has_pending_click() { 50 } else { -1 };
+        let poll_rc =
+            unsafe { libc::poll(pollfds.as_mut_ptr(), pollfds.len() as _, poll_timeout) };
         if poll_rc < 0 {
             let err = std::io::Error::last_os_error();
             drop(read_guard);

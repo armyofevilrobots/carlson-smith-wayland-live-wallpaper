@@ -47,7 +47,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - Shape mutation: like rotation (pure random picks, no probability roll), but the picked tile gets `motif_picker.random_other(rng, current)` — a random *different* allowed motif; position/size/rotation untouched.
 
 ## Debugging / verification
-- Offline modes: `--dump` (render WxH to PNG) and `--sheet` (contact sheet of Carlson's 15 Figure 7 motifs only; no other matchings). PNG writer is dependency-free (stored deflate).
+- Offline modes: `--dump` (render WxH to PNG) and `--sheet` (contact sheet of Carlson's 15 Figure 7 motifs only; no other matchings). PNG output uses the `image` crate's PNG codec (`app/png.rs`).
 - Sheet layout: tile size 80px, gap equal to one tile, outer margin of `ceil(tile/3)+1` for arc overhang; each motif clipped to its own padded cell so neighbours cannot repaint each other.
 - Verify animation on a real output with `WAYLAND_DEBUG=1` for protocol flow; screenshot an empty workspace (`niri msg action focus-workspace ...`, `grim`) before/after and diff pixels to confirm updates.
 - `--debug-tiles` draws a 1px red border on tiles that have been rotated (helps visualize updates).
@@ -58,8 +58,8 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   (`Settings`/`ScheduleType`, theme palette `ThemeArg` + 142 themes, config load/save with atomic temp+rename,
   `to_toml_string`/`from_toml_str`), re-exports the pattern engine (`pub use truchet`, plus the config/motif types
   from it in `settings`), the daemon application module (`app/`, see below), `integration/` (D-Bus control service,
-  DMS theme follower, power monitor), `gui_manager` (Settings GUI process lifecycle) and the dependency-free PNG
-  writer (`app/png.rs`, also re-exported as `carlson_wallpaper::png`) so examples can render media.
+  DMS theme follower, power monitor), `gui_manager` (Settings GUI process lifecycle) and the PNG wrapper
+  (`app/png.rs` over the `image` crate, also re-exported as `carlson_wallpaper::png`) so examples can render media.
 - Pattern engine lives in the `truchet` library crate (`truchet/`, a workspace member; root depends on it by path).
   Modules: `config` (`Config`, `Mapping`, `SubdivisionStrategy`, defaults, `subdivision_factor`), `motifs` (the 15
   Figure 7 matchings, names/groups, arc geometry and `tile_polygons`), `rng` (`Rng`, `MotifPicker`),
@@ -75,7 +75,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   `app/png.rs` = PNG writer), with `src/gui_manager.rs` and `src/integration/{dbus,dms,power}.rs` alongside. The
   daemon crate links no egui/eframe.
 - GUI bin `carlson-smith-wallpaper-settings` (`src/bin/settings/`): ordinary winit/eframe (glow) window, `app_id = carlson-smith-wallpaper-settings`. Owns the config file; daemon only reads it.
-- GUI lifecycle: `gui_manager` thread owns spawn/close/reap. Spawn = sibling of the daemon binary (`--settings-bin` to override). Close = D-Bus `Close` on the GUI's own name (`org.carlsonsmith.Wallpaper.Settings`), which does `ctx.send_viewport_cmd(ViewportCommand::Close)` — thread-safe and wakes the winit loop; eframe then exits and the name is released. Re-showing an open window closes it and spawns a fresh one (bounded wait for the name to be released) so it appears focused on the active workspace; the GUI is single-instance (exits if the name is taken).
+- GUI lifecycle: `gui_manager` thread owns spawn/close/reap. Spawn = sibling of the daemon binary (`--settings-bin` to override), then it waits (bounded, `GUI_START_TIMEOUT`) for the new process to claim `org.carlsonsmith.Wallpaper.Settings`, so a repeated command during startup cannot spawn a second window. Close = D-Bus `Close` on the GUI's own name, which does `ctx.send_viewport_cmd(ViewportCommand::Close)` — thread-safe and wakes the winit loop; eframe then exits and the name is released. `Show` is **idempotent**: if the window is already running it does nothing (the old close-and-respawn behavior made repeated/stale clicks look like the window closed and immediately relaunched); `Hide` closes it, `Toggle` switches. The GUI claims its D-Bus name (with `DoNotQueue`) in `main()` *before* creating the eframe window, so a second launch exits without opening a window and the daemon sees it as running as soon as it starts.
 - Daemon control service: `org.carlsonsmith.Wallpaper` (`Show`/`Hide`/`Toggle`/`GetEffectiveConfig`) on a zbus thread; methods only push to an mpsc consumed by `gui_manager` (it may block freely; the wallpaper loop never does). `--gui-show`/`--gui-hide` are clients handled before any Wayland/config init; error+exit(1) if no daemon owns the name.
 - Config sync: daemon keeps effective settings (file + CLI overrides) in `Arc<Mutex<Settings>>`; `GetEffectiveConfig` returns them as TOML so the GUI starts in sync. GUI saves edits to the file; a 1Hz `timerfd` in the daemon polls mtime and reloads **file-only** settings (CLI overrides stop re-applying once the file is externally edited — the file wins). Daemon never writes config.
 - eframe 0.38 gotchas: `App::ui(&mut self, ui: &mut egui::Ui, frame)` (root viewport Ui, no margin — wrap in `Panel`/`CentralPanel` with `.show(ui, …)`, `show_inside` is deprecated); `CreationContext.egui_ctx` is the only real context — a `Context::default()` you make yourself is detached, so `set_visuals`/`send_viewport_cmd` on it do nothing; `on_exit(&mut self, Option<&glow::Context>)` for saving state.
@@ -171,7 +171,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   `visuals.rs` via `#[path]` includes. Drive them with `tools/gen_media.py` (also assembles the ping-pong gif
   and bakes the theme-name labels). Headless renderer deps are `[dev-dependencies]` only (egui_glow,
   khronos-egl), so the shipped binaries don't link them.
-- Background surface keeps `KeyboardInteractivity::OnDemand` only so shift-super-click can be read (SCT `Modifiers` tracked in `update_modifiers`).
+- Background surface keeps `KeyboardInteractivity::OnDemand` only so shift-super-click can be read. Modifier handling uses `app::click::ClickShortcut`: `wl_keyboard.modifiers` only arrives while the layer has keyboard focus, so a press made before the focus-induced modifier event is held (pending) and evaluated when that event arrives (expires after `PENDING_TIMEOUT` = 250ms), and `KeyboardHandler::leave` clears the cached modifiers. Without this, the first click was lost (empty modifiers) while a stale cached Shift+Super made plain clicks on the desktop trigger the shortcut after the Settings window took focus. Set `CSW_DEBUG_INPUT=1` to log input decisions to stderr/journal. Shortcut is Shift+Super+left (button `0x110`).
 
 ## CLI/config surface (current)
 - `--subdivision-strategy` (alias `--gradient`), `--probability`, `--tile-size`, `--passes`

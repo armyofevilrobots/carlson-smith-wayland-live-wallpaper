@@ -198,7 +198,8 @@ next to itself (override with `--settings-bin`).
 - **Show it** by **Shift+Super+clicking** the desktop, or from another terminal with
   `carlson-smith-wayland-live-wallpaper --gui-show` (hide with `--gui-hide`). These talk to the
   running daemon over D-Bus (`org.carlsonsmith.Wallpaper`); the daemon then spawns/closes the
-  Settings process, which owns `org.carlsonsmith.Wallpaper.Settings` while it runs.
+  Settings process, which owns `org.carlsonsmith.Wallpaper.Settings` while it runs. Clicking the
+  desktop while the window is already open leaves it alone.
 - It is an ordinary application window: it appears in niri's window list/overview and is moved,
   resized and placed by the compositor. Give it a stable `app_id`
   (`carlson-smith-wallpaper-settings`) so niri window rules can float or position it, e.g.:
