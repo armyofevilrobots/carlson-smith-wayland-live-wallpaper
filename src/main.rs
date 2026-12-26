@@ -132,7 +132,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (gui_tx, gui_rx) = std::sync::mpsc::channel::<GuiCommand>();
     gui_manager::GuiManager::spawn(args.settings_bin(), gui_rx);
     integration::dbus::spawn_service(gui_tx.clone(), shared.clone());
-    integration::tray::spawn_tray(gui_tx.clone());
+    let tray = integration::tray::spawn_tray(gui_tx.clone(), settings.show_taskbar_icon);
 
     // Display/system sleep monitoring: signals from dms (`ActiveChanged`) and
     // logind (`PrepareForSleep`) are delivered to the main loop via an eventfd.
@@ -155,6 +155,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         settings,
         shared,
         gui_tx,
+        tray,
     )?;
 
     // Initial roundtrip so outputs/layer surfaces are created before we enter

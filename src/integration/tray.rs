@@ -7,7 +7,9 @@
 //!
 //! Protocol: <https://www.freedesktop.org/wiki/Specifications/StatusNotifierItem/>
 
-use std::sync::mpsc::Sender;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
 
 use zbus::blocking::fdo::DBusProxy;
 use zbus::blocking::Connection;
@@ -177,45 +179,143 @@ impl TrayItem {
     async fn new_status(emitter: &zbus::object_server::SignalEmitter<'_>) -> zbus::Result<()>;
 }
 
-/// Spawn the tray icon on a background thread. Failures only disable the icon
-/// (logged as a warning); the wallpaper keeps running.
-pub fn spawn_tray(tx: Sender<GuiCommand>) {
+/// Handle used by the daemon to show or hide the tray icon at runtime
+/// (the `show_taskbar_icon` setting).
+#[derive(Clone)]
+pub struct TrayHandle {
+    tx: Sender<bool>,
+}
+
+impl TrayHandle {
+    /// Show or hide the tray icon.
+    pub fn set_enabled(&self, enabled: bool) {
+        let _ = self.tx.send(enabled);
+    }
+}
+
+/// Spawn the tray icon on a background thread. `enabled` is the initial
+/// `show_taskbar_icon` value. Failures only disable the icon (logged as a
+/// warning); the wallpaper keeps running.
+pub fn spawn_tray(gui_tx: Sender<GuiCommand>, enabled: bool) -> TrayHandle {
+    let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        if let Err(e) = run(tx) {
+        if let Err(e) = run(gui_tx, rx, enabled) {
             eprintln!("warning: system tray icon unavailable: {e}");
         }
     });
+    TrayHandle { tx }
 }
 
-fn run(tx: Sender<GuiCommand>) -> Result<(), String> {
+fn run(
+    gui_tx: Sender<GuiCommand>,
+    rx: Receiver<bool>,
+    initial_enabled: bool,
+) -> Result<(), String> {
     let conn = Connection::session().map_err(|e| e.to_string())?;
-    conn.request_name_with_flags(TRAY_BUS_NAME, RequestNameFlags::DoNotQueue.into())
-        .map_err(|e| e.to_string())?;
     conn.object_server()
-        .at(TRAY_OBJECT_PATH, TrayItem { tx })
+        .at(TRAY_OBJECT_PATH, TrayItem { tx: gui_tx })
         .map_err(|e| e.to_string())?;
 
-    // Best-effort initial registration; the watcher may not be running yet.
-    let _ = register(&conn);
+    let enabled = Arc::new(AtomicBool::new(initial_enabled));
+    let mut current = initial_enabled;
+    if current {
+        enable(&conn)?;
+    }
 
     // Re-register whenever the StatusNotifierWatcher appears or restarts
     // (e.g. the desktop shell reloads).
-    let dbus = DBusProxy::new(&conn).map_err(|e| e.to_string())?;
-    let signals = dbus
-        .receive_name_owner_changed()
-        .map_err(|e| e.to_string())?;
-    for msg in signals {
-        let Some(signal) = NameOwnerChanged::from_message(msg) else {
+    {
+        let conn = conn.clone();
+        let enabled = enabled.clone();
+        std::thread::spawn(move || watch_watcher(conn, enabled));
+    }
+
+    // Apply show/hide changes from the daemon; the `show_taskbar_icon`
+    // setting can be toggled in the Settings GUI at runtime.
+    while let Ok(want) = rx.recv() {
+        if want == current {
             continue;
-        };
-        let Ok(args) = signal.args() else {
-            continue;
-        };
-        if args.name().as_str() == WATCHER_BUS_NAME && args.new_owner().is_some() {
-            let _ = register(&conn);
+        }
+        current = want;
+        enabled.store(want, Ordering::SeqCst);
+        let result = if want { enable(&conn) } else { disable(&conn) };
+        if let Err(e) = result {
+            eprintln!(
+                "warning: could not {} the tray icon: {e}",
+                if want { "show" } else { "hide" }
+            );
         }
     }
-    Ok(())
+    // Keep the connection (and its object server) alive so Activate keeps
+    // working even if the command channel is gone.
+    loop {
+        std::thread::park();
+    }
+}
+
+/// Watch for the StatusNotifierWatcher appearing/restarting and re-register
+/// the tray item while it is enabled.
+fn watch_watcher(conn: Connection, enabled: Arc<AtomicBool>) {
+    let result = (|| -> Result<(), String> {
+        let dbus = DBusProxy::new(&conn).map_err(|e| e.to_string())?;
+        let signals = dbus
+            .receive_name_owner_changed()
+            .map_err(|e| e.to_string())?;
+        for msg in signals {
+            let Some(signal) = NameOwnerChanged::from_message(msg) else {
+                continue;
+            };
+            let Ok(args) = signal.args() else {
+                continue;
+            };
+            if args.name().as_str() == WATCHER_BUS_NAME
+                && args.new_owner().is_some()
+                && enabled.load(Ordering::SeqCst)
+            {
+                let _ = register(&conn);
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        eprintln!("warning: system tray watcher unavailable: {e}");
+    }
+}
+
+/// Claim the tray bus name and ask the watcher to publish the item.
+fn enable(conn: &Connection) -> Result<(), String> {
+    conn.request_name_with_flags(TRAY_BUS_NAME, RequestNameFlags::DoNotQueue.into())
+        .map_err(|e| match e {
+            zbus::Error::NameTaken => {
+                format!("{TRAY_BUS_NAME} is already owned by another process")
+            }
+            e => e.to_string(),
+        })?;
+    // Best effort: if the StatusNotifierWatcher is not running yet, the
+    // watcher thread registers when it appears.
+    match register(conn) {
+        Ok(()) => Ok(()),
+        Err(e) if watcher_running(conn) => Err(e),
+        Err(_) => Ok(()),
+    }
+}
+
+/// Release the tray bus name; the host drops the item when the service goes
+/// away.
+fn disable(conn: &Connection) -> Result<(), String> {
+    conn.release_name(TRAY_BUS_NAME)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+fn watcher_running(conn: &Connection) -> bool {
+    let Ok(name) = zbus::names::WellKnownName::try_from(WATCHER_BUS_NAME) else {
+        return false;
+    };
+    DBusProxy::new(conn)
+        .ok()
+        .and_then(|dbus| dbus.name_has_owner(name.into()).ok())
+        .unwrap_or(false)
 }
 
 /// Ask the StatusNotifierWatcher to publish our item.

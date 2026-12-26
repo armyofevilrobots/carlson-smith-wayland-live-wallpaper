@@ -84,6 +84,29 @@ fn gravity_parameters_round_trip_and_default() {
 }
 
 #[test]
+fn show_settings_on_bg_click_and_show_taskbar_icon_default_true_and_round_trip() {
+    // Missing keys fall back to true.
+    let s: Settings = toml::from_str("probability = 0.2\n").unwrap();
+    assert!(s.show_settings_on_bg_click);
+    assert!(s.show_taskbar_icon);
+    let defaults = Settings::default();
+    assert!(defaults.show_settings_on_bg_click);
+    assert!(defaults.show_taskbar_icon);
+
+    // Explicit false round-trips.
+    let s: Settings = toml::from_str(
+        "show_settings_on_bg_click = false\nshow_taskbar_icon = false\n",
+    )
+    .unwrap();
+    assert!(!s.show_settings_on_bg_click);
+    assert!(!s.show_taskbar_icon);
+    let text = toml::to_string_pretty(&s).unwrap();
+    let back: Settings = toml::from_str(&text).unwrap();
+    assert!(!back.show_settings_on_bg_click);
+    assert!(!back.show_taskbar_icon);
+}
+
+#[test]
 fn old_position_fields_are_ignored_gracefully() {
     let s: Settings =
         toml::from_str("[gui]\nlast_output = \"DP-1\"\n\n[gui.positions]\nDP-1 = [1.0, 2.0]\n")

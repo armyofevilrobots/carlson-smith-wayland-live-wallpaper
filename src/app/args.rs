@@ -175,6 +175,15 @@ pub struct Args {
     #[arg(long, default_value = "30s", value_parser = parse_retry_delay)]
     pub retry_callback_delay: f64,
 
+    /// Show the Settings window on Super+Shift+click on the background
+    /// (`true` or `false`).
+    #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
+    pub show_settings_on_bg_click: bool,
+
+    /// Show the Settings icon in the system tray/taskbar (`true` or `false`).
+    #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
+    pub show_taskbar_icon: bool,
+
     /// Ask a running instance (via D-Bus) to show the Settings GUI, then exit.
     #[arg(long, conflicts_with = "gui_hide")]
     pub gui_show: bool,
@@ -311,6 +320,12 @@ impl Args {
         if explicit("retry_callback_delay") {
             s.retry_callback_delay = self.retry_callback_delay;
         }
+        if explicit("show_settings_on_bg_click") {
+            s.show_settings_on_bg_click = self.show_settings_on_bg_click;
+        }
+        if explicit("show_taskbar_icon") {
+            s.show_taskbar_icon = self.show_taskbar_icon;
+        }
     }
 }
 
@@ -394,6 +409,51 @@ mod tests {
         let args = Args::from_arg_matches(&matches).unwrap();
         args.apply_cli(&mut s, &matches);
         assert_eq!(s.subdivision_strategy, "left");
+    }
+
+    #[test]
+    fn show_toggles_take_true_false_and_default_true() {
+        let args = Args::parse_from(["prog"]);
+        assert!(args.show_settings_on_bg_click);
+        assert!(args.show_taskbar_icon);
+
+        let args = Args::parse_from([
+            "prog",
+            "--show-settings-on-bg-click",
+            "false",
+            "--show-taskbar-icon",
+            "false",
+        ]);
+        assert!(!args.show_settings_on_bg_click);
+        assert!(!args.show_taskbar_icon);
+
+        let args = Args::parse_from([
+            "prog",
+            "--show-settings-on-bg-click=true",
+            "--show-taskbar-icon=false",
+        ]);
+        assert!(args.show_settings_on_bg_click);
+        assert!(!args.show_taskbar_icon);
+
+        assert!(
+            Args::try_parse_from(["prog", "--show-taskbar-icon", "maybe"]).is_err(),
+            "only true/false are accepted"
+        );
+    }
+
+    #[test]
+    fn show_toggles_override_only_when_explicit() {
+        let mut s = Settings::default();
+        s.show_settings_on_bg_click = false;
+        s.show_taskbar_icon = false;
+        let matches = Args::command().get_matches_from(["prog", "--show-taskbar-icon", "true"]);
+        let args = Args::from_arg_matches(&matches).unwrap();
+        args.apply_cli(&mut s, &matches);
+        assert!(s.show_taskbar_icon);
+        assert!(
+            !s.show_settings_on_bg_click,
+            "CLI default must not clobber config"
+        );
     }
 
     #[test]

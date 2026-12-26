@@ -151,6 +151,12 @@ pub struct Settings {
     /// to one per delay.
     #[serde(default = "default_retry_callback_delay")]
     pub retry_callback_delay: f64,
+    /// Show the Settings window on Super+Shift+click on the background.
+    #[serde(default = "default_true")]
+    pub show_settings_on_bg_click: bool,
+    /// Show the Settings icon in the system tray (taskbar).
+    #[serde(default = "default_true")]
+    pub show_taskbar_icon: bool,
     #[serde(default)]
     pub gui: GuiSettings,
     /// Open/closed state of the Settings window's collapsible sections,
@@ -177,6 +183,9 @@ fn default_schedule() -> String {
 }
 fn default_retry_callback_delay() -> f64 {
     30.0
+}
+fn default_true() -> bool {
+    true
 }
 fn default_gravity_radius() -> f64 {
     truchet::config::DEFAULT_GRAVITY_RADIUS
@@ -234,6 +243,8 @@ impl Default for Settings {
             debug_tiles: false,
             follow_dux_theme: false,
             retry_callback_delay: default_retry_callback_delay(),
+            show_settings_on_bg_click: true,
+            show_taskbar_icon: true,
             gui: GuiSettings::default(),
             accordions: HashMap::new(),
         }

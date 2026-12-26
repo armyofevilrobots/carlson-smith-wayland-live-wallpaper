@@ -40,6 +40,7 @@ use wayland_client::{
 
 use crate::integration::dbus::GuiCommand;
 use crate::integration::dms::{self, DmsWatcher};
+use crate::integration::tray::TrayHandle;
 use crate::truchet::{Pattern, Rect};
 
 /// Namespace used by niri's `layer-rule` matching (e.g. for
@@ -94,6 +95,8 @@ pub struct App {
     shared: Arc<Mutex<Settings>>,
     /// Commands for the settings-GUI manager thread (spawn/focus/close).
     gui_tx: Sender<GuiCommand>,
+    /// Handle for showing/hiding the system tray icon.
+    tray: TrayHandle,
     /// mtime of the config file at the last check, for live reloads.
     last_config_mtime: Option<SystemTime>,
     /// inotify watch on DMS's settings.json while `follow_dux_theme` is on.
@@ -118,6 +121,7 @@ impl App {
         settings: Settings,
         shared: Arc<Mutex<Settings>>,
         gui_tx: Sender<GuiCommand>,
+        tray: TrayHandle,
     ) -> Result<Self, String> {
         let retry_delay = Duration::from_secs_f64(settings.retry_callback_delay.max(0.1));
         let cfg = settings.to_config()?;
@@ -150,6 +154,7 @@ impl App {
             click: ClickShortcut::default(),
             shared,
             gui_tx,
+            tray,
             last_config_mtime: config_mtime(),
             dms_watcher: None,
             asleep: false,
@@ -202,6 +207,10 @@ impl App {
         };
         // Publish the effective settings for the D-Bus control service.
         *self.shared.lock().unwrap() = self.settings.clone();
+
+        // Keep the tray icon in sync with `show_taskbar_icon` (may have been
+        // toggled in the Settings GUI).
+        self.tray.set_enabled(self.settings.show_taskbar_icon);
 
         // Only reset timers/pattern when their inputs changed: GUI-only keys
         // (window state, accordion state) must not restart the animation.
@@ -799,8 +808,15 @@ impl App {
         self.click.expire(Instant::now());
     }
 
-    /// Send the command that opens the Settings window.
+    /// Send the command that opens the Settings window, if the
+    /// `show_settings_on_bg_click` setting allows it.
     fn trigger_settings_shortcut(&mut self) {
+        if !self.settings.show_settings_on_bg_click {
+            if debug_input() {
+                eprintln!("input: shift+super+click ignored (show-settings-on-bg-click is false)");
+            }
+            return;
+        }
         if debug_input() {
             eprintln!("input: shift+super+click -> show settings");
         }

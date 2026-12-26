@@ -176,6 +176,18 @@ Options:
           
           [default: 30s]
 
+      --show-settings-on-bg-click <SHOW_SETTINGS_ON_BG_CLICK>
+          Show the Settings window on Super+Shift+click on the background (`true` or `false`)
+          
+          [default: true]
+          [possible values: true, false]
+
+      --show-taskbar-icon <SHOW_TASKBAR_ICON>
+          Show the Settings icon in the system tray/taskbar (`true` or `false`)
+          
+          [default: true]
+          [possible values: true, false]
+
       --gui-show
           Ask a running instance (via D-Bus) to show the Settings GUI, then exit
 

@@ -287,6 +287,21 @@ pub fn show(
                 {
                     changed = true;
                 }
+                if ui
+                    .checkbox(
+                        &mut settings.show_settings_on_bg_click,
+                        "Show settings on super-shift-click on background",
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+                if ui
+                    .checkbox(&mut settings.show_taskbar_icon, "Settings Taskbar icon")
+                    .changed()
+                {
+                    changed = true;
+                }
             }) {
                 settings.accordions.insert("advanced".to_string(), open);
                 changed = true;
