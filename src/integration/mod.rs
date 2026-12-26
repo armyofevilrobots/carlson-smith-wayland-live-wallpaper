@@ -3,3 +3,4 @@
 pub mod dbus;
 pub mod dms;
 pub mod power;
+pub mod tray;

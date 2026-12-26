@@ -132,6 +132,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (gui_tx, gui_rx) = std::sync::mpsc::channel::<GuiCommand>();
     gui_manager::GuiManager::spawn(args.settings_bin(), gui_rx);
     integration::dbus::spawn_service(gui_tx.clone(), shared.clone());
+    integration::tray::spawn_tray(gui_tx.clone());
 
     // Display/system sleep monitoring: signals from dms (`ActiveChanged`) and
     // logind (`PrepareForSleep`) are delivered to the main loop via an eventfd.
