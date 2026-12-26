@@ -9,7 +9,7 @@ APPSDIR := $(DATADIR)/applications
 ICONDIR := $(DATADIR)/icons/hicolor
 
 BINS := carlson-smith-wayland-live-wallpaper carlson-smith-wallpaper-settings
-DESKTOPS := carlson-smith-wayland-live-wallpaper.desktop carlson-smith-wallpaper-settings.desktop
+DESKTOPS := resources/carlson-smith-wayland-live-wallpaper.desktop resources/carlson-smith-wallpaper-settings.desktop
 ICON_NAMES := csw-live-wallpaper csw-wallpaper-settings
 ICON_SIZES := 256 128 64 32
 
