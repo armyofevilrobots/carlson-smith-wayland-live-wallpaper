@@ -7,7 +7,7 @@ Animated wallpaper for Wayland/Niri/etc. Displays Carlson-Smith truchets with a 
 ## Mappings
 Choose with `--mapping` (or the Mapping dropdown in the Settings GUI). The same pattern under each screen mapping:
 
-<a href="media/mapping-linear.png?raw=1"><img src="media/mapping-linear.png" alt="Linear" width="256"></a> <a href="media/mapping-hyperbolic.png?raw=1"><img src="media/mapping-hyperbolic.png" alt="Hyperbolic" width="256"></a> <a href="media/mapping-gravity.png?raw=1"><img src="media/mapping-gravity.png" alt="Gravity" width="256"></a> <a href="media/mapping-sinusoidal.png?raw=1"><img src="media/mapping-sinusoidal.png" alt="Sinusoidal" width="256"></a> <a href="media/mapping-sinusoidal-angle.png?raw=1"><img src="media/mapping-sinusoidal-angle.png" alt="Sinusoidal-angle (45°)" width="256"></a>
+<a href="media/mapping-linear.gif?raw=1"><img src="media/mapping-linear.gif" alt="Linear" width="256"></a> <a href="media/mapping-hyperbolic.gif?raw=1"><img src="media/mapping-hyperbolic.gif" alt="Hyperbolic" width="256"></a> <a href="media/mapping-gravity.gif?raw=1"><img src="media/mapping-gravity.gif" alt="Gravity" width="256"></a> <a href="media/mapping-sinusoidal.gif?raw=1"><img src="media/mapping-sinusoidal.gif" alt="Sinusoidal" width="256"></a> <a href="media/mapping-sinusoidal-angle.gif?raw=1"><img src="media/mapping-sinusoidal-angle.gif" alt="Sinusoidal-angle (45°)" width="256"></a>
 
 - **Linear** (default) — straight Euclidean tiling.
 - **Hyperbolic** — conformal hyperbolic warp; cells shrink toward two opposite ideal points, like hyperbolic graph paper in the Poincaré disk.

@@ -7,13 +7,14 @@ backward, so the last frame is adjacent to the first): the truchet pattern
 animates behind the egui Settings UI, which is composited on top by
 examples/theme_shot and labeled with the theme name.
 
-Each mapping preview is a static, captioned 1024x576 frame of the same pattern
-under one `--mapping` value (`media/mapping-<name>.png`).
+Each mapping preview is an animated, seamless ping-pong loop (the same method
+as the theme screenshots) of the pattern under one `--mapping` value,
+`media/mapping-<name>.gif`, captioned with the mapping name.
 
 Usage: python3 tools/gen_media.py [mappings]
 """
 
-import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -35,14 +36,15 @@ SHOT_MS = 120
 # One palette for all frames (no per-frame flicker), no dithering (small files).
 SHOT_COLORS = 64
 
-# Static mapping preview tiles: (CLI mapping name, caption, extra CLI args).
+# Animated mapping preview tiles: (CLI mapping name, caption).
 MAPPING_W, MAPPING_H = 1024, 576
+MAPPING_THEME = "gruvbox-dark"
 MAPPINGS = [
-    ("linear", "Linear", []),
-    ("hyperbolic", "Hyperbolic", []),
-    ("gravity", "Gravity", []),
-    ("sinusoidal", "Sinusoidal", []),
-    ("sinusoidal-angle", "Sinusoidal-angle (45°)", ["--sinusoidal-angle", "45"]),
+    ("linear", "Linear"),
+    ("hyperbolic", "Hyperbolic"),
+    ("gravity", "Gravity"),
+    ("sinusoidal", "Sinusoidal"),
+    ("sinusoidal-angle", "Sinusoidal-angle (45°)"),
 ]
 
 GIF_W, GIF_H, GIF_FRAMES = 800, 600, 50
@@ -125,6 +127,29 @@ def gen_gif(fg: str, bg: str) -> None:
     print(f"wrote {out} ({len(palindrome)} frames)")
 
 
+def save_pingpong_gif(frames: list[Image.Image], out: Path) -> None:
+    """Save `frames` as a seamless ping-pong GIF with one global palette.
+
+    The loop plays the frames forward then backward (without repeating the
+    endpoints), so the last frame is adjacent to the first and the loop is
+    seamless. A single palette for all frames avoids per-frame flicker; no
+    dithering keeps the files small.
+    """
+    loop = frames + list(reversed(frames[1:-1]))
+    palette = loop[0].quantize(
+        colors=SHOT_COLORS, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE
+    )
+    quantized = [f.quantize(palette=palette, dither=Image.Dither.NONE) for f in loop]
+    quantized[0].save(
+        out,
+        save_all=True,
+        append_images=quantized[1:],
+        duration=SHOT_MS,
+        loop=0,
+        optimize=True,
+    )
+
+
 def gen_theme_shot(theme: str) -> None:
     """Render one theme's animated screenshot (seamless ping-pong GIF)."""
     out = MEDIA / f"screen-{theme}.gif"
@@ -146,59 +171,39 @@ def gen_theme_shot(theme: str) -> None:
         draw_label(Image.open(p).convert("RGB"), display_name(theme))
         for p in sorted(frames_dir.glob("frame*.png"))
     ]
-    loop = forward + list(reversed(forward[1:-1]))
-    # Global palette from the first frame so colors don't flicker between frames.
-    palette = loop[0].quantize(
-        colors=SHOT_COLORS, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE
-    )
-    quantized = [
-        f.quantize(palette=palette, dither=Image.Dither.NONE) for f in loop
-    ]
-    quantized[0].save(
-        out,
-        save_all=True,
-        append_images=quantized[1:],
-        duration=SHOT_MS,
-        loop=0,
-        optimize=True,
-    )
+    save_pingpong_gif(forward, out)
     for f in frames_dir.glob("frame*.png"):
         f.unlink()
     frames_dir.rmdir()
 
 
-def gen_mapping_tiles() -> None:
-    """Render one captioned preview per screen mapping into media/mapping-<name>.png."""
-    import tempfile
-
-    with tempfile.TemporaryDirectory() as cfg_dir:
-        # Ignore the user's config.toml so the previews only use these args.
-        env = dict(os.environ, XDG_CONFIG_HOME=cfg_dir)
-        for name, label, extra in MAPPINGS:
-            out = MEDIA / f"mapping-{name}.png"
-            cmd = [
-                str(BIN / "carlson-smith-wayland-live-wallpaper"),
-                "--dump", str(out),
-                "--width", str(MAPPING_W),
-                "--height", str(MAPPING_H),
-                "--mapping", name,
-                "--tile-size", "128",
-                "--passes", "3",
-                "--probability", "0.8",
-                "--subdivision-strategy", "symmetric-in",
-                "--exclude", "+",
-                "--theme", "gruvbox-dark",
-                *extra,
-            ]
-            subprocess.run(cmd, check=True, cwd=REPO, env=env, stdout=subprocess.DEVNULL)
-            img = draw_label(Image.open(out).convert("RGB"), label)
-            img.save(out, optimize=True)
-            print(f"wrote {out}")
+def gen_mapping_gifs() -> None:
+    """Render one animated, captioned preview GIF per screen mapping into
+    media/mapping-<name>.gif (seamless ping-pong, like the theme tiles)."""
+    frames_root = Path("/tmp/opencode/mapping-frames")
+    if frames_root.exists():
+        shutil.rmtree(frames_root)
+    for name, label in MAPPINGS:
+        frames_dir = frames_root / name
+        cmd = [
+            str(BIN / "examples/mapping_shot"),
+            str(frames_dir), name,
+            str(MAPPING_W), str(MAPPING_H), str(SHOT_FRAMES), MAPPING_THEME,
+        ]
+        subprocess.run(cmd, check=True, cwd=REPO, stdout=subprocess.DEVNULL)
+        forward = [
+            draw_label(Image.open(p).convert("RGB"), label)
+            for p in sorted(frames_dir.glob("frame*.png"))
+        ]
+        out = MEDIA / f"mapping-{name}.gif"
+        save_pingpong_gif(forward, out)
+        print(f"wrote {out}")
+    shutil.rmtree(frames_root, ignore_errors=True)
 
 
 def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] == "mappings":
-        gen_mapping_tiles()
+        gen_mapping_gifs()
         return
     names = theme_names()
     print(f"{len(names)} themes")
@@ -207,7 +212,7 @@ def main() -> None:
         gen_theme_shot(theme)
         if i % 20 == 0:
             print(f"  {i}/{len(names)}")
-    gen_mapping_tiles()
+    gen_mapping_gifs()
     print(f"wrote {len(names)} theme screenshots in {MEDIA}")
 
 

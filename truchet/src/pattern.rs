@@ -848,18 +848,13 @@ impl Pattern {
         }
     }
 
-    /// Refresh the warp if the throttle interval elapsed. Returns the
-    /// full-canvas dirty rect when it did.
-    fn refresh_warp_if_due(&mut self) -> Option<Rect> {
-        let now = std::time::Instant::now();
-        if let Some(last) = self.last_warp {
-            if now.duration_since(last) < WARP_MIN_INTERVAL {
-                return None;
-            }
-        }
+    /// Force an immediate warp refresh (ignoring the animation throttle) and
+    /// return the full-canvas dirty rect. Used by offline renderers that need
+    /// every captured frame to reflect the current tiles.
+    pub fn refresh_warp_now(&mut self) -> Option<Rect> {
         self.warp.as_ref()?;
         self.warped.as_ref()?;
-        self.last_warp = Some(now);
+        self.last_warp = Some(std::time::Instant::now());
         // Build the source outside the borrow of `warped`.
         let periodic = self.periodic_source();
         let mips = WarpMips::from_ss(&periodic, self.grid.0, self.grid.1);
@@ -867,6 +862,17 @@ impl Pattern {
         let warped = self.warped.as_mut().unwrap();
         warp_image(&mips, lut, warped, self.w, self.h);
         Some(Rect { x: 0, y: 0, w: self.w, h: self.h })
+    }
+
+    /// Refresh the warp if the throttle interval elapsed. Returns the
+    /// full-canvas dirty rect when it did.
+    fn refresh_warp_if_due(&mut self) -> Option<Rect> {
+        if let Some(last) = self.last_warp {
+            if last.elapsed() < WARP_MIN_INTERVAL {
+                return None;
+            }
+        }
+        self.refresh_warp_now()
     }
 }
 

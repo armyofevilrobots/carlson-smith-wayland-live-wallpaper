@@ -184,11 +184,14 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   surfaceless -> FBO -> glReadPixels; first egui pass is the invisible sizing pass, run 3) and
   `examples/animate.rs` (pattern frames with rotate(4)+mutate(2) per tick) — both reuse the bin's `ui.rs`/
   `visuals.rs` via `#[path]` includes. Drive them with `tools/gen_media.py` (also assembles the ping-pong gif
-  and bakes the theme-name labels). `python3 tools/gen_media.py mappings` regenerates only the static
-  `media/mapping-<name>.png` previews (1024x576, captioned with `draw_label` like the theme tiles): it runs the
-  release daemon's `--dump` for each `Mapping` with the same pattern config
-  (`--tile-size 128 --passes 3 --probability 0.8 --subdivision-strategy symmetric-in --exclude + --theme gruvbox-dark`;
-  `sinusoidal-angle` uses 45°) and an empty `XDG_CONFIG_HOME` so user config cannot leak in.
+  and bakes the theme-name labels). `python3 tools/gen_media.py mappings` regenerates only the animated
+  `media/mapping-<name>.gif` previews (1024x576, captioned with `draw_label` like the theme tiles, same
+  ping-pong loop via `save_pingpong_gif`): it runs the release example `examples/mapping_shot` for each
+  `Mapping` with the same pattern config
+  (`128px tiles, 3 passes, probability 0.8, subdivision-strategy symmetric-in, + excluded, gruvbox-dark`;
+  `sinusoidal-angle` uses 45°). `mapping_shot` calls `Pattern::refresh_warp_now()` before capturing each frame
+  because the live animation throttles warp refreshes (`WARP_MIN_INTERVAL` = 500ms), which would otherwise leave
+  warped frames stale.
   Headless renderer deps are `[dev-dependencies]` only (egui_glow, khronos-egl), so the shipped binaries don't link them.
 - Background surface keeps `KeyboardInteractivity::OnDemand` only so shift-super-click can be read. Modifier handling uses `app::click::ClickShortcut`: `wl_keyboard.modifiers` only arrives while the layer has keyboard focus, so a press made before the focus-induced modifier event is held (pending) and evaluated when that event arrives (expires after `PENDING_TIMEOUT` = 250ms), and `KeyboardHandler::leave` clears the cached modifiers. Without this, the first click was lost (empty modifiers) while a stale cached Shift+Super made plain clicks on the desktop trigger the shortcut after the Settings window took focus. Set `CSW_DEBUG_INPUT=1` to log input decisions to stderr/journal. Shortcut is Shift+Super+left (button `0x110`).
 

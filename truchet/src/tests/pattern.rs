@@ -350,6 +350,28 @@ fn sinusoidal_warp_refreshes_after_animation() {
     assert_ne!(before, after, "the warped image should change after tiles rotated");
 }
 
+#[test]
+fn refresh_warp_now_ignores_the_throttle() {
+    use crate::Mapping;
+    let cfg = Config {
+        mapping: Mapping::Hyperbolic,
+        base: 64,
+        passes: 2,
+        probability: 0.9,
+        ..Config::default()
+    };
+    let mut p = Pattern::new(320, 240, cfg);
+    let before = p.downsample_full();
+    // Immediately after construction, animation ticks are throttled.
+    p.rotate(20);
+    assert!(p.refresh_warp_now().is_some(), "forced refresh returns the dirty rect");
+    assert_ne!(
+        before,
+        p.downsample_full(),
+        "forced refresh should apply the rotations immediately"
+    );
+}
+
 fn assert_mirrored(out: &[u8], w: usize, h: usize, label: &str) {
     for y in 0..h {
         for x in 0..w {
