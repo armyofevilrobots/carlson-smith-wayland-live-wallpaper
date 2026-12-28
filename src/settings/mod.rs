@@ -124,6 +124,9 @@ pub struct Settings {
     /// Sinusoidal mapping: angular scale k (radians per largest tile).
     #[serde(default = "default_sinusoidal_scale")]
     pub sinusoidal_scale: f64,
+    /// Sinusoidal-angle mapping: direction in degrees (0 = X axis, 90 = Y axis).
+    #[serde(default = "default_sinusoidal_angle")]
+    pub sinusoidal_angle: f64,
     #[serde(default = "default_probability")]
     pub probability: f64,
     #[serde(default = "default_tile_size")]
@@ -208,6 +211,9 @@ fn default_sinusoidal_amplitude() -> f64 {
 fn default_sinusoidal_scale() -> f64 {
     truchet::config::DEFAULT_SINUSOIDAL_SCALE
 }
+fn default_sinusoidal_angle() -> f64 {
+    truchet::config::DEFAULT_SINUSOIDAL_ANGLE
+}
 
 /// Parse a duration like `30s`, `500ms`, `2m` (or a bare number of seconds)
 /// into seconds.
@@ -244,6 +250,7 @@ impl Default for Settings {
             gravity_swirl: default_gravity_swirl(),
             sinusoidal_amplitude: default_sinusoidal_amplitude(),
             sinusoidal_scale: default_sinusoidal_scale(),
+            sinusoidal_angle: default_sinusoidal_angle(),
             probability: default_probability(),
             tile_size: default_tile_size(),
             passes: default_passes(),
@@ -386,6 +393,7 @@ impl Settings {
             gravity_swirl: self.gravity_swirl,
             sinusoidal_amplitude: self.sinusoidal_amplitude,
             sinusoidal_scale: self.sinusoidal_scale,
+            sinusoidal_angle: self.sinusoidal_angle,
         })
     }
 }

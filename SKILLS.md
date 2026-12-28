@@ -144,6 +144,11 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   (radial). Example with base 250, A 0.5, k 1.0 and the screen centre on a tile boundary: factor 1.0 at the centre,
   1.4987 at the second tile's centre (1.5 tiles out), 1.0706 at the outside edge of the third (3 tiles out).
   With negative amplitude the magnified/compressed rings swap; amplitude ±1 can collapse a ring to the centre.
+- Sinusoidal-angle mapping (`--mapping sinusoidal-angle`, config key `mapping`, parameter `sinusoidal_angle` in degrees,
+  default 0.0, GUI slider "Angle" 0-360): the same profile and coordinate scaling as `sinusoidal`, but the distance is
+  the 1-D absolute projection `d = |(p - centre)·(cos θ, sin θ)|` (0° = X distance, 90° = Y distance, etc.) instead of
+  the radial `hypot(dx, dy)`, producing parallel bands. Mip level uses the largest singular value of the general
+  Jacobian `J = f I + f'·p·gᵀ` (via `JᵀJ`; for the radial case this is symmetric with eigenvalues `f` and `f + r·f'`).
 - Subdivision strategies `symmetric-in`/`symmetric-out` (`SubdivisionStrategy::is_symmetric`): the tile grid is rounded
   up to an even tile count in each direction and centred on the screen (`Pattern::view`), so the mirror axes run
   through the screen centre. Only the top-left quarter is generated; `mirror_quarter` builds the other three quarters

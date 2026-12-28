@@ -62,13 +62,14 @@ Options:
           [default: 1080]
 
       --mapping <MAPPING>
-          How the pattern is mapped onto the screen: linear, hyperbolic, gravity or sinusoidal
+          How the pattern is mapped onto the screen: linear, hyperbolic, gravity, sinusoidal or sinusoidal-angle
 
           Possible values:
-          - linear:     Straight Euclidean tiling (default)
-          - hyperbolic: Conformal hyperbolic warp: cells shrink toward two opposite ideal points, like hyperbolic graph paper in the Poincare disk
-          - gravity:    Gravity-well warp: the pattern is stretched along the surface of a 1/R potential funnel and wound around it by an orbital swirl
-          - sinusoidal: Sinusoidal radial ripple: coordinates are scaled about the screen centre by `1 + amplitude * sin(distance in tiles * scale)`
+          - linear:           Straight Euclidean tiling (default)
+          - hyperbolic:       Conformal hyperbolic warp: cells shrink toward two opposite ideal points, like hyperbolic graph paper in the Poincare disk
+          - gravity:          Gravity-well warp: the pattern is stretched along the surface of a 1/R potential funnel and wound around it by an orbital swirl
+          - sinusoidal:       Sinusoidal radial ripple: coordinates are scaled about the screen centre by `1 + amplitude * sin(distance in tiles * scale)`
+          - sinusoidal-angle: One-dimensional sinusoidal ripple: like `Sinusoidal`, but the distance is measured along the direction given by `sinusoidal_angle` (0 degrees = X axis, 90 degrees = Y axis) instead of radially
           
           [default: linear]
 
@@ -96,6 +97,11 @@ Options:
           Sinusoidal mapping: angular scale k (radians per largest tile)
           
           [default: 1]
+
+      --sinusoidal-angle <SINUSOIDAL_ANGLE>
+          Sinusoidal-angle mapping: direction in degrees (0 = X axis, 90 = Y axis)
+          
+          [default: 0]
 
       --subdivision-strategy <SUBDIVISION_STRATEGY>
           Subdivision strategy controlling how the subdivision probability varies across the screen: uniform (none), horizontal (left/right), radial (radius/radius-inv) or mirrored quadrants (symmetric-in/symmetric-out)

@@ -235,6 +235,126 @@ fn sinusoidal_parameters_change_the_warp() {
 }
 
 #[test]
+fn sinusoidal_angle_uses_the_projected_distance() {
+    let period = (1000usize, 800usize);
+    let (cx, cy) = (500.0, 400.0);
+    let f = 1.0 + 0.5 * (375.0_f64 / 250.0).sin();
+    assert!((f - 1.4987).abs() < 1e-3);
+
+    // Angle 0: distance is |dx|; y has no effect on the factor.
+    let p0 = SinusoidalProfile::with_angle(0.5, 1.0, 250, 0.0);
+    let (sx, sy, _) = p0.source(cx + 375.0, cy + 200.0, cx, cy, period);
+    assert!((sx - (500.0 + 375.0 * f)).abs() < 1e-9);
+    assert!((sy - (400.0 + 200.0 * f)).abs() < 1e-9);
+    // Opposite side uses the same (unsigned) distance.
+    let (sx, sy, _) = p0.source(cx - 375.0, cy + 200.0, cx, cy, period);
+    assert!((sx - (500.0 - 375.0 * f)).abs() < 1e-9);
+    assert!((sy - (400.0 + 200.0 * f)).abs() < 1e-9);
+    // On the perpendicular axis the factor is 1.
+    let (sx, sy, _) = p0.source(cx, cy + 300.0, cx, cy, period);
+    assert!((sx - 500.0).abs() < 1e-9);
+    assert!((sy - 700.0).abs() < 1e-9);
+
+    // Angle 90: distance is |dy|; x has no effect on the factor.
+    let p90 = SinusoidalProfile::with_angle(0.5, 1.0, 250, 90.0);
+    let (sx, sy, _) = p90.source(cx + 200.0, cy + 375.0, cx, cy, period);
+    assert!((sx - (500.0 + 200.0 * f)).abs() < 1e-9);
+    assert!((sy - (400.0 + 375.0 * f)).abs() < 1e-9);
+    let (sx, sy, _) = p90.source(cx + 300.0, cy, cx, cy, period);
+    assert!((sx - 800.0).abs() < 1e-9);
+    assert!((sy - 400.0).abs() < 1e-9);
+
+    // 45 degrees: distance is |(dx + dy) / sqrt(2)|.
+    let p45 = SinusoidalProfile::with_angle(0.5, 1.0, 250, 45.0);
+    let (dx, dy) = (300.0, 300.0);
+    let d = (dx + dy) / 2.0_f64.sqrt();
+    let f45 = 1.0 + 0.5 * (d / 250.0).sin();
+    let (sx, sy, _) = p45.source(cx + dx, cy + dy, cx, cy, period);
+    assert!((sx - (500.0 + dx * f45)).abs() < 1e-9);
+    assert!((sy - (400.0 + dy * f45)).abs() < 1e-9);
+    // Perpendicular to the 45 degree axis: projection 0 -> factor 1.
+    let (sx, sy, _) = p45.source(cx + 300.0, cy - 300.0, cx, cy, period);
+    assert!((sx - 800.0).abs() < 1e-9);
+    assert!((sy - 100.0).abs() < 1e-9);
+}
+
+#[test]
+fn sinusoidal_angle_mip_level_matches_the_jacobian() {
+    let p = SinusoidalProfile::with_angle(0.5, 1.0, 250, 30.0);
+    let period = (1000, 800);
+    let (cx, cy) = (500.0, 400.0);
+    let (sin, cos) = 30.0_f64.to_radians().sin_cos();
+    for (dx, dy) in [
+        (120.0f64, 0.0f64),
+        (0.0, 200.0),
+        (300.0, 200.0),
+        (-150.0, 350.0),
+        (600.0, -250.0),
+    ] {
+        let (_, _, level) = p.source(cx + dx, cy + dy, cx, cy, period);
+        let u = dx * cos + dy * sin;
+        let d = u.abs();
+        let sign = if u < 0.0 { -1.0 } else { 1.0 };
+        let (gx, gy) = (sign * cos, sign * sin);
+        let f = 1.0 + 0.5 * (d / 250.0).sin();
+        let df = 0.5 * (d / 250.0).cos() / 250.0;
+        let a = f + df * dx * gx;
+        let b = df * dx * gy;
+        let c = df * dy * gx;
+        let e = f + df * dy * gy;
+        let trace = a * a + b * b + c * c + e * e;
+        let det = a * e - b * c;
+        let disc = (trace * trace - 4.0 * det * det).max(0.0);
+        let lambda = 0.5 * (trace + disc.sqrt());
+        let expect = lambda.max(1.0).sqrt().log2() as f32;
+        assert!((level - expect).abs() < 1e-5, "({dx},{dy}): {level} vs {expect}");
+    }
+    // At the centre all offsets are zero, so the Jacobian is the identity.
+    let (_, _, level) = p.source(cx, cy, cx, cy, period);
+    assert_eq!(level, 0.0);
+}
+
+#[test]
+fn sinusoidal_angle_lut_is_continuous_and_parameters_change_the_warp() {
+    use crate::Mapping;
+    let base = Config {
+        mapping: Mapping::SinusoidalAngle,
+        sinusoidal_amplitude: 0.5,
+        sinusoidal_scale: 1.0,
+        sinusoidal_angle: 0.0,
+        ..Config::default()
+    };
+    let a = WarpLut::new(320, 240, (320, 240), base);
+    for j in 0..a.rows {
+        for i in 0..a.cols {
+            let at = j * a.cols + i;
+            assert!(a.sx[at].is_finite() && a.sy[at].is_finite());
+            assert!(a.level[at] >= 0.0 && a.level[at].is_finite());
+            if i + 1 < a.cols {
+                let dx = (a.sx[at + 1] - a.sx[at]).abs();
+                let dy = (a.sy[at + 1] - a.sy[at]).abs();
+                assert!(dx < 8.0 * 4.0 && dy < 8.0 * 4.0, "jump at {i},{j}: {dx},{dy}");
+            }
+        }
+    }
+    // Changing the angle changes the warp.
+    let rotated = WarpLut::new(
+        320,
+        240,
+        (320, 240),
+        Config { sinusoidal_angle: 90.0, ..base },
+    );
+    let at = (a.rows / 2 + 2) * a.cols + a.cols / 2 + 3;
+    assert!(
+        (rotated.sx[at] - a.sx[at]).abs() > 0.5 || (rotated.sy[at] - a.sy[at]).abs() > 0.5,
+        "angle did not change the warp"
+    );
+    // The centre stays 1:1 for every angle.
+    let center = (a.rows / 2) * a.cols + a.cols / 2;
+    assert!(a.level[center] < 0.05, "centre should be 1:1, got {}", a.level[center]);
+}
+
+#[test]
 fn warp_preserves_colors() {
     // A uniform, asymmetric color must come out unchanged: any channel
     // swap (R<->B) would turn 0x804020 into 0x204080.

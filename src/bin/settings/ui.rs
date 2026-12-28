@@ -73,12 +73,18 @@ pub fn show(
                             Mapping::Hyperbolic => "Hyperbolic",
                             Mapping::Gravity => "Gravity",
                             Mapping::Sinusoidal => "Sinusoidal",
+                            Mapping::SinusoidalAngle => "Sinusoidal-angle",
                         })
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut sel, Mapping::Linear, "Linear");
                             ui.selectable_value(&mut sel, Mapping::Hyperbolic, "Hyperbolic");
                             ui.selectable_value(&mut sel, Mapping::Gravity, "Gravity");
                             ui.selectable_value(&mut sel, Mapping::Sinusoidal, "Sinusoidal");
+                            ui.selectable_value(
+                                &mut sel,
+                                Mapping::SinusoidalAngle,
+                                "Sinusoidal-angle",
+                            );
                         });
                     if sel != settings.mapping {
                         settings.mapping = sel;
@@ -121,7 +127,11 @@ pub fn show(
                 }
 
                 // Sinusoidal mapping parameters ---------------------------------
-                if settings.mapping == Mapping::Sinusoidal {
+                let sinusoidal = matches!(
+                    settings.mapping,
+                    Mapping::Sinusoidal | Mapping::SinusoidalAngle
+                );
+                if sinusoidal {
                     if ui
                         .add(
                             egui::Slider::new(&mut settings.sinusoidal_amplitude, -1.0..=1.0)
@@ -138,6 +148,19 @@ pub fn show(
                                 .text("Scale (k)"),
                         )
                         .on_hover_text("Angular scale in radians per largest tile")
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                }
+                if settings.mapping == Mapping::SinusoidalAngle {
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut settings.sinusoidal_angle, 0.0..=360.0)
+                                .text("Angle")
+                                .suffix("°"),
+                        )
+                        .on_hover_text("Direction of the 1-D distance: 0° = X axis, 90° = Y axis")
                         .changed()
                     {
                         changed = true;

@@ -11,13 +11,15 @@ pub const DEFAULT_GRAVITY_SWIRL: f64 = 1.2;
 pub const DEFAULT_SINUSOIDAL_AMPLITUDE: f64 = 0.5;
 /// Default sinusoidal-mapping angular scale (radians per largest tile).
 pub const DEFAULT_SINUSOIDAL_SCALE: f64 = 1.0;
+/// Default sinusoidal-angle mapping direction, in degrees (0 = X axis).
+pub const DEFAULT_SINUSOIDAL_ANGLE: f64 = 0.0;
 
 /// How the planar pattern is mapped onto the screen.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize,
     clap::ValueEnum,
 )]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum Mapping {
     /// Straight Euclidean tiling (default).
     #[default]
@@ -31,6 +33,10 @@ pub enum Mapping {
     /// Sinusoidal radial ripple: coordinates are scaled about the screen
     /// centre by `1 + amplitude * sin(distance in tiles * scale)`.
     Sinusoidal,
+    /// One-dimensional sinusoidal ripple: like `Sinusoidal`, but the distance
+    /// is measured along the direction given by `sinusoidal_angle` (0 degrees
+    /// = X axis, 90 degrees = Y axis) instead of radially.
+    SinusoidalAngle,
 }
 
 impl Mapping {
@@ -38,7 +44,10 @@ impl Mapping {
     pub fn is_warped(self) -> bool {
         matches!(
             self,
-            Mapping::Hyperbolic | Mapping::Gravity | Mapping::Sinusoidal
+            Mapping::Hyperbolic
+                | Mapping::Gravity
+                | Mapping::Sinusoidal
+                | Mapping::SinusoidalAngle
         )
     }
 }
@@ -104,6 +113,8 @@ pub struct Config {
     pub sinusoidal_amplitude: f64,
     /// Sinusoidal mapping: angular scale k (radians per largest tile).
     pub sinusoidal_scale: f64,
+    /// Sinusoidal-angle mapping: direction in degrees (0 = X axis, 90 = Y axis).
+    pub sinusoidal_angle: f64,
 }
 
 impl Default for Config {
@@ -123,6 +134,7 @@ impl Default for Config {
             gravity_swirl: DEFAULT_GRAVITY_SWIRL,
             sinusoidal_amplitude: DEFAULT_SINUSOIDAL_AMPLITUDE,
             sinusoidal_scale: DEFAULT_SINUSOIDAL_SCALE,
+            sinusoidal_angle: DEFAULT_SINUSOIDAL_ANGLE,
         }
     }
 }

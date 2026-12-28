@@ -112,15 +112,25 @@ fn sinusoidal_parameters_round_trip_and_default() {
     assert_eq!(s.mapping, Mapping::Sinusoidal);
     assert_eq!(s.sinusoidal_amplitude, 0.5);
     assert_eq!(s.sinusoidal_scale, 1.0);
+    assert_eq!(s.sinusoidal_angle, 0.0);
+
+    let s: Settings = toml::from_str("mapping = \"sinusoidal-angle\"\n").unwrap();
+    assert_eq!(s.mapping, Mapping::SinusoidalAngle);
+    assert_eq!(s.sinusoidal_angle, 0.0);
 
     let mut s = Settings::default();
     s.sinusoidal_amplitude = -0.35;
     s.sinusoidal_scale = 2.5;
+    s.sinusoidal_angle = 135.0;
     let text = toml::to_string_pretty(&s).unwrap();
     let back: Settings = toml::from_str(&text).unwrap();
     assert_eq!(
-        (back.sinusoidal_amplitude, back.sinusoidal_scale),
-        (-0.35, 2.5)
+        (
+            back.sinusoidal_amplitude,
+            back.sinusoidal_scale,
+            back.sinusoidal_angle
+        ),
+        (-0.35, 2.5, 135.0)
     );
 }
 

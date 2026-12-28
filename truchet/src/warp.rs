@@ -25,6 +25,9 @@ pub(crate) const WARP_MIN_INTERVAL: std::time::Duration = std::time::Duration::f
 ///
 /// Sinusoidal: concentric radial scaling about the screen centre (see
 /// [`SinusoidalProfile`]).
+///
+/// Sinusoidal-angle: the same scaling, but with the distance measured along a
+/// single direction (see [`SinusoidalProfile::with_angle`]).
 pub(crate) struct WarpLut {
     pub(crate) step: usize,
     pub(crate) cols: usize,
@@ -55,8 +58,19 @@ impl WarpLut {
             cfg.gravity_swirl,
             w.min(h) as f64,
         );
-        let sinusoidal =
-            SinusoidalProfile::new(cfg.sinusoidal_amplitude, cfg.sinusoidal_scale, cfg.base);
+        let sinusoidal = match cfg.mapping {
+            Mapping::SinusoidalAngle => SinusoidalProfile::with_angle(
+                cfg.sinusoidal_amplitude,
+                cfg.sinusoidal_scale,
+                cfg.base,
+                cfg.sinusoidal_angle,
+            ),
+            _ => SinusoidalProfile::new(
+                cfg.sinusoidal_amplitude,
+                cfg.sinusoidal_scale,
+                cfg.base,
+            ),
+        };
 
         let mut sx = Vec::with_capacity(cols * rows);
         let mut sy = Vec::with_capacity(cols * rows);
@@ -68,7 +82,9 @@ impl WarpLut {
                 let (u, v, l) = match cfg.mapping {
                     Mapping::Hyperbolic => hyperbolic_source(x, y, cx, cy, radius, k, period),
                     Mapping::Gravity => gravity_source(x, y, cx, cy, radius, period, &gravity),
-                    Mapping::Sinusoidal => sinusoidal.source(x, y, cx, cy, period),
+                    Mapping::Sinusoidal | Mapping::SinusoidalAngle => {
+                        sinusoidal.source(x, y, cx, cy, period)
+                    }
                     // Linear never builds a LUT; keep it the identity.
                     Mapping::Linear => (x, y, 0.0),
                 };
@@ -230,18 +246,23 @@ fn gravity_source(
     )
 }
 
-/// Radial profile of the sinusoidal mapping.
+/// Profile of the sinusoidal mappings.
 ///
 /// The pattern is scaled about the screen centre by
 ///
 /// ```text
-/// f(r) = 1 + A * sin((r / b) * k)
+/// f(d) = 1 + A * sin((d / b) * k)
 /// ```
 ///
-/// where `r` is the distance from the screen centre in output pixels, `b` is
+/// where `d` is the distance from the screen centre in output pixels, `b` is
 /// the largest tile size (`Config::base`) so the phase advances by `k` radians
 /// per tile, `A` is the amplitude and `k` the angular scale. Source
-/// coordinates are `centre + (p - screen_centre) * f(r)`.
+/// coordinates are `centre + (p - screen_centre) * f(d)`.
+///
+/// For `Mapping::Sinusoidal` the distance is radial (`hypot(dx, dy)`), giving
+/// concentric rings. For `Mapping::SinusoidalAngle` it is one-dimensional:
+/// the absolute projection of `(dx, dy)` onto the direction given by
+/// `angle` (0 = X axis, 90 = Y axis), giving parallel bands.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SinusoidalProfile {
     /// Amplitude `A`, clamped to `-1..=1`.
@@ -250,33 +271,75 @@ pub(crate) struct SinusoidalProfile {
     pub(crate) scale: f64,
     /// Largest tile size in pixels (phase is measured in tiles).
     pub(crate) base: f64,
+    /// Direction of the 1-D distance in radians; `None` for the radial
+    /// mapping.
+    pub(crate) angle: Option<f64>,
 }
 
 impl SinusoidalProfile {
+    /// Radial (`sinusoidal`) profile.
     pub(crate) fn new(amplitude: f64, scale: f64, base: usize) -> Self {
         Self {
             amplitude: amplitude.clamp(-1.0, 1.0),
             scale: scale.clamp(0.0, 100.0),
             base: base.max(1) as f64,
+            angle: None,
         }
     }
 
-    /// `f(r) = 1 + A * sin((r / base) * scale)` at radius `r` (pixels).
-    pub(crate) fn factor_at(&self, r: f64) -> f64 {
-        1.0 + self.amplitude * ((r / self.base) * self.scale).sin()
+    /// One-dimensional (`sinusoidal-angle`) profile; `angle_deg` is measured
+    /// from the X axis (0 = X distance, 90 = Y distance).
+    pub(crate) fn with_angle(
+        amplitude: f64,
+        scale: f64,
+        base: usize,
+        angle_deg: f64,
+    ) -> Self {
+        Self {
+            angle: Some(angle_deg.to_radians()),
+            ..Self::new(amplitude, scale, base)
+        }
     }
 
-    /// `df/dr` at radius `r` (pixels).
-    fn derivative_at(&self, r: f64) -> f64 {
-        self.amplitude * ((r / self.base) * self.scale).cos() * self.scale / self.base
+    /// `f(d) = 1 + A * sin((d / base) * scale)` at distance `d` (pixels).
+    pub(crate) fn factor_at(&self, d: f64) -> f64 {
+        1.0 + self.amplitude * ((d / self.base) * self.scale).sin()
+    }
+
+    /// `df/dd` at distance `d` (pixels).
+    fn derivative_at(&self, d: f64) -> f64 {
+        self.amplitude * ((d / self.base) * self.scale).cos() * self.scale / self.base
+    }
+
+    /// The distance used for the sine argument, and its unit gradient with
+    /// respect to `(dx, dy)`.
+    fn distance(&self, dx: f64, dy: f64) -> (f64, f64, f64) {
+        match self.angle {
+            None => {
+                let r = (dx * dx + dy * dy).sqrt();
+                if r > 0.0 {
+                    (r, dx / r, dy / r)
+                } else {
+                    (0.0, 0.0, 0.0)
+                }
+            }
+            Some(angle) => {
+                let (sin, cos) = angle.sin_cos();
+                let u = dx * cos + dy * sin;
+                let sign = if u < 0.0 { -1.0 } else { 1.0 };
+                (u.abs(), sign * cos, sign * sin)
+            }
+        }
     }
 
     /// Map an output pixel to source coordinates.
     ///
-    /// Returns `(source_x, source_y, mip_level)`. The Jacobian in the
-    /// radial/tangential basis is diagonal with eigenvalues `f + r*f'`
-    /// (radial) and `f` (tangential); the larger absolute value sets the mip
-    /// level.
+    /// Returns `(source_x, source_y, mip_level)`. With `F(p) = p * f(d)` and
+    /// `g` the unit gradient of `d`, the Jacobian is
+    /// `J = f * I + f' * p * g^T`; its largest singular value sets the mip
+    /// level. (For the radial mapping `J` is symmetric with eigenvalues `f`
+    /// and `f + r*f'`; for the 1-D mapping it is generally not symmetric, so
+    /// the singular value is computed from `J^T J`.)
     pub(crate) fn source(
         &self,
         x: f64,
@@ -287,11 +350,21 @@ impl SinusoidalProfile {
     ) -> (f64, f64, f32) {
         let dx = x - cx;
         let dy = y - cy;
-        let r = (dx * dx + dy * dy).sqrt();
-        let f = self.factor_at(r);
-        let radial = f + r * self.derivative_at(r);
-        let lambda = f.abs().max(radial.abs());
-        let level = lambda.max(1.0).log2() as f32;
+        let (d, gx, gy) = self.distance(dx, dy);
+        let f = self.factor_at(d);
+        let df = self.derivative_at(d);
+
+        // J = [[a, b], [c, e]]
+        let a = f + df * dx * gx;
+        let b = df * dx * gy;
+        let c = df * dy * gx;
+        let e = f + df * dy * gy;
+        // Largest singular value squared = largest eigenvalue of J^T J.
+        let trace = a * a + b * b + c * c + e * e;
+        let det = a * e - b * c;
+        let disc = (trace * trace - 4.0 * det * det).max(0.0);
+        let lambda = 0.5 * (trace + disc.sqrt());
+        let level = lambda.max(1.0).sqrt().log2() as f32;
 
         // Coordinates stay *unwrapped* (see `hyperbolic_source`); sampling
         // wraps at the end. The pattern centre is the torus centre.
