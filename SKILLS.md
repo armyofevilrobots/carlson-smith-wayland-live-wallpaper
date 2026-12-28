@@ -64,7 +64,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   Modules: `config` (`Config`, `Mapping`, `SubdivisionStrategy`, defaults, `subdivision_factor`), `motifs` (the 15
   Figure 7 matchings, names/groups, arc geometry and `tile_polygons`), `rng` (`Rng`, `MotifPicker`),
   `raster` (`Rect`, `Clip`, scanline `fill`, downsampling, shm conversion), `tiles` (`TileState`, mirror flags,
-  `draw_tile*`), `warp` (`WarpLut`, hyperbolic/gravity maps, `WarpMips`, `warp_image`), `pattern` (`Pattern`),
+  `draw_tile*`), `warp` (`WarpLut`, hyperbolic/gravity/sinusoidal maps, `WarpMips`, `warp_image`), `pattern` (`Pattern`),
   `media` (`render_with`, `tile_shm`, `render_mosaic`, `sheet`) and `tests/` grouped by module.
   `carlson_wallpaper::truchet::*` still resolves through the re-export, and `carlson_wallpaper::settings`
   re-exports `Config`/`Mapping`/`SubdivisionStrategy`/`CARLSON_MOTIF*` for compatibility.
@@ -136,6 +136,14 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   `√(1+C²/r⁴)` outside it), with `C = depth·r_t²`, wound by `Omega(r) = swirl·r_t²/(r²+r_t²)`. rho is a
   4096-sample 1-D table built per warp; theta uses atan2. Mip level = largest singular value of the polar
   Jacobian `[[rho', 0], [rho·Omega', rho/r]]` (the `/r` matters: per pixel, not per radian).
+- Sinusoidal mapping (`--mapping sinusoidal`, config `mapping`; parameters `sinusoidal_amplitude` (-1..=1, default
+  0.5) and `sinusoidal_scale` (k, radians per largest tile, default 1.0)): scales offsets from the screen centre about
+  the torus centre by `f(r) = 1 + A·sin((r / base)·k)`, where `r` is the pixel distance from the screen centre and
+  `base` is the largest tile size (`Config::base`): `source = (period/2) + (p - screen_centre)·f(r)`. Coordinates stay
+  unwrapped (wrap at sampling). Mip level from the Jacobian's singular values `|f|` (tangential) and `|f + r·f'|`
+  (radial). Example with base 250, A 0.5, k 1.0 and the screen centre on a tile boundary: factor 1.0 at the centre,
+  1.4987 at the second tile's centre (1.5 tiles out), 1.0706 at the outside edge of the third (3 tiles out).
+  With negative amplitude the magnified/compressed rings swap; amplitude ±1 can collapse a ring to the centre.
 - Subdivision strategies `symmetric-in`/`symmetric-out` (`SubdivisionStrategy::is_symmetric`): the tile grid is rounded
   up to an even tile count in each direction and centred on the screen (`Pattern::view`), so the mirror axes run
   through the screen centre. Only the top-left quarter is generated; `mirror_quarter` builds the other three quarters

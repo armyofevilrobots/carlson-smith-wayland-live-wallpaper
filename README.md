@@ -62,12 +62,13 @@ Options:
           [default: 1080]
 
       --mapping <MAPPING>
-          How the pattern is mapped onto the screen: linear, hyperbolic or gravity
+          How the pattern is mapped onto the screen: linear, hyperbolic, gravity or sinusoidal
 
           Possible values:
           - linear:     Straight Euclidean tiling (default)
           - hyperbolic: Conformal hyperbolic warp: cells shrink toward two opposite ideal points, like hyperbolic graph paper in the Poincare disk
           - gravity:    Gravity-well warp: the pattern is stretched along the surface of a 1/R potential funnel and wound around it by an orbital swirl
+          - sinusoidal: Sinusoidal radial ripple: coordinates are scaled about the screen centre by `1 + amplitude * sin(distance in tiles * scale)`
           
           [default: linear]
 
@@ -85,6 +86,16 @@ Options:
           Gravity mapping: swirl angle at the well centre, in radians
           
           [default: 1.2]
+
+      --sinusoidal-amplitude <SINUSOIDAL_AMPLITUDE>
+          Sinusoidal mapping: amplitude of the coordinate scaling (-1.0 to 1.0)
+          
+          [default: 0.5]
+
+      --sinusoidal-scale <SINUSOIDAL_SCALE>
+          Sinusoidal mapping: angular scale k (radians per largest tile)
+          
+          [default: 1]
 
       --subdivision-strategy <SUBDIVISION_STRATEGY>
           Subdivision strategy controlling how the subdivision probability varies across the screen: uniform (none), horizontal (left/right), radial (radius/radius-inv) or mirrored quadrants (symmetric-in/symmetric-out)

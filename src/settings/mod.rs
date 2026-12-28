@@ -118,6 +118,12 @@ pub struct Settings {
     /// Gravity mapping: swirl angle at the well centre (radians).
     #[serde(default = "default_gravity_swirl")]
     pub gravity_swirl: f64,
+    /// Sinusoidal mapping: amplitude of the coordinate scaling (-1..=1).
+    #[serde(default = "default_sinusoidal_amplitude")]
+    pub sinusoidal_amplitude: f64,
+    /// Sinusoidal mapping: angular scale k (radians per largest tile).
+    #[serde(default = "default_sinusoidal_scale")]
+    pub sinusoidal_scale: f64,
     #[serde(default = "default_probability")]
     pub probability: f64,
     #[serde(default = "default_tile_size")]
@@ -196,6 +202,12 @@ fn default_gravity_depth() -> f64 {
 fn default_gravity_swirl() -> f64 {
     truchet::config::DEFAULT_GRAVITY_SWIRL
 }
+fn default_sinusoidal_amplitude() -> f64 {
+    truchet::config::DEFAULT_SINUSOIDAL_AMPLITUDE
+}
+fn default_sinusoidal_scale() -> f64 {
+    truchet::config::DEFAULT_SINUSOIDAL_SCALE
+}
 
 /// Parse a duration like `30s`, `500ms`, `2m` (or a bare number of seconds)
 /// into seconds.
@@ -230,6 +242,8 @@ impl Default for Settings {
             gravity_radius: default_gravity_radius(),
             gravity_depth: default_gravity_depth(),
             gravity_swirl: default_gravity_swirl(),
+            sinusoidal_amplitude: default_sinusoidal_amplitude(),
+            sinusoidal_scale: default_sinusoidal_scale(),
             probability: default_probability(),
             tile_size: default_tile_size(),
             passes: default_passes(),
@@ -370,6 +384,8 @@ impl Settings {
             gravity_radius: self.gravity_radius,
             gravity_depth: self.gravity_depth,
             gravity_swirl: self.gravity_swirl,
+            sinusoidal_amplitude: self.sinusoidal_amplitude,
+            sinusoidal_scale: self.sinusoidal_scale,
         })
     }
 }

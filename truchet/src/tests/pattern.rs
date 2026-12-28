@@ -163,6 +163,14 @@ fn profile_gravity_pipeline() {
     profile_warp(crate::Mapping::Gravity);
 }
 
+/// Timing probe for the sinusoidal pipeline (run manually with --ignored
+/// --nocapture to profile).
+#[test]
+#[ignore]
+fn profile_sinusoidal_pipeline() {
+    profile_warp(crate::Mapping::Sinusoidal);
+}
+
 fn profile_warp(mapping: crate::Mapping) {
     use std::time::Instant;
     let (w, h) = (5120, 1440);
@@ -279,6 +287,48 @@ fn gravity_warp_fills_the_screen() {
     let colors: std::collections::HashSet<[u8; 3]> =
         out.chunks_exact(4).map(|px| [px[0], px[1], px[2]]).collect();
     assert!(colors.len() > 2);
+}
+
+#[test]
+fn sinusoidal_warp_fills_the_screen() {
+    use crate::{Mapping, SubdivisionStrategy};
+    for strategy in [SubdivisionStrategy::None, SubdivisionStrategy::SymmetricIn] {
+        let cfg = Config {
+            mapping: Mapping::Sinusoidal,
+            subdivision_strategy: strategy,
+            ..Config::default()
+        };
+        let pattern = Pattern::new(320, 240, cfg);
+        let out = pattern.downsample_full();
+        assert_eq!(out.len(), 320 * 240 * 4);
+        // Every pixel is opaque.
+        assert!(out.chunks_exact(4).all(|px| px[3] == 0xFF));
+        // Not a flat color (the pattern is actually visible).
+        let colors: std::collections::HashSet<[u8; 3]> =
+            out.chunks_exact(4).map(|px| [px[0], px[1], px[2]]).collect();
+        assert!(colors.len() > 2);
+    }
+}
+
+#[test]
+fn sinusoidal_warp_refreshes_after_animation() {
+    use crate::Mapping;
+    let cfg = Config {
+        mapping: Mapping::Sinusoidal,
+        base: 64,
+        passes: 2,
+        probability: 0.9,
+        ..Config::default()
+    };
+    let (w, h) = (320, 240);
+    let mut p = Pattern::new(w, h, cfg);
+    let before = p.downsample_full();
+    std::thread::sleep(crate::warp::WARP_MIN_INTERVAL + std::time::Duration::from_millis(20));
+    let rects = p.rotate(10);
+    assert_eq!(rects.len(), 1, "a warp refresh damages the whole canvas");
+    assert_eq!((rects[0].x, rects[0].y, rects[0].w, rects[0].h), (0, 0, w, h));
+    let after = p.downsample_full();
+    assert_ne!(before, after, "the warped image should change after tiles rotated");
 }
 
 fn assert_mirrored(out: &[u8], w: usize, h: usize, label: &str) {

@@ -107,6 +107,24 @@ fn show_settings_on_bg_click_and_show_taskbar_icon_default_true_and_round_trip()
 }
 
 #[test]
+fn sinusoidal_parameters_round_trip_and_default() {
+    let s: Settings = toml::from_str("mapping = \"sinusoidal\"\n").unwrap();
+    assert_eq!(s.mapping, Mapping::Sinusoidal);
+    assert_eq!(s.sinusoidal_amplitude, 0.5);
+    assert_eq!(s.sinusoidal_scale, 1.0);
+
+    let mut s = Settings::default();
+    s.sinusoidal_amplitude = -0.35;
+    s.sinusoidal_scale = 2.5;
+    let text = toml::to_string_pretty(&s).unwrap();
+    let back: Settings = toml::from_str(&text).unwrap();
+    assert_eq!(
+        (back.sinusoidal_amplitude, back.sinusoidal_scale),
+        (-0.35, 2.5)
+    );
+}
+
+#[test]
 fn old_position_fields_are_ignored_gracefully() {
     let s: Settings =
         toml::from_str("[gui]\nlast_output = \"DP-1\"\n\n[gui.positions]\nDP-1 = [1.0, 2.0]\n")

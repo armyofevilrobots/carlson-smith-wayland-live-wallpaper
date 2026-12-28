@@ -77,7 +77,7 @@ pub struct Args {
     #[arg(long, default_value_t = 1080)]
     pub height: usize,
 
-    /// How the pattern is mapped onto the screen: linear, hyperbolic or gravity.
+    /// How the pattern is mapped onto the screen: linear, hyperbolic, gravity or sinusoidal.
     #[arg(long, value_enum, default_value_t = crate::settings::Mapping::Linear)]
     pub mapping: crate::settings::Mapping,
 
@@ -92,6 +92,14 @@ pub struct Args {
     /// Gravity mapping: swirl angle at the well centre, in radians.
     #[arg(long, default_value_t = 1.2)]
     pub gravity_swirl: f64,
+
+    /// Sinusoidal mapping: amplitude of the coordinate scaling (-1.0 to 1.0).
+    #[arg(long, default_value_t = 0.5)]
+    pub sinusoidal_amplitude: f64,
+
+    /// Sinusoidal mapping: angular scale k (radians per largest tile).
+    #[arg(long, default_value_t = 1.0)]
+    pub sinusoidal_scale: f64,
 
     /// Subdivision strategy controlling how the subdivision probability varies across the
     /// screen: uniform (none), horizontal (left/right), radial (radius/radius-inv) or
@@ -270,6 +278,12 @@ impl Args {
         }
         if explicit("gravity_swirl") {
             s.gravity_swirl = self.gravity_swirl;
+        }
+        if explicit("sinusoidal_amplitude") {
+            s.sinusoidal_amplitude = self.sinusoidal_amplitude;
+        }
+        if explicit("sinusoidal_scale") {
+            s.sinusoidal_scale = self.sinusoidal_scale;
         }
         if explicit("subdivision_strategy") {
             s.subdivision_strategy = subdivision_strategy_name(self.subdivision_strategy.into());
@@ -454,6 +468,26 @@ mod tests {
             !s.show_settings_on_bg_click,
             "CLI default must not clobber config"
         );
+    }
+
+    #[test]
+    fn sinusoidal_args_override_only_when_explicit() {
+        let mut s = Settings::default();
+        s.sinusoidal_amplitude = 0.25;
+        s.sinusoidal_scale = 3.0;
+        let matches =
+            Args::command().get_matches_from(["prog", "--sinusoidal-amplitude", "0.75"]);
+        let args = Args::from_arg_matches(&matches).unwrap();
+        args.apply_cli(&mut s, &matches);
+        assert_eq!(s.sinusoidal_amplitude, 0.75);
+        assert_eq!(s.sinusoidal_scale, 3.0, "CLI default must not clobber config");
+
+        let args = Args::parse_from(["prog"]);
+        assert_eq!(args.sinusoidal_amplitude, 0.5);
+        assert_eq!(args.sinusoidal_scale, 1.0);
+
+        let args = Args::parse_from(["prog", "--mapping", "sinusoidal"]);
+        assert_eq!(args.mapping, crate::settings::Mapping::Sinusoidal);
     }
 
     #[test]

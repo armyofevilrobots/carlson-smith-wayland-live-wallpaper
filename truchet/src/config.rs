@@ -7,6 +7,10 @@ pub const DEFAULT_GRAVITY_RADIUS: f64 = 0.2;
 pub const DEFAULT_GRAVITY_DEPTH: f64 = 3.0;
 /// Default gravity-well swirl at the well centre (radians).
 pub const DEFAULT_GRAVITY_SWIRL: f64 = 1.2;
+/// Default sinusoidal-mapping amplitude of the coordinate scaling.
+pub const DEFAULT_SINUSOIDAL_AMPLITUDE: f64 = 0.5;
+/// Default sinusoidal-mapping angular scale (radians per largest tile).
+pub const DEFAULT_SINUSOIDAL_SCALE: f64 = 1.0;
 
 /// How the planar pattern is mapped onto the screen.
 #[derive(
@@ -24,12 +28,18 @@ pub enum Mapping {
     /// Gravity-well warp: the pattern is stretched along the surface of a
     /// 1/R potential funnel and wound around it by an orbital swirl.
     Gravity,
+    /// Sinusoidal radial ripple: coordinates are scaled about the screen
+    /// centre by `1 + amplitude * sin(distance in tiles * scale)`.
+    Sinusoidal,
 }
 
 impl Mapping {
     /// Whether this mapping warps the pattern through a sampling LUT.
     pub fn is_warped(self) -> bool {
-        matches!(self, Mapping::Hyperbolic | Mapping::Gravity)
+        matches!(
+            self,
+            Mapping::Hyperbolic | Mapping::Gravity | Mapping::Sinusoidal
+        )
     }
 }
 
@@ -90,6 +100,10 @@ pub struct Config {
     pub gravity_depth: f64,
     /// Gravity mapping: swirl angle at the well centre (radians).
     pub gravity_swirl: f64,
+    /// Sinusoidal mapping: amplitude of the coordinate scaling (-1..=1).
+    pub sinusoidal_amplitude: f64,
+    /// Sinusoidal mapping: angular scale k (radians per largest tile).
+    pub sinusoidal_scale: f64,
 }
 
 impl Default for Config {
@@ -107,6 +121,8 @@ impl Default for Config {
             gravity_radius: DEFAULT_GRAVITY_RADIUS,
             gravity_depth: DEFAULT_GRAVITY_DEPTH,
             gravity_swirl: DEFAULT_GRAVITY_SWIRL,
+            sinusoidal_amplitude: DEFAULT_SINUSOIDAL_AMPLITUDE,
+            sinusoidal_scale: DEFAULT_SINUSOIDAL_SCALE,
         }
     }
 }

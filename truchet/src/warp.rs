@@ -1,5 +1,5 @@
-//! Screen warps for the pattern: the sampling LUT, the hyperbolic and
-//! gravity-well coordinate maps, the box-filtered mip chain and the
+//! Screen warps for the pattern: the sampling LUT, the hyperbolic, gravity-well
+//! and sinusoidal coordinate maps, the box-filtered mip chain and the
 //! per-pixel warp pass.
 
 use crate::config::{Config, Mapping};
@@ -22,6 +22,9 @@ pub(crate) const WARP_MIN_INTERVAL: std::time::Duration = std::time::Duration::f
 ///
 /// Gravity: the arc-length map of a `1/R` potential funnel (see
 /// [`GravityProfile`]).
+///
+/// Sinusoidal: concentric radial scaling about the screen centre (see
+/// [`SinusoidalProfile`]).
 pub(crate) struct WarpLut {
     pub(crate) step: usize,
     pub(crate) cols: usize,
@@ -52,6 +55,8 @@ impl WarpLut {
             cfg.gravity_swirl,
             w.min(h) as f64,
         );
+        let sinusoidal =
+            SinusoidalProfile::new(cfg.sinusoidal_amplitude, cfg.sinusoidal_scale, cfg.base);
 
         let mut sx = Vec::with_capacity(cols * rows);
         let mut sy = Vec::with_capacity(cols * rows);
@@ -63,6 +68,7 @@ impl WarpLut {
                 let (u, v, l) = match cfg.mapping {
                     Mapping::Hyperbolic => hyperbolic_source(x, y, cx, cy, radius, k, period),
                     Mapping::Gravity => gravity_source(x, y, cx, cy, radius, period, &gravity),
+                    Mapping::Sinusoidal => sinusoidal.source(x, y, cx, cy, period),
                     // Linear never builds a LUT; keep it the identity.
                     Mapping::Linear => (x, y, 0.0),
                 };
@@ -222,6 +228,79 @@ fn gravity_source(
         period.1 as f64 / 2.0 + rho * sin,
         level,
     )
+}
+
+/// Radial profile of the sinusoidal mapping.
+///
+/// The pattern is scaled about the screen centre by
+///
+/// ```text
+/// f(r) = 1 + A * sin((r / b) * k)
+/// ```
+///
+/// where `r` is the distance from the screen centre in output pixels, `b` is
+/// the largest tile size (`Config::base`) so the phase advances by `k` radians
+/// per tile, `A` is the amplitude and `k` the angular scale. Source
+/// coordinates are `centre + (p - screen_centre) * f(r)`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SinusoidalProfile {
+    /// Amplitude `A`, clamped to `-1..=1`.
+    pub(crate) amplitude: f64,
+    /// Angular scale `k`, in radians per largest tile.
+    pub(crate) scale: f64,
+    /// Largest tile size in pixels (phase is measured in tiles).
+    pub(crate) base: f64,
+}
+
+impl SinusoidalProfile {
+    pub(crate) fn new(amplitude: f64, scale: f64, base: usize) -> Self {
+        Self {
+            amplitude: amplitude.clamp(-1.0, 1.0),
+            scale: scale.clamp(0.0, 100.0),
+            base: base.max(1) as f64,
+        }
+    }
+
+    /// `f(r) = 1 + A * sin((r / base) * scale)` at radius `r` (pixels).
+    pub(crate) fn factor_at(&self, r: f64) -> f64 {
+        1.0 + self.amplitude * ((r / self.base) * self.scale).sin()
+    }
+
+    /// `df/dr` at radius `r` (pixels).
+    fn derivative_at(&self, r: f64) -> f64 {
+        self.amplitude * ((r / self.base) * self.scale).cos() * self.scale / self.base
+    }
+
+    /// Map an output pixel to source coordinates.
+    ///
+    /// Returns `(source_x, source_y, mip_level)`. The Jacobian in the
+    /// radial/tangential basis is diagonal with eigenvalues `f + r*f'`
+    /// (radial) and `f` (tangential); the larger absolute value sets the mip
+    /// level.
+    pub(crate) fn source(
+        &self,
+        x: f64,
+        y: f64,
+        cx: f64,
+        cy: f64,
+        period: (usize, usize),
+    ) -> (f64, f64, f32) {
+        let dx = x - cx;
+        let dy = y - cy;
+        let r = (dx * dx + dy * dy).sqrt();
+        let f = self.factor_at(r);
+        let radial = f + r * self.derivative_at(r);
+        let lambda = f.abs().max(radial.abs());
+        let level = lambda.max(1.0).log2() as f32;
+
+        // Coordinates stay *unwrapped* (see `hyperbolic_source`); sampling
+        // wraps at the end. The pattern centre is the torus centre.
+        (
+            period.0 as f64 / 2.0 + dx * f,
+            period.1 as f64 / 2.0 + dy * f,
+            level,
+        )
+    }
 }
 
 /// Box-filtered mip chain of the output-resolution pattern, used so that

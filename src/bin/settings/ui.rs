@@ -72,11 +72,13 @@ pub fn show(
                             Mapping::Linear => "Linear",
                             Mapping::Hyperbolic => "Hyperbolic",
                             Mapping::Gravity => "Gravity",
+                            Mapping::Sinusoidal => "Sinusoidal",
                         })
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut sel, Mapping::Linear, "Linear");
                             ui.selectable_value(&mut sel, Mapping::Hyperbolic, "Hyperbolic");
                             ui.selectable_value(&mut sel, Mapping::Gravity, "Gravity");
+                            ui.selectable_value(&mut sel, Mapping::Sinusoidal, "Sinusoidal");
                         });
                     if sel != settings.mapping {
                         settings.mapping = sel;
@@ -112,6 +114,30 @@ pub fn show(
                                 .text("Swirl"),
                         )
                         .on_hover_text("Orbital winding at the well centre, in radians")
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                }
+
+                // Sinusoidal mapping parameters ---------------------------------
+                if settings.mapping == Mapping::Sinusoidal {
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut settings.sinusoidal_amplitude, -1.0..=1.0)
+                                .text("Amplitude"),
+                        )
+                        .on_hover_text("Amplitude of the coordinate scaling: 1 + amplitude * sin(distance in tiles * scale)")
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut settings.sinusoidal_scale, 0.0..=10.0)
+                                .text("Scale (k)"),
+                        )
+                        .on_hover_text("Angular scale in radians per largest tile")
                         .changed()
                     {
                         changed = true;
