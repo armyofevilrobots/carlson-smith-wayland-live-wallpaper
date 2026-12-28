@@ -4,6 +4,17 @@ Looks great with DMS/DUX+niri, but will work on hyprland/sway/etc.
 ## TL;DR:
 Animated wallpaper for Wayland/Niri/etc. Displays Carlson-Smith truchets with a variety of scales and themes. Includes a GUI for configuration. Can intelligently match the closest theme to Dux's theme settings. Also includes freedesktop application files and icons for easy use.
 
+## Mappings
+Choose with `--mapping` (or the Mapping dropdown in the Settings GUI). The same pattern under each screen mapping:
+
+<a href="media/mapping-linear.png?raw=1"><img src="media/mapping-linear.png" alt="Linear" width="256"></a> <a href="media/mapping-hyperbolic.png?raw=1"><img src="media/mapping-hyperbolic.png" alt="Hyperbolic" width="256"></a> <a href="media/mapping-gravity.png?raw=1"><img src="media/mapping-gravity.png" alt="Gravity" width="256"></a> <a href="media/mapping-sinusoidal.png?raw=1"><img src="media/mapping-sinusoidal.png" alt="Sinusoidal" width="256"></a> <a href="media/mapping-sinusoidal-angle.png?raw=1"><img src="media/mapping-sinusoidal-angle.png" alt="Sinusoidal-angle (45°)" width="256"></a>
+
+- **Linear** (default) — straight Euclidean tiling.
+- **Hyperbolic** — conformal hyperbolic warp; cells shrink toward two opposite ideal points, like hyperbolic graph paper in the Poincaré disk.
+- **Gravity** — gravity-well warp; the pattern is stretched along the surface of a `1/R` potential funnel and wound around it by an orbital swirl (`--gravity-radius`, `--gravity-depth`, `--gravity-swirl`).
+- **Sinusoidal** — radial ripple; coordinates are scaled about the screen centre by `1 + amplitude · sin(distance in tiles · scale)` (`--sinusoidal-amplitude`, `--sinusoidal-scale`).
+- **Sinusoidal-angle** — one-dimensional ripple along `--sinusoidal-angle` degrees (0° = X axis, 90° = Y axis; the preview uses 45°), otherwise the same as Sinusoidal.
+
 ## Available Themes
 #### Yes, there are a lot. I'm sorry for your scroll finger. It's a long trip to the install docs.
 

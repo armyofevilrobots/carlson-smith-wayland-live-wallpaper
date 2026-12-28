@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""Regenerate media/animated.gif and all media/screen-*.gif theme screenshots.
+"""Regenerate the media/ previews: animated.gif, the theme screenshots and the
+mapping previews.
 
 Each theme screenshot is an animated, seamless ping-pong loop (forward then
 backward, so the last frame is adjacent to the first): the truchet pattern
 animates behind the egui Settings UI, which is composited on top by
 examples/theme_shot and labeled with the theme name.
 
-Usage: python3 tools/gen_media.py
+Each mapping preview is a static, captioned 1024x576 frame of the same pattern
+under one `--mapping` value (`media/mapping-<name>.png`).
+
+Usage: python3 tools/gen_media.py [mappings]
 """
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -29,6 +34,16 @@ SHOT_FRAMES = 8
 SHOT_MS = 120
 # One palette for all frames (no per-frame flicker), no dithering (small files).
 SHOT_COLORS = 64
+
+# Static mapping preview tiles: (CLI mapping name, caption, extra CLI args).
+MAPPING_W, MAPPING_H = 1024, 576
+MAPPINGS = [
+    ("linear", "Linear", []),
+    ("hyperbolic", "Hyperbolic", []),
+    ("gravity", "Gravity", []),
+    ("sinusoidal", "Sinusoidal", []),
+    ("sinusoidal-angle", "Sinusoidal-angle (45°)", ["--sinusoidal-angle", "45"]),
+]
 
 GIF_W, GIF_H, GIF_FRAMES = 800, 600, 50
 
@@ -152,7 +167,39 @@ def gen_theme_shot(theme: str) -> None:
     frames_dir.rmdir()
 
 
+def gen_mapping_tiles() -> None:
+    """Render one captioned preview per screen mapping into media/mapping-<name>.png."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as cfg_dir:
+        # Ignore the user's config.toml so the previews only use these args.
+        env = dict(os.environ, XDG_CONFIG_HOME=cfg_dir)
+        for name, label, extra in MAPPINGS:
+            out = MEDIA / f"mapping-{name}.png"
+            cmd = [
+                str(BIN / "carlson-smith-wayland-live-wallpaper"),
+                "--dump", str(out),
+                "--width", str(MAPPING_W),
+                "--height", str(MAPPING_H),
+                "--mapping", name,
+                "--tile-size", "128",
+                "--passes", "3",
+                "--probability", "0.8",
+                "--subdivision-strategy", "symmetric-in",
+                "--exclude", "+",
+                "--theme", "gruvbox-dark",
+                *extra,
+            ]
+            subprocess.run(cmd, check=True, cwd=REPO, env=env, stdout=subprocess.DEVNULL)
+            img = draw_label(Image.open(out).convert("RGB"), label)
+            img.save(out, optimize=True)
+            print(f"wrote {out}")
+
+
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == "mappings":
+        gen_mapping_tiles()
+        return
     names = theme_names()
     print(f"{len(names)} themes")
     gen_gif("#2e3440", "#3b4252")  # nord-dark
@@ -160,6 +207,7 @@ def main() -> None:
         gen_theme_shot(theme)
         if i % 20 == 0:
             print(f"  {i}/{len(names)}")
+    gen_mapping_tiles()
     print(f"wrote {len(names)} theme screenshots in {MEDIA}")
 
 
