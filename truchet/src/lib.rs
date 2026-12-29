@@ -76,6 +76,10 @@ pub use raster::Rect;
 /// Supersampling factor for antialiasing.
 pub(crate) const SS: usize = 2;
 
+/// Supersampling factor used for tile rendering and torus source images
+/// (public mirror of `SS`, for GPU texture uploads).
+pub const SUPERSAMPLE: usize = SS;
+
 /// A point in tile or canvas coordinates.
 pub(crate) type Pt = (f64, f64);
 

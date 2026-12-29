@@ -25,7 +25,7 @@ use wayland_client::{globals::registry_queue_init, Connection};
 
 use carlson_wallpaper::app::args::Args;
 use carlson_wallpaper::app::timerfd::{drain_timerfd, make_poll_timerfd, make_timerfd};
-use carlson_wallpaper::app::{App, AppAnimation, AppSettings};
+use carlson_wallpaper::app::{gpu::GpuRenderer, App, AppAnimation, AppSettings};
 use carlson_wallpaper::integration::dbus::GuiCommand;
 use carlson_wallpaper::settings::{ScheduleType, Settings};
 use carlson_wallpaper::{gui_manager, integration, png, truchet};
@@ -134,6 +134,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     integration::dbus::spawn_service(gui_tx.clone(), shared.clone());
     let tray = integration::tray::spawn_tray(gui_tx.clone(), settings.show_taskbar_icon);
 
+    // Try the wgpu renderer; fall back to the CPU/shm path if unavailable.
+    let gpu = match GpuRenderer::new(&connection) {
+        Ok(gpu) => Some(gpu),
+        Err(e) => {
+            eprintln!("warning: wgpu renderer unavailable, using CPU rendering: {e}");
+            None
+        }
+    };
+
     // Display/system sleep monitoring: signals from dms (`ActiveChanged`) and
     // logind (`PrepareForSleep`) are delivered to the main loop via an eventfd.
     let (power_tx, power_rx) = std::sync::mpsc::channel::<bool>();
@@ -156,6 +165,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         shared,
         gui_tx,
         tray,
+        gpu,
     )?;
 
     // Initial roundtrip so outputs/layer surfaces are created before we enter

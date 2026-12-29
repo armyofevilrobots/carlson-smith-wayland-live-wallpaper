@@ -152,7 +152,7 @@ fn hyperbolic_source(x: f64, y: f64, cx: f64, cy: f64, radius: f64, k: f64, peri
 ///
 /// which is exactly `sqrt(1 + C^2/r^4)` outside the throat. `rho` is
 /// tabulated once per warp; the swirl is analytic.
-pub(crate) struct GravityProfile {
+pub struct GravityProfile {
     step: f64,
     rho: Vec<f64>,
     /// `C = depth * r_t^2`.
@@ -165,9 +165,9 @@ pub(crate) struct GravityProfile {
 
 impl GravityProfile {
     /// Table samples across `0..=radius`.
-    const SAMPLES: usize = 4096;
+    pub const SAMPLES: usize = 4096;
 
-    pub(crate) fn new(radius: f64, radius_frac: f64, depth: f64, swirl: f64, min_dim: f64) -> Self {
+    pub fn new(radius: f64, radius_frac: f64, depth: f64, swirl: f64, min_dim: f64) -> Self {
         let rt = (radius_frac.clamp(0.02, 1.0) * min_dim).max(1.0);
         let c = depth.clamp(0.0, 20.0) * rt * rt;
         let swirl = swirl.clamp(-std::f64::consts::PI, std::f64::consts::PI);
@@ -202,6 +202,27 @@ impl GravityProfile {
         let rt2 = self.rt * self.rt;
         let d = r * r + rt2;
         (self.swirl * rt2 / d, -2.0 * self.swirl * rt2 * r / (d * d))
+    }
+
+    /// The `SAMPLES + 1` cumulative arc-length values across `0..=radius`
+    /// (for GPU implementations that sample the table in a shader).
+    pub fn table(&self) -> &[f64] {
+        &self.rho
+    }
+
+    /// Spacing between consecutive table samples (pixels).
+    pub fn step(&self) -> f64 {
+        self.step
+    }
+
+    /// Throat radius `r_t` (output pixels).
+    pub fn throat_radius(&self) -> f64 {
+        self.rt
+    }
+
+    /// Swirl amplitude `Omega_0` (radians).
+    pub fn swirl(&self) -> f64 {
+        self.swirl
     }
 }
 

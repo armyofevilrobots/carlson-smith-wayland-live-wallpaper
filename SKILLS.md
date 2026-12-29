@@ -83,7 +83,26 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   `app/timerfd.rs` = timers, `app/png.rs` = PNG writer. `AppAnimation`/`AppSettings` are `pub` traits re-exported by
   `app` because the daemon binary is a separate crate from the `carlson_wallpaper` library (they are internal to the
   daemon in practice). With `src/gui_manager.rs` and `src/integration/{dbus,dms,power,tray}.rs` alongside. The daemon
-  crate links no egui/eframe.
+  crate links wgpu but no egui/eframe.
+- GPU renderer (`src/app/gpu/{mod.rs,uniforms.rs,mapping.wgsl,mip.wgsl}`): the live daemon presents each background
+  layer surface through a `wgpu::Surface` (Vulkan first, GLES fallback) created from the Wayland `wl_surface` via
+  `Instance::create_surface_unsafe` (`RawDisplayHandle::Wayland` from `connection.backend().display_ptr()`,
+  `RawWindowHandle::Wayland` from `layer.wl_surface().id().as_ptr()`). `GpuRenderer::new(&connection)` is created in
+  `main.rs`; if it fails, the daemon logs a warning and uses the old CPU/shm path. For GPU surfaces the CPU `Pattern`
+  is built with `Mapping::Linear` (tile source only) and uploaded as a `Rgba8Unorm` torus texture at 2x output
+  resolution (`Pattern::torus_rgba()` / `torus_rgba_rect(rect)`, GPU mip chain via `mip.wgsl`); the fragment shader
+  `mapping.wgsl` computes the source coordinate for every output pixel for all five `Mapping` variants (linear uses
+  `view`; hyperbolic/gravity/sinusoidal/sinusoidal-angle mirror `truchet/src/warp.rs`) and samples the mipmapped
+  texture with `AddressMode::Repeat`, so mip selection is automatic from coordinate derivatives. Uniform block
+  `uniforms::Params` (64 bytes) carries screen size, period, view, base, hyperbolic radius/k, gravity rt/swirl/step,
+  sinusoidal amplitude/scale/angle and the mapping discriminant; the 4097-sample gravity arc-length table is a storage
+  buffer (`GravityProfile::table()`). Animation ticks drain `Pattern::take_torus_dirty()`, upload only those rects
+  into mip 0, regenerate mips on the GPU and draw; config changes rebuild the texture/uniforms. Device limits come
+  from `adapter.limits()` because the 2x source (e.g. 11040px wide) exceeds wgpu's default 8192 texture limit. On
+  sleep the wgpu surface is dropped before destroying the Wayland surface. Live check on this machine: RADV RX 7600
+  XT, Vulkan; all five mappings matched the CPU `--dump` output (max diff 32, mean < 0.4 at 5120x1440), ~5.9% of one
+  core at 9 ops/s and ~13.5% at 21 ops/s (previously ~64%). Offline modes (`--dump`, `--sheet`, media examples,
+  tests) still use the CPU `Pattern`/warp path.
 - GUI bin `carlson-smith-wallpaper-settings` (`src/bin/settings/`): ordinary winit/eframe (glow) window, `app_id = carlson-smith-wallpaper-settings`. Owns the config file; daemon only reads it.
 - GUI lifecycle: `gui_manager` thread owns spawn/close/reap. Spawn = sibling of the daemon binary (`--settings-bin` to override), then it waits (bounded, `GUI_START_TIMEOUT`) for the new process to claim `org.carlsonsmith.Wallpaper.Settings`, so a repeated command during startup cannot spawn a second window. Close = D-Bus `Close` on the GUI's own name, which does `ctx.send_viewport_cmd(ViewportCommand::Close)` — thread-safe and wakes the winit loop; eframe then exits and the name is released. `Show` is **idempotent**: if the window is already running it does nothing (the old close-and-respawn behavior made repeated/stale clicks look like the window closed and immediately relaunched); `Hide` closes it, `Toggle` switches. The GUI claims its D-Bus name (with `DoNotQueue`) in `main()` *before* creating the eframe window, so a second launch exits without opening a window and the daemon sees it as running as soon as it starts.
 - Daemon control service: `org.carlsonsmith.Wallpaper` (`Show`/`Hide`/`Toggle`/`GetEffectiveConfig`) on a zbus thread; methods only push to an mpsc consumed by `gui_manager` (it may block freely; the wallpaper loop never does). `--gui-show`/`--gui-hide` are clients handled before any Wayland/config init; error+exit(1) if no daemon owns the name.
@@ -111,8 +130,9 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   (`warped_dirty(rects)` passes them through) and the throttled full-warp rect for warped mappings. A regression here
   silently freezes the shm canvas while the pattern keeps changing (hard-edged artifacts that grow over time) -
   `incremental_repaints_match_a_full_redraw` compares the shadow canvas against a full render after each op.
-- Warp LUTs (hyperbolic and gravity) store *unwrapped* source coordinates: wrapping before interpolation tears the
-  image along the wrap line (LUT nodes interpolate w-1 -> 0). Wrap only in the final sampling step.
+- Warp LUTs (hyperbolic, gravity and sinusoidal) store *unwrapped* source coordinates: wrapping before interpolation
+  tears the image along the wrap line (LUT nodes interpolate w-1 -> 0). Wrap only in the final sampling step.
+  The GPU renderer samples a `Repeat` sampler instead.
 - Warp performance (profile with `cargo test --release -p truchet --lib profile_hyperbolic -- --ignored --nocapture` or
   `profile_gravity`, 5120x1440): the warp dominated (~1.2s per refresh: warp_image 901ms, periodic_source 255ms,
   mips 28ms). Optimizations: warp_image uses fixed-point bilinear (weights sum to 256), a reciprocal-based wrap

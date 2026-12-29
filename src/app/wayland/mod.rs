@@ -34,6 +34,7 @@ use wayland_client::{
     Connection, Proxy, QueueHandle,
 };
 
+use crate::app::gpu::GpuSurface;
 use crate::app::App;
 use crate::truchet::Pattern;
 
@@ -156,9 +157,42 @@ impl LayerShellHandler for App {
             // Remember the size; the pattern is rebuilt when we wake.
             surface.width = w;
             surface.height = h;
+            surface.gpu = None;
             surface.canvas = vec![0u8; w * h * 4];
             surface.pattern = Some(Pattern::new(w, h, self.cfg));
             return;
+        }
+        // Prefer GPU rendering: the CPU only renders the tile source, and the
+        // shader applies the mapping and presents the frame.
+        if let Some(renderer) = &self.gpu {
+            surface.gpu = None;
+            let source_cfg = crate::settings::Config {
+                mapping: crate::settings::Mapping::Linear,
+                ..self.cfg
+            };
+            let pattern = Pattern::new(w, h, source_cfg);
+            match GpuSurface::new(renderer, layer.wl_surface(), w, h, &pattern, &self.cfg) {
+                Ok(gpu_surface) => {
+                    surface.gpu = Some(gpu_surface);
+                    surface.pattern = Some(pattern);
+                    surface.width = w;
+                    surface.height = h;
+                    surface.buffer = None;
+                    surface.canvas.clear();
+                    surface.awaiting_frame = false;
+                    surface.committed_at = None;
+                    surface.pending_damage.clear();
+                    if let Some(gpu_surface) = surface.gpu.as_mut() {
+                        gpu_surface.draw(renderer);
+                    }
+                    return;
+                }
+                Err(e) => {
+                    eprintln!(
+                        "warning: wgpu surface unavailable, falling back to CPU rendering: {e}"
+                    );
+                }
+            }
         }
         let stride = (w * 4) as i32;
         let (buffer, canvas) =

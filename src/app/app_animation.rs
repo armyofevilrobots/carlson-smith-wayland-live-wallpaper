@@ -1,7 +1,10 @@
 //! Animation controls for [`App`]: rates, timer state and animation ticks.
 
+use std::time::Instant;
+
 use crate::app::App;
 use crate::settings::ScheduleType;
+use crate::truchet::{Pattern, Rect};
 
 /// Animation rates, timer state and per-tick operations.
 ///
@@ -51,72 +54,53 @@ impl AppAnimation for App {
         if count == 0 || self.resorption_rate == 0 || self.asleep {
             return;
         }
-        for s in &mut self.surfaces {
-            let Some(pattern) = s.pattern.as_mut() else {
-                continue;
-            };
-            if s.buffer.is_none() || s.canvas.is_empty() {
-                continue;
-            }
-            let rects = pattern.resorb(count);
-            if rects.is_empty() {
-                continue;
-            }
-            for &r in &rects {
-                pattern.downsample_into(&mut s.canvas, r);
-            }
-            Self::commit_surface_canvas(
-                &mut self.pool,
-                &self.qh,
-                s,
-                &rects,
-                self.retry_delay,
-                std::time::Instant::now(),
-            );
-        }
+        self.tick_surfaces(|pattern| pattern.resorb(count));
     }
 
     fn tick_mutations(&mut self, count: usize) {
         if count == 0 || self.mutation_rate == 0 || self.asleep {
             return;
         }
-        for s in &mut self.surfaces {
-            let Some(pattern) = s.pattern.as_mut() else {
-                continue;
-            };
-            if s.buffer.is_none() || s.canvas.is_empty() {
-                continue;
-            }
-            let rects = pattern.mutate(count);
-            if rects.is_empty() {
-                continue;
-            }
-            for &r in &rects {
-                pattern.downsample_into(&mut s.canvas, r);
-            }
-            Self::commit_surface_canvas(
-                &mut self.pool,
-                &self.qh,
-                s,
-                &rects,
-                self.retry_delay,
-                std::time::Instant::now(),
-            );
-        }
+        self.tick_surfaces(|pattern| pattern.mutate(count));
     }
 
     fn tick(&mut self, count: usize) {
         if count == 0 || self.rate == 0 || self.asleep {
             return;
         }
+        self.tick_surfaces(|pattern| pattern.rotate(count));
+    }
+}
+
+impl App {
+    /// Run an animation operation on every surface and present the result.
+    ///
+    /// GPU surfaces upload only the changed torus regions and draw a new
+    /// frame; CPU fallback surfaces repaint their shadow canvas and commit the
+    /// returned dirty rects.
+    fn tick_surfaces<F>(&mut self, op: F)
+    where
+        F: Fn(&mut Pattern) -> Vec<Rect>,
+    {
+        let gpu = self.gpu.as_ref();
         for s in &mut self.surfaces {
             let Some(pattern) = s.pattern.as_mut() else {
                 continue;
             };
+            if s.gpu.is_some() {
+                let _ = op(pattern);
+                let (Some(renderer), Some(gpu_surface)) = (gpu, s.gpu.as_mut()) else {
+                    continue;
+                };
+                if gpu_surface.upload_dirty(renderer, pattern) {
+                    gpu_surface.draw(renderer);
+                }
+                continue;
+            }
             if s.buffer.is_none() || s.canvas.is_empty() {
                 continue;
             }
-            let rects = pattern.rotate(count);
+            let rects = op(pattern);
             if rects.is_empty() {
                 continue;
             }
@@ -129,7 +113,7 @@ impl AppAnimation for App {
                 s,
                 &rects,
                 self.retry_delay,
-                std::time::Instant::now(),
+                Instant::now(),
             );
         }
     }

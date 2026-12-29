@@ -90,6 +90,23 @@ impl App {
             if s.width == 0 || s.height == 0 {
                 continue;
             }
+            if s.gpu.is_some() {
+                let source_cfg = crate::settings::Config {
+                    mapping: crate::settings::Mapping::Linear,
+                    ..cfg
+                };
+                let pattern = Pattern::new(s.width, s.height, source_cfg);
+                if let (Some(renderer), Some(gpu_surface)) = (&self.gpu, s.gpu.as_mut()) {
+                    match gpu_surface.rebuild(renderer, &pattern, &cfg) {
+                        Ok(()) => gpu_surface.draw(renderer),
+                        Err(e) => {
+                            eprintln!("warning: could not update wgpu surface: {e}")
+                        }
+                    }
+                }
+                s.pattern = Some(pattern);
+                continue;
+            }
             let pattern = Pattern::new(s.width, s.height, cfg);
             let full = pattern.downsample_full();
             s.canvas = full;

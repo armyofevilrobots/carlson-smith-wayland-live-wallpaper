@@ -351,6 +351,123 @@ fn sinusoidal_warp_refreshes_after_animation() {
 }
 
 #[test]
+fn torus_rgba_matches_periodic_source_and_region_crops() {
+    use crate::SubdivisionStrategy;
+    let cfg = Config {
+        base: 64,
+        passes: 2,
+        probability: 0.8,
+        subdivision_strategy: SubdivisionStrategy::SymmetricIn,
+        ..Config::default()
+    };
+    let p = Pattern::new(300, 200, cfg);
+    let (gw, gh) = p.grid();
+    assert!(gw >= 300 && gh >= 200);
+    let full = p.torus_rgba();
+    assert_eq!(full.len(), gw * SS * gh * SS * 4);
+
+    let raw = p.periodic_source();
+    let expect: Vec<u8> = raw
+        .iter()
+        .flat_map(|&c| [
+            ((c >> 16) & 0xFF) as u8,
+            ((c >> 8) & 0xFF) as u8,
+            (c & 0xFF) as u8,
+            0xFF,
+        ])
+        .collect();
+    assert_eq!(full, expect, "torus_rgba must match the periodic torus source");
+
+    // A region is exactly the matching crop of the full image.
+    let rect = crate::Rect {
+        x: 20,
+        y: 10,
+        w: 70,
+        h: 50,
+    };
+    let region = p.torus_rgba_rect(rect);
+    assert_eq!(region.len(), rect.w * SS * rect.h * SS * 4);
+    let stride = gw * SS * 4;
+    for row in 0..rect.h * SS {
+        let src = (rect.y * SS + row) * stride + rect.x * SS * 4;
+        let dst = row * rect.w * SS * 4;
+        assert_eq!(
+            &region[dst..dst + rect.w * SS * 4],
+            &full[src..src + rect.w * SS * 4],
+            "region row {row} differs"
+        );
+    }
+}
+
+#[test]
+fn torus_dirty_covers_every_changed_pixel() {
+    use crate::SubdivisionStrategy;
+    let cfg = Config {
+        base: 64,
+        passes: 2,
+        probability: 0.9,
+        subdivision_strategy: SubdivisionStrategy::SymmetricIn,
+        ..Config::default()
+    };
+    let mut p = Pattern::new(320, 240, cfg);
+    assert!(p.take_torus_dirty().is_empty(), "no changes before any op");
+    let grid = p.grid();
+    let stride = grid.0 * SS * 4;
+    let check = |before: &[u8], after: &[u8], dirty: &[crate::Rect], label: &str| {
+        assert!(!dirty.is_empty(), "{label}: expected dirty rects");
+        let (gw, gh) = grid;
+        let mut changed = 0;
+        for y in 0..gh * SS {
+            for x in 0..gw * SS {
+                let i = y * stride + x * 4;
+                if before[i..i + 4] != after[i..i + 4] {
+                    changed += 1;
+                    let inside = dirty.iter().any(|r| {
+                        x >= r.x * SS
+                            && x < (r.x + r.w) * SS
+                            && y >= r.y * SS
+                            && y < (r.y + r.h) * SS
+                    });
+                    assert!(inside, "{label}: changed pixel ({x},{y}) outside dirty rects");
+                }
+            }
+        }
+        assert!(changed > 0, "{label}: nothing changed");
+    };
+
+    let before = p.torus_rgba();
+    p.rotate(5);
+    let dirty = p.take_torus_dirty();
+    check(&before, &p.torus_rgba(), &dirty, "rotate");
+    assert!(p.take_torus_dirty().is_empty(), "take clears the list");
+
+    let before = p.torus_rgba();
+    p.mutate(5);
+    let dirty = p.take_torus_dirty();
+    check(&before, &p.torus_rgba(), &dirty, "mutate");
+
+    let before = p.torus_rgba();
+    p.resorb(5);
+    let dirty = p.take_torus_dirty();
+    check(&before, &p.torus_rgba(), &dirty, "resorb");
+}
+
+#[test]
+fn gravity_profile_public_accessors() {
+    use crate::warp::GravityProfile;
+    let p = GravityProfile::new(500.0, 0.2, 3.0, 1.2, 300.0);
+    assert_eq!(p.table().len(), GravityProfile::SAMPLES + 1);
+    assert_eq!(p.table()[0], 0.0);
+    assert!((p.throat_radius() - 60.0).abs() < 1e-9);
+    assert!((p.swirl() - 1.2).abs() < 1e-9);
+    assert!((p.step() - 500.0 / GravityProfile::SAMPLES as f64).abs() < 1e-12);
+    for i in [1usize, 100, 2048, 4096] {
+        let r = i as f64 * p.step();
+        assert!((p.table()[i] - p.radial(r).0).abs() < 1e-9, "sample {i}");
+    }
+}
+
+#[test]
 fn refresh_warp_now_ignores_the_throttle() {
     use crate::Mapping;
     let cfg = Config {

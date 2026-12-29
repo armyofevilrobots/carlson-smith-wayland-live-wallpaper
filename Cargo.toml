@@ -25,6 +25,12 @@ path = "src/bin/settings/main.rs"
 # The pattern engine, split out into its own library crate.
 truchet = { path = "truchet" }
 
+# GPU rendering of the live background (Wayland surfaces + mapping shader).
+wgpu = { version = "30", default-features = false, features = ["vulkan", "gles", "wgsl", "std", "parking_lot"] }
+raw-window-handle = "0.6"
+futures-lite = "2"
+bytemuck = { version = "1", features = ["derive"] }
+
 # PNG output for --dump/--sheet and generated media. Already pulled in by
 # eframe/arboard; only the PNG codec is needed.
 image = { version = "0.25", default-features = false, features = ["png"] }

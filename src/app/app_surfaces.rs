@@ -47,6 +47,7 @@ impl App {
             awaiting_frame: false,
             committed_at: None,
             pending_damage: Vec::new(),
+            gpu: None,
         });
     }
 
@@ -62,7 +63,9 @@ impl App {
         }
         self.asleep = asleep;
         if asleep {
-            for s in &self.surfaces {
+            for s in &mut self.surfaces {
+                // Drop the wgpu surface before destroying the Wayland surface.
+                s.gpu = None;
                 if let SurfaceKind::Wlr(wlr) = s.layer.kind() {
                     wlr.destroy();
                 }

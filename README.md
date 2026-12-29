@@ -50,6 +50,10 @@ spotlight-alike to run `CSW-wallpaper` or `CSW-wallpaper-settings` to configure 
 launch it from thee cmdline, the usage details are below. The GUI settings app uses the same terms as the help
 below, to explain what all those dials _do_.
 
+The live background is rendered with wgpu (Vulkan preferred, GLES fallback) when a GPU adapter is available; the CPU
+only rasterises the tile source, and the mapping/deformation is applied in a fragment shader. If wgpu cannot be
+initialised, the daemon logs a warning and falls back to software rendering.
+
 ```text
 Wayland layer-shell background with a Carlson multi-scale Truchet pattern
 

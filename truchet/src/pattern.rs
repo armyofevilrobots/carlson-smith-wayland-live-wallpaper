@@ -5,7 +5,7 @@ use crate::config::{subdivision_factor, Config};
 use crate::motifs::{tile_polygons, CARLSON_MOTIFS};
 use crate::raster::{
     copy_shm_region, downsample_rect_from, expand_clamped, overflow_margin, rects_intersect,
-    shm_from_u32, Clip, Rect,
+    rgba_from_u32, shm_from_u32, Clip, Rect,
 };
 use crate::rng::{MotifPicker, Rng};
 use crate::tiles::{
@@ -40,9 +40,51 @@ pub struct Pattern {
     /// unless the pattern is mirrored, where the grid is centred on the screen
     /// so the mirror axes pass through the screen centre.
     pub(crate) view: (usize, usize),
+    /// Pattern-space dirty rects accumulated by tile changes, for incremental
+    /// GPU texture uploads. Bounded: collapses to the full grid if it grows.
+    torus_dirty: Vec<Rect>,
 }
 
 impl Pattern {
+    /// The tile grid's extent in output pixels (the pattern's torus period).
+    pub fn grid(&self) -> (usize, usize) {
+        self.grid
+    }
+
+    /// Position of the screen's top-left corner inside the torus grid.
+    pub fn view(&self) -> (usize, usize) {
+        self.view
+    }
+
+    /// Take the pattern-space dirty rects accumulated since the last call
+    /// (for incremental GPU texture updates).
+    pub fn take_torus_dirty(&mut self) -> Vec<Rect> {
+        std::mem::take(&mut self.torus_dirty)
+    }
+
+    /// Full torus source image at `SS` times output resolution, as tightly
+    /// packed RGBA8 bytes (width = `grid().0 * 2`, height = `grid().1 * 2`).
+    pub fn torus_rgba(&self) -> Vec<u8> {
+        rgba_from_u32(&self.periodic_source())
+    }
+
+    /// One pattern-space region of the torus source at `SS` times output
+    /// resolution, as tightly packed RGBA8 bytes (`rect.w * 2` by `rect.h * 2`).
+    pub fn torus_rgba_rect(&self, rect: Rect) -> Vec<u8> {
+        let (gw, gh) = self.grid;
+        let x = rect.x.min(gw);
+        let y = rect.y.min(gh);
+        let w = rect.w.min(gw - x);
+        let h = rect.h.min(gh - y);
+        if w == 0 || h == 0 {
+            return Vec::new();
+        }
+        let rect = Rect { x, y, w, h };
+        let mut buf = vec![self.cfg.bg; (w * SS) * (h * SS)];
+        self.draw_torus_rect(rect, &mut buf);
+        rgba_from_u32(&buf)
+    }
+
     pub fn new(w: usize, h: usize, cfg: Config) -> Self {
         let base = cfg.base.max(1);
         let max_passes = (base as f64).log2().floor().max(0.0) as usize;
@@ -212,6 +254,7 @@ impl Pattern {
             last_warp: None,
             grid,
             view,
+            torus_dirty: Vec::new(),
         };
         if symmetric {
             app.mirror_buffer_rect(Rect {
@@ -305,18 +348,25 @@ impl Pattern {
         }
     }
 
-    /// Screen-space dirty rects for a top-left tile's cell and its three
-    /// mirror images, each expanded by `margin` and clamped to the screen.
-    fn orbit_dirty(&self, cell: Rect, margin: usize) -> Vec<Rect> {
+    /// The four mirror positions of a top-left tile cell.
+    fn orbit_cells(&self, cell: Rect) -> [(usize, usize); 4] {
         let (gw, gh) = self.grid;
         let (x, y, s) = (cell.x, cell.y, cell.w);
-        let mut out = Vec::with_capacity(4);
-        for (tx, ty) in [
+        [
             (x, y),
             (x, gh - y - s),
             (gw - x - s, y),
             (gw - x - s, gh - y - s),
-        ] {
+        ]
+    }
+
+    /// Screen-space dirty rects for a top-left tile's cell and its three
+    /// mirror images, each expanded by `margin` and clamped to the screen.
+    fn orbit_dirty(&self, cell: Rect, margin: usize) -> Vec<Rect> {
+        let (gw, gh) = self.grid;
+        let (_, _, s) = (cell.x, cell.y, cell.w);
+        let mut out = Vec::with_capacity(4);
+        for (tx, ty) in self.orbit_cells(cell) {
             let tr = Rect {
                 x: tx,
                 y: ty,
@@ -398,10 +448,41 @@ impl Pattern {
     }
 
     /// Repaint the pattern for a changed tile `cell` (pattern coords),
-    /// returning the screen-space dirty rects.
+    /// returning the screen-space dirty rects. The full pattern-space dirty
+    /// rects are recorded in `torus_dirty` for GPU source texture updates.
     fn repaint_cell(&mut self, cell: Rect) -> Vec<Rect> {
         let margin = overflow_margin(cell.w);
         let expanded = expand_clamped(cell, margin, self.grid.0, self.grid.1);
+        let torus_rects = if self.symmetric() {
+            self.orbit_cells(cell)
+                .iter()
+                .map(|&(tx, ty)| {
+                    expand_clamped(
+                        Rect {
+                            x: tx,
+                            y: ty,
+                            w: cell.w,
+                            h: cell.h,
+                        },
+                        margin,
+                        self.grid.0,
+                        self.grid.1,
+                    )
+                })
+                .collect()
+        } else {
+            vec![expanded]
+        };
+        self.torus_dirty.extend(torus_rects);
+        if self.torus_dirty.len() > 32 {
+            self.torus_dirty.clear();
+            self.torus_dirty.push(Rect {
+                x: 0,
+                y: 0,
+                w: self.grid.0,
+                h: self.grid.1,
+            });
+        }
         if self.symmetric() {
             for r in self.quarter_rects(expanded) {
                 self.repaint_quarter(r);
@@ -785,23 +866,23 @@ impl Pattern {
             for (i, chunk) in buf.chunks_mut(band_rows * SS * cw).enumerate() {
                 let y0 = i * band_rows;
                 let rows = chunk.len() / (cw * SS);
-                scope.spawn(move || self.draw_torus_band(y0, rows, chunk));
+                let rect = Rect { x: 0, y: y0, w: gw, h: rows };
+                scope.spawn(move || self.draw_torus_rect(rect, chunk));
             }
         });
         buf
     }
 
-    /// Draw all tiles (with wrapped copies) that reach rows `y0..y0+rows` into
-    /// `out` (a band of the torus canvas, `gw` wide).
-    fn draw_torus_band(&self, y0: usize, rows: usize, out: &mut [u32]) {
+    /// Draw all tiles (with wrapped copies) that reach `rect` (pattern
+    /// coordinates) into `out`, the supersampled `(rect.w*SS) x (rect.h*SS)`
+    /// region.
+    fn draw_torus_rect(&self, rect: Rect, out: &mut [u32]) {
         let (gw, gh) = self.grid;
         let base = self.cfg.base;
         let (wi, hi) = (gw as isize, gh as isize);
-        let clip = Clip { x0: 0, y0: 0, x1: gw * SS, y1: rows * SS };
-        // Absolute band extent, in output pixels.
-        let band = Rect { x: 0, y: y0, w: gw, h: rows };
+        let clip = Clip { x0: 0, y0: 0, x1: rect.w * SS, y1: rect.h * SS };
 
-        // Does the tile, drawn at `(ox, oy)`, reach the band? Use the
+        // Does the tile, drawn at `(ox, oy)`, reach the rect? Use the
         // *unclamped* extent: a wrapped copy straddles the canvas edge, and
         // clamping would hide the part that lands on the other side.
         let reaches = |r: Rect, m: usize, ox: isize, oy: isize| {
@@ -809,10 +890,10 @@ impl Pattern {
             let y0 = r.y as isize - m as isize + oy;
             let x1 = r.x as isize + r.w as isize + m as isize + ox;
             let y1 = r.y as isize + r.h as isize + m as isize + oy;
-            x0 < (band.x + band.w) as isize
-                && x1 > band.x as isize
-                && y0 < (band.y + band.h) as isize
-                && y1 > band.y as isize
+            x0 < (rect.x + rect.w) as isize
+                && x1 > rect.x as isize
+                && y0 < (rect.y + rect.h) as isize
+                && y1 > rect.y as isize
         };
 
         for t in &self.tiles {
@@ -838,10 +919,21 @@ impl Pattern {
                         continue;
                     }
                     draw_tile_offset(
-                        out, gw, rows, t.x, t.y,
-                        ox as f64, oy as f64 - y0 as f64,
-                        t.size(base), t.depth & 1 == 1, t.rot as usize, t.mirror,
-                        self.cfg.fg, self.cfg.bg, &self.polys[t.motif as usize], clip,
+                        out,
+                        rect.w,
+                        rect.h,
+                        t.x,
+                        t.y,
+                        ox as f64 - rect.x as f64,
+                        oy as f64 - rect.y as f64,
+                        t.size(base),
+                        t.depth & 1 == 1,
+                        t.rot as usize,
+                        t.mirror,
+                        self.cfg.fg,
+                        self.cfg.bg,
+                        &self.polys[t.motif as usize],
+                        clip,
                     );
                 }
             }
