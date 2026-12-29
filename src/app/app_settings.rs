@@ -1,0 +1,148 @@
+//! Settings handling for [`App`]: config-file reloading and DMS/Dux theme
+//! following.
+
+use std::time::{Instant, SystemTime};
+
+use crate::app::App;
+use crate::integration::dms::{self, DmsWatcher};
+use crate::truchet::{Pattern, Rect};
+
+/// Settings reload and DMS theme-following handlers.
+pub trait AppSettings {
+    /// Re-read the config file if it changed on disk. The Settings GUI owns
+    /// the file, so this is how GUI edits reach the running wallpaper.
+    fn check_config_changed(&mut self);
+
+    /// The inotify fd for DMS's settings.json, if following is enabled.
+    fn dms_fd(&self) -> Option<i32>;
+
+    /// Called when the DMS settings.json changes: re-resolve and apply.
+    fn poll_dms(&mut self);
+}
+
+impl AppSettings for App {
+    fn check_config_changed(&mut self) {
+        let mtime = config_mtime();
+        if mtime == self.last_config_mtime {
+            return;
+        }
+        self.last_config_mtime = mtime;
+        self.settings = crate::settings::Settings::load();
+        self.apply_settings();
+        self.sync_follow();
+    }
+
+    fn dms_fd(&self) -> Option<i32> {
+        self.dms_watcher.as_ref().map(|w| w.raw_fd())
+    }
+
+    fn poll_dms(&mut self) {
+        let Some(watcher) = &self.dms_watcher else {
+            return;
+        };
+        if !watcher.drain() {
+            return;
+        }
+        if let Some(theme) = dms::followed_theme(self.settings.theme.as_deref()) {
+            self.apply_followed_theme(theme);
+        }
+    }
+}
+
+impl App {
+    /// Apply the current settings: rebuild backgrounds, update animation rates.
+    pub(super) fn apply_settings(&mut self) {
+        let Ok(cfg) = self.settings.to_config() else {
+            return;
+        };
+        // Publish the effective settings for the D-Bus control service.
+        *self.shared.lock().unwrap() = self.settings.clone();
+
+        // Keep the tray icon in sync with `show_taskbar_icon` (may have been
+        // toggled in the Settings GUI).
+        self.tray.set_enabled(self.settings.show_taskbar_icon);
+
+        // Only reset timers/pattern when their inputs changed: GUI-only keys
+        // (window state, accordion state) must not restart the animation.
+        let timers_changed = self.rate != self.settings.rotation_rate.min(1000)
+            || self.rotation_type != self.settings.rotation_schedule()
+            || self.resorption_rate != self.settings.resorption_rate.min(1000)
+            || self.resorption_type != self.settings.resorption_schedule()
+            || self.mutation_rate != self.settings.mutation_rate.min(1000)
+            || self.mutation_type != self.settings.mutation_schedule();
+        let pattern_changed = cfg != self.cfg;
+
+        self.cfg = cfg;
+        self.rate = self.settings.rotation_rate.min(1000);
+        self.rotation_type = self.settings.rotation_schedule();
+        self.resorption_rate = self.settings.resorption_rate.min(1000);
+        self.resorption_type = self.settings.resorption_schedule();
+        self.mutation_rate = self.settings.mutation_rate.min(1000);
+        self.mutation_type = self.settings.mutation_schedule();
+        if timers_changed {
+            self.timers_dirty = true;
+        }
+        if !pattern_changed {
+            return;
+        }
+
+        for s in &mut self.surfaces {
+            if s.width == 0 || s.height == 0 {
+                continue;
+            }
+            let pattern = Pattern::new(s.width, s.height, cfg);
+            let full = pattern.downsample_full();
+            s.canvas = full;
+            s.pattern = Some(pattern);
+            let rects = [Rect {
+                x: 0,
+                y: 0,
+                w: s.width,
+                h: s.height,
+            }];
+            Self::commit_surface_canvas(
+                &mut self.pool,
+                &self.qh,
+                s,
+                &rects,
+                self.retry_delay,
+                Instant::now(),
+            );
+        }
+    }
+
+    /// Arm/disarm the DMS watcher to match `follow_dux_theme`, applying the
+    /// current DMS theme right away when it is (re)enabled.
+    pub(super) fn sync_follow(&mut self) {
+        if !self.settings.follow_dux_theme {
+            self.dms_watcher = None;
+            return;
+        }
+        if self.dms_watcher.is_none() {
+            self.dms_watcher = DmsWatcher::new();
+        }
+        // Apply whatever DMS currently has (startup / re-enable).
+        if let Some(theme) = dms::followed_theme(self.settings.theme.as_deref()) {
+            self.apply_followed_theme(theme);
+        }
+    }
+
+    fn apply_followed_theme(&mut self, theme: String) {
+        eprintln!("follow-dux-theme: switching to '{theme}'");
+        self.settings.theme = Some(theme);
+        // Explicit color overrides would mask the followed theme.
+        self.settings.fg = None;
+        self.settings.bg = None;
+        self.apply_settings();
+        if let Err(e) = self.settings.save() {
+            eprintln!("warning: could not save config: {e}");
+        }
+    }
+}
+
+/// mtime of the config file, used to notice external edits.
+pub(super) fn config_mtime() -> Option<SystemTime> {
+    crate::settings::config_path()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .and_then(|m| m.modified().ok())
+}

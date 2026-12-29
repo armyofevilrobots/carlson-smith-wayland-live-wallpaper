@@ -70,10 +70,20 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   re-exports `Config`/`Mapping`/`SubdivisionStrategy`/`CARLSON_MOTIF*` for compatibility.
   Tests: `cargo test --workspace` (or `cargo nextest run --workspace`); `Makefile`'s `test` target uses `--workspace`
   because nextest/cargo otherwise only run the root package's tests.
-- Daemon bin `carlson-smith-wayland-live-wallpaper` (`src/main.rs` poll loop): the application lives in `src/app/`
-  (`app/mod.rs` = `App`/Wayland state/animation/sleep, `app/args.rs` = CLI, `app/timerfd.rs` = timers,
-  `app/png.rs` = PNG writer), with `src/gui_manager.rs` and `src/integration/{dbus,dms,power}.rs` alongside. The
-  daemon crate links no egui/eframe.
+- Daemon bin `carlson-smith-wayland-live-wallpaper` (`src/main.rs` poll loop): the application lives in `src/app/`:
+  `mod.rs` = `App`/`SurfaceState` structs and constructor; `app_animation.rs` = `AppAnimation` trait (rates, timer
+  dirty flag, `tick`/`tick_resorptions`/`tick_mutations`); `app_settings.rs` = `AppSettings` trait (config reload,
+  `apply_settings`, DMS follow, `poll_dms`); `app_frames.rs` = frame-callback throttle and shm commits
+  (`commit_surface_canvas`, `on_frame_done`, `retry_stalled_frames`); `app_surfaces.rs` = background layer surface
+  creation and sleep/wake (`is_asleep`, `set_asleep`); `app_input.rs` = pending-click / shortcut glue
+  (`has_pending_click`, `expire_pending_click`, `trigger_settings_shortcut`); `wayland/` = `mod.rs` (registry, shm,
+  compositor, output, layer-shell and frame-callback handlers),
+  `capabilities.rs` (seat keyboard/pointer capability handling), `seat_handler.rs`, `keyboard_handler.rs`,
+  `pointer_handler.rs`. Other submodules: `app/args.rs` = CLI, `app/click.rs` = `ClickShortcut` state machine,
+  `app/timerfd.rs` = timers, `app/png.rs` = PNG writer. `AppAnimation`/`AppSettings` are `pub` traits re-exported by
+  `app` because the daemon binary is a separate crate from the `carlson_wallpaper` library (they are internal to the
+  daemon in practice). With `src/gui_manager.rs` and `src/integration/{dbus,dms,power,tray}.rs` alongside. The daemon
+  crate links no egui/eframe.
 - GUI bin `carlson-smith-wallpaper-settings` (`src/bin/settings/`): ordinary winit/eframe (glow) window, `app_id = carlson-smith-wallpaper-settings`. Owns the config file; daemon only reads it.
 - GUI lifecycle: `gui_manager` thread owns spawn/close/reap. Spawn = sibling of the daemon binary (`--settings-bin` to override), then it waits (bounded, `GUI_START_TIMEOUT`) for the new process to claim `org.carlsonsmith.Wallpaper.Settings`, so a repeated command during startup cannot spawn a second window. Close = D-Bus `Close` on the GUI's own name, which does `ctx.send_viewport_cmd(ViewportCommand::Close)` — thread-safe and wakes the winit loop; eframe then exits and the name is released. `Show` is **idempotent**: if the window is already running it does nothing (the old close-and-respawn behavior made repeated/stale clicks look like the window closed and immediately relaunched); `Hide` closes it, `Toggle` switches. The GUI claims its D-Bus name (with `DoNotQueue`) in `main()` *before* creating the eframe window, so a second launch exits without opening a window and the daemon sees it as running as soon as it starts.
 - Daemon control service: `org.carlsonsmith.Wallpaper` (`Show`/`Hide`/`Toggle`/`GetEffectiveConfig`) on a zbus thread; methods only push to an mpsc consumed by `gui_manager` (it may block freely; the wallpaper loop never does). `--gui-show`/`--gui-hide` are clients handled before any Wayland/config init; error+exit(1) if no daemon owns the name.

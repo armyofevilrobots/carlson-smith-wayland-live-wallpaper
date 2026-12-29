@@ -25,7 +25,7 @@ use wayland_client::{globals::registry_queue_init, Connection};
 
 use carlson_wallpaper::app::args::Args;
 use carlson_wallpaper::app::timerfd::{drain_timerfd, make_poll_timerfd, make_timerfd};
-use carlson_wallpaper::app::App;
+use carlson_wallpaper::app::{App, AppAnimation, AppSettings};
 use carlson_wallpaper::integration::dbus::GuiCommand;
 use carlson_wallpaper::settings::{ScheduleType, Settings};
 use carlson_wallpaper::{gui_manager, integration, png, truchet};
