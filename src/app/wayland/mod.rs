@@ -172,9 +172,10 @@ impl LayerShellHandler for App {
             surface.gpu = None;
             let source_cfg = crate::settings::Config {
                 mapping: crate::settings::Mapping::Linear,
+                debug_tiles: false,
                 ..self.cfg
             };
-            let pattern = Pattern::new(w, h, source_cfg);
+            let pattern = Pattern::new_gpu_source(w, h, source_cfg);
             match GpuSurface::new(renderer, layer.wl_surface(), w, h, &pattern, &self.cfg) {
                 Ok(gpu_surface) => {
                     surface.gpu = Some(gpu_surface);
@@ -188,7 +189,7 @@ impl LayerShellHandler for App {
                     surface.pending_damage.clear();
                     if let Some(gpu_surface) = surface.gpu.as_mut() {
                         gpu_surface.set_sinusoidal_phase(renderer, self.sinusoidal_phase as f32);
-                        gpu_surface.draw(renderer);
+                        let _ = gpu_surface.draw(renderer);
                     }
                     return;
                 }

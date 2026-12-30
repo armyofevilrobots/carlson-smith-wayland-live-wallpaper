@@ -66,13 +66,17 @@ pub mod tiles;
 pub mod warp;
 
 pub use config::{Config, Mapping, SubdivisionStrategy, DEFAULT_BG, DEFAULT_FG};
-pub use media::{render_mosaic, render_with, sheet, tile_shm, MosaicTile};
+pub use media::{
+    motif_atlas, render_mosaic, render_with, sheet, tile_shm, MosaicTile, MotifAtlas,
+    MOTIF_ATLAS_COLS, MOTIF_ATLAS_ROWS,
+};
 pub use motifs::{
     motif_display_order, motif_index, ALL_MOTIFS_MASK, BLANK_MOTIF_BIT, BLANK_MOTIF_INDEX,
     BLANK_MOTIF_NAME, CARLSON_MOTIF_GROUPS, CARLSON_MOTIF_NAMES, CARLSON_MOTIFS,
 };
 pub use pattern::Pattern;
 pub use raster::Rect;
+pub use tiles::TileInstance;
 
 /// Supersampling factor for antialiasing.
 pub(crate) const SS: usize = 2;

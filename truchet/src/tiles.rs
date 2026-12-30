@@ -9,6 +9,20 @@ pub(crate) const MIRROR_X: u8 = 1;
 /// Mirror flag: reflect the tile across the pattern's horizontal axis.
 pub(crate) const MIRROR_Y: u8 = 2;
 
+/// Public snapshot of one tile for GPU renderers: cell position and size in
+/// output pixels, motif index, quarter-turn rotation, mirror bits (see
+/// `MIRROR_X`/`MIRROR_Y`) and subdivision colour inversion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TileInstance {
+    pub x: usize,
+    pub y: usize,
+    pub size: usize,
+    pub motif: u8,
+    pub rot: u8,
+    pub mirror: u8,
+    pub invert: bool,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct TileState {
     pub(crate) x: usize,
@@ -205,18 +219,18 @@ pub(crate) fn draw_tile_border_at(
     }
     let thickness = SS as isize; // 1 output pixel
                                   // top/bottom
+    let sx_u = sx as usize;
+    let ex_u = ex as usize;
     for t in 0..thickness {
         let yt = y_start + t;
         let yb = y_end - 1 - t;
         if yt >= 0 && yt < ch as isize && yt >= clip_y0 && yt < clip_y1 {
-            for x in sx..ex {
-                buf[yt as usize * cw + x as usize] = color;
-            }
+            let row = yt as usize * cw;
+            buf[row + sx_u..row + ex_u].fill(color);
         }
         if yb != yt && yb >= 0 && yb < ch as isize && yb >= clip_y0 && yb < clip_y1 {
-            for x in sx..ex {
-                buf[yb as usize * cw + x as usize] = color;
-            }
+            let row = yb as usize * cw;
+            buf[row + sx_u..row + ex_u].fill(color);
         }
     }
     // left/right

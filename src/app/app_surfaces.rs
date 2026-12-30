@@ -86,6 +86,7 @@ impl App {
             for output in outputs {
                 self.add_background_surface(&qh, output);
             }
+            self.animation_budget.reset_timing(std::time::Instant::now());
             eprintln!("displays awake: restoring background surfaces");
         }
         // Animation timers are paused while asleep and rebuilt on wake.

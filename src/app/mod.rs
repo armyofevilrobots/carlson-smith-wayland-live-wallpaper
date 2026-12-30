@@ -24,12 +24,14 @@ mod app_frames;
 mod app_input;
 mod app_settings;
 mod app_surfaces;
+mod frame_budget;
 mod wayland;
 
 pub use app_animation::AppAnimation;
 pub use app_settings::AppSettings;
 
 use click::ClickShortcut;
+use frame_budget::AnimationBudget;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -114,6 +116,10 @@ pub struct App {
     last_wave_tick: Instant,
     /// When the CPU-fallback sinusoidal image was last refreshed.
     last_cpu_wave: Instant,
+    /// Frame pacing for tile-changing animations (8 ms budget, one per frame).
+    animation_budget: AnimationBudget,
+    /// Time spent this frame blocked waiting for swapchain images.
+    frame_blocked: Duration,
     /// Shift+Super+click detection on the background layer.
     click: ClickShortcut,
     /// The daemon's effective settings, shared with the D-Bus control service
@@ -187,6 +193,8 @@ impl App {
             sinusoidal_phase: 0.0,
             last_wave_tick: Instant::now(),
             last_cpu_wave: Instant::now(),
+            animation_budget: AnimationBudget::new(Instant::now()),
+            frame_blocked: Duration::ZERO,
             click: ClickShortcut::default(),
             shared,
             gui_tx,
@@ -207,4 +215,9 @@ impl App {
 /// debugging modifier/click issues.
 pub(crate) fn debug_input() -> bool {
     std::env::var_os("CSW_DEBUG_INPUT").is_some()
+}
+
+/// Whether to log animation pacing decisions (dropped changes) to stderr.
+pub(crate) fn debug_animation() -> bool {
+    std::env::var_os("CSW_DEBUG_ANIMATION").is_some()
 }

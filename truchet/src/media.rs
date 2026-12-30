@@ -4,7 +4,7 @@
 use crate::config::Config;
 use crate::motifs::{tile_polygons, CARLSON_MOTIFS};
 use crate::pattern::Pattern;
-use crate::raster::{downsample_full_buf, overflow_margin, Clip};
+use crate::raster::{bgra_from_u32, downsample_full_buf, overflow_margin, Clip};
 use crate::tiles::draw_tile;
 use crate::SS;
 
@@ -45,6 +45,84 @@ pub fn tile_shm(
         &mut buf, w, h, margin, margin, size, invert, 0, 0, fg, bg, &polys, clip,
     );
     (w, h, downsample_full_buf(&buf, w, h))
+}
+
+/// Number of motif columns in the GPU mask atlas.
+pub const MOTIF_ATLAS_COLS: usize = 4;
+/// Number of motif rows in the GPU mask atlas.
+pub const MOTIF_ATLAS_ROWS: usize = 4;
+
+/// GPU tile-rendering mask atlas for the 16 motifs.
+///
+/// Each cell contains one motif rendered at `SS` times `base` resolution with
+/// its full overhang margin: white pixels are ink, black pixels are the tile
+/// background, and transparent pixels are outside the painted polygons.
+/// `bgra` is in shm/BGRA byte order (alpha preserved), ready for a
+/// `Bgra8Unorm` texture.
+#[derive(Clone, Debug)]
+pub struct MotifAtlas {
+    pub width: usize,
+    pub height: usize,
+    /// Tile body size in atlas texels (`base * SS`).
+    pub body: usize,
+    /// Margin around each tile body in atlas texels.
+    pub margin: usize,
+    pub bgra: Vec<u8>,
+}
+
+/// Render the 16-motif mask atlas used by the GPU tile renderer.
+///
+/// Cells are `body + 2 * margin` texels square, laid out in
+/// [`MOTIF_ATLAS_COLS`] × [`MOTIF_ATLAS_ROWS`] cells in `CARLSON_MOTIFS`
+/// order. The margin uses the largest possible overhang for `base`, so the
+/// same atlas can be sampled for every subdivision depth.
+pub fn motif_atlas(base: usize) -> MotifAtlas {
+    let base = base.max(1);
+    let margin = overflow_margin(base);
+    let cell = base + 2 * margin;
+    let cols = MOTIF_ATLAS_COLS;
+    let rows = MOTIF_ATLAS_ROWS;
+    let w = cols * cell;
+    let h = rows * cell;
+    let cw = w * SS;
+    let ch = h * SS;
+    // Transparent canvas: polygons paint opaque white (ink) or black (bg).
+    let mut buf = vec![0u32; cw * ch];
+    let polys: Vec<_> = CARLSON_MOTIFS.iter().map(|m| tile_polygons(m)).collect();
+    for (i, _) in CARLSON_MOTIFS.iter().enumerate() {
+        let col = i % cols;
+        let row = i / cols;
+        let x0 = col * cell + margin;
+        let y0 = row * cell + margin;
+        let clip = Clip {
+            x0: col * cell * SS,
+            y0: row * cell * SS,
+            x1: (col + 1) * cell * SS,
+            y1: (row + 1) * cell * SS,
+        };
+        draw_tile(
+            &mut buf,
+            w,
+            h,
+            x0,
+            y0,
+            base,
+            false,
+            0,
+            0,
+            0xFFFF_FFFF,
+            0xFF00_0000,
+            &polys[i],
+            clip,
+        );
+    }
+    MotifAtlas {
+        width: cw,
+        height: ch,
+        body: base * SS,
+        margin: margin * SS,
+        bgra: bgra_from_u32(&buf),
+    }
 }
 
 /// One tile placed on a shared mosaic canvas (see [`render_mosaic`]).

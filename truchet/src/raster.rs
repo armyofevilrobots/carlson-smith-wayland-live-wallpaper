@@ -108,6 +108,21 @@ pub(crate) fn rgba_from_u32(buf: &[u32]) -> Vec<u8> {
     out
 }
 
+/// Convert a `0xAARRGGBB` image to tightly packed BGRA8 bytes, preserving
+/// alpha (transparent pixels stay transparent).
+pub(crate) fn bgra_from_u32(buf: &[u32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(buf.len() * 4);
+    for &c in buf {
+        out.extend_from_slice(&[
+            (c & 0xFF) as u8,
+            ((c >> 8) & 0xFF) as u8,
+            ((c >> 16) & 0xFF) as u8,
+            ((c >> 24) & 0xFF) as u8,
+        ]);
+    }
+    out
+}
+
 /// Copy an output-resolution region into the shm canvas.
 pub(crate) fn copy_shm_region(buf: &[u32], w: usize, rect: Rect, out: &mut [u8]) {
     for y in rect.y..rect.y + rect.h {

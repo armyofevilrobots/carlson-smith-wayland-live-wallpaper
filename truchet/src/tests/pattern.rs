@@ -1112,3 +1112,84 @@ fn torus_bgra_matches_rgba_with_swapped_channels() {
         assert_eq!([b[0], b[1], b[2], b[3]], [r[2], r[1], r[0], 0xFF]);
     }
 }
+
+#[test]
+fn changed_tile_rects_track_animation_and_mirrors() {
+    use crate::{Mapping, Rect, SubdivisionStrategy};
+    let cfg = Config {
+        base: 64,
+        passes: 2,
+        probability: 0.0,
+        subdivision_strategy: SubdivisionStrategy::SymmetricIn,
+        mapping: Mapping::Linear,
+        ..Config::default()
+    };
+    let mut p = test_pattern(512, 256, cfg);
+    assert!(p.changed_tile_rects().is_empty());
+
+    let _ = p.rotate(1);
+    let rects = p.changed_tile_rects();
+    assert_eq!(rects.len(), 4, "one per mirrored quarter");
+    let (gw, gh) = p.grid();
+    assert!(rects
+        .iter()
+        .all(|r| r.x + r.w <= gw && r.y + r.h <= gh && r.w == 64 && r.h == 64));
+    let hit = Rect {
+        x: rects[0].x,
+        y: rects[0].y,
+        w: 1,
+        h: 1,
+    };
+    let filtered = p.changed_tile_rects_in(&[hit]);
+    assert!(
+        filtered
+            .iter()
+            .any(|r| r.x == rects[0].x && r.y == rects[0].y),
+        "filtered rects must include an intersecting changed tile"
+    );
+    let miss = Rect {
+        x: gw - 1,
+        y: gh - 1,
+        w: 1,
+        h: 1,
+    };
+    if !rects
+        .iter()
+        .any(|r| r.x < miss.x + 1 && r.x + r.w > miss.x && r.y < miss.y + 1 && r.y + r.h > miss.y)
+    {
+        assert!(p.changed_tile_rects_in(&[miss]).is_empty());
+    }
+
+    // Mutation marks its mirrored copies too.
+    let mut p = test_pattern(512, 256, cfg);
+    let _ = p.mutate(1);
+    assert_eq!(p.changed_tile_rects().len(), 4);
+}
+
+#[test]
+fn gpu_source_pattern_skips_the_cpu_buffer_but_keeps_tile_state() {
+    use crate::{Mapping, SubdivisionStrategy};
+    let cfg = Config {
+        base: 64,
+        passes: 2,
+        probability: 0.8,
+        subdivision_strategy: SubdivisionStrategy::SymmetricIn,
+        mapping: Mapping::Linear,
+        ..Config::default()
+    };
+    let mut p = Pattern::new_gpu_source(320, 240, cfg);
+    let before = p.tile_instances();
+    assert!(!before.is_empty());
+    // Mirrored copies are present (all four quadrants).
+    assert!(before.iter().any(|t| t.mirror == 0));
+    assert!(before.iter().any(|t| t.mirror != 0));
+    // No CPU supersampled buffer is allocated for GPU-source patterns.
+    assert!(p.torus_buffer_bgra().is_empty());
+    let _ = p.rotate(5);
+    assert!(p.has_pending_tile_changes(), "tile change must be signalled");
+    assert!(!p.take_torus_dirty().is_empty());
+    assert!(!p.has_pending_tile_changes());
+    assert!(p.torus_buffer_bgra().is_empty());
+    let after = p.tile_instances();
+    assert_ne!(before, after);
+}

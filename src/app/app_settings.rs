@@ -112,15 +112,16 @@ impl App {
                 if tile_changed {
                     let source_cfg = crate::settings::Config {
                         mapping: crate::settings::Mapping::Linear,
+                        debug_tiles: false,
                         ..cfg
                     };
-                    let pattern = Pattern::new(s.width, s.height, source_cfg);
+                    let pattern = Pattern::new_gpu_source(s.width, s.height, source_cfg);
                     if let (Some(renderer), Some(gpu_surface)) = (&self.gpu, s.gpu.as_mut()) {
                         match gpu_surface.rebuild(renderer, &pattern, &cfg) {
                             Ok(()) => {
                                 gpu_surface
                                     .set_sinusoidal_phase(renderer, self.sinusoidal_phase as f32);
-                                gpu_surface.draw(renderer)
+                                let _ = gpu_surface.draw(renderer);
                             }
                             Err(e) => {
                                 eprintln!("warning: could not update wgpu surface: {e}")

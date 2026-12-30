@@ -11,9 +11,10 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::time::{Duration, Instant};
 
 use futures_lite::future::block_on;
-use bytemuck::Zeroable;
+use bytemuck::{Pod, Zeroable};
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, RawDisplayHandle, RawWindowHandle,
     WaylandDisplayHandle, WaylandWindowHandle,
@@ -24,13 +25,19 @@ use wayland_client::Proxy;
 
 use crate::settings::Config;
 use crate::truchet::warp::{perlin_tables, GravityProfile};
-use crate::truchet::{Pattern, Rect};
+use crate::truchet::Pattern;
 
 pub mod uniforms;
 use uniforms::{MappingUniforms, Params};
 
 const MAPPING_WGSL: &str = include_str!("mapping.wgsl");
 const MIP_WGSL: &str = include_str!("mip.wgsl");
+const BORDER_WGSL: &str = include_str!("border.wgsl");
+const TILES_WGSL: &str = include_str!("tiles.wgsl");
+/// Initial capacity (in changed tiles) of a surface's debug border buffer.
+const BORDER_DEFAULT_CAPACITY: usize = 256;
+/// Initial capacity (in tiles) of a surface's tile instance buffer.
+const TILE_DEFAULT_CAPACITY: usize = 1024;
 /// Number of gravity samples in the shader's table.
 const GRAVITY_SAMPLES: usize = GravityProfile::SAMPLES + 1;
 /// Number of entries in the Perlin permutation storage buffer: two 512-entry
@@ -50,6 +57,47 @@ impl HasDisplayHandle for WaylandDisplay {
     }
 }
 
+/// Uniform for the debug-border pass: the torus period in output pixels and
+/// the border thickness in source texels.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct BorderParams {
+    period: [f32; 2],
+    thickness: f32,
+    _padding: f32,
+}
+
+/// Uniform for the GPU tile pass (matches `TileParams` in `tiles.wgsl`, 64 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct TileParams {
+    source_size: [f32; 2],
+    atlas_cell: f32,
+    atlas_body: f32,
+    atlas_margin: f32,
+    atlas_width: f32,
+    atlas_height: f32,
+    atlas_cols: f32,
+    atlas_rows: f32,
+    fg_r: f32,
+    fg_g: f32,
+    fg_b: f32,
+    bg_r: f32,
+    bg_g: f32,
+    bg_b: f32,
+    _padding: f32,
+}
+
+/// GPU resources for the motif mask atlas.
+struct AtlasResources {
+    sampling_view: wgpu::TextureView,
+    cell: f32,
+    body: f32,
+    margin: f32,
+    width: f32,
+    height: f32,
+}
+
 /// Shared wgpu state: one instance, adapter, device and queue for all outputs.
 pub struct GpuRenderer {
     instance: wgpu::Instance,
@@ -58,10 +106,15 @@ pub struct GpuRenderer {
     queue: wgpu::Queue,
     mapping_bind_layout: wgpu::BindGroupLayout,
     mip_bind_layout: wgpu::BindGroupLayout,
+    border_bind_layout: wgpu::BindGroupLayout,
+    tile_bind_layout: wgpu::BindGroupLayout,
     mapping_shader: wgpu::ShaderModule,
     mip_shader: wgpu::ShaderModule,
+    border_shader: wgpu::ShaderModule,
+    tile_shader: wgpu::ShaderModule,
     sampler: wgpu::Sampler,
     mip_sampler: wgpu::Sampler,
+    tile_sampler: wgpu::Sampler,
     /// The two Perlin permutation tables (x displacement, then y displacement).
     perlin_buffer: wgpu::Buffer,
     display: Option<usize>,
@@ -125,6 +178,14 @@ impl GpuRenderer {
         let mip_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("truchet mip"),
             source: wgpu::ShaderSource::Wgsl(MIP_WGSL.into()),
+        });
+        let border_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("truchet border"),
+            source: wgpu::ShaderSource::Wgsl(BORDER_WGSL.into()),
+        });
+        let tile_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("truchet tiles"),
+            source: wgpu::ShaderSource::Wgsl(TILES_WGSL.into()),
         });
 
         let mapping_bind_layout =
@@ -207,6 +268,80 @@ impl GpuRenderer {
             ],
         });
 
+        let border_bind_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("truchet debug borders"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: wgpu::BufferSize::new(
+                                std::mem::size_of::<BorderParams>() as u64,
+                            ),
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::VERTEX,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: wgpu::BufferSize::new(16),
+                        },
+                        count: None,
+                    },
+                ],
+            });
+
+        let tile_bind_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("truchet tiles"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: wgpu::BufferSize::new(
+                                std::mem::size_of::<TileParams>() as u64,
+                            ),
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::VERTEX,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: wgpu::BufferSize::new(32),
+                        },
+                        count: None,
+                    },
+                ],
+            });
+
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("truchet source"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -224,6 +359,16 @@ impl GpuRenderer {
             address_mode_w: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let tile_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("truchet tile atlas"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
 
@@ -248,10 +393,15 @@ impl GpuRenderer {
             queue,
             mapping_bind_layout,
             mip_bind_layout,
+            border_bind_layout,
+            tile_bind_layout,
             mapping_shader,
             mip_shader,
+            border_shader,
+            tile_shader,
             sampler,
             mip_sampler,
+            tile_sampler,
             perlin_buffer,
             display,
             _backend: backend,
@@ -372,6 +522,90 @@ impl GpuRenderer {
                 cache: None,
             })
     }
+
+    fn create_border_pipeline(&self, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("truchet border"),
+            bind_group_layouts: &[Some(&self.border_bind_layout)],
+            immediate_size: 0,
+        });
+        self.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("truchet border"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &self.border_shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.border_shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+    }
+
+    fn create_tile_pipeline(&self, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("truchet tiles"),
+            bind_group_layouts: &[Some(&self.tile_bind_layout)],
+            immediate_size: 0,
+        });
+        self.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("truchet tiles"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &self.tile_shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.tile_shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+    }
 }
 
 /// Choose a surface format and a matching source texture format. The source
@@ -430,6 +664,28 @@ pub struct GpuSurface {
     mapping_bind_group: wgpu::BindGroup,
     mapping_pipeline: wgpu::RenderPipeline,
     mip_pipeline: wgpu::RenderPipeline,
+    debug_tiles: bool,
+    border_pipeline: wgpu::RenderPipeline,
+    border_params_buffer: wgpu::Buffer,
+    border_buffer: wgpu::Buffer,
+    border_capacity: usize,
+    border_bind_group: wgpu::BindGroup,
+    /// The mip chain needs regenerating before the next draw.
+    needs_mips: bool,
+    tile_pipeline: wgpu::RenderPipeline,
+    tile_params_buffer: wgpu::Buffer,
+    tile_buffer: wgpu::Buffer,
+    tile_capacity: usize,
+    tile_bind_group: wgpu::BindGroup,
+    atlas_sampling_view: wgpu::TextureView,
+    /// (fg, bg, base) the motif atlas was built for.
+    atlas_key: (u32, u32, usize),
+    atlas_cell: f32,
+    atlas_body: f32,
+    atlas_margin: f32,
+    atlas_width: f32,
+    atlas_height: f32,
+    clear_color: wgpu::Color,
 }
 
 impl GpuSurface {
@@ -482,6 +738,8 @@ impl GpuSurface {
 
         let mapping_pipeline = renderer.create_mapping_pipeline(surface_format);
         let mip_pipeline = renderer.create_mip_pipeline(source_format);
+        let border_pipeline = renderer.create_border_pipeline(source_format);
+        let tile_pipeline = renderer.create_tile_pipeline(source_format);
 
         let (source_texture, mip_levels, sampling_view, mip_views) =
             create_source_texture(renderer, pattern, source_format);
@@ -507,6 +765,55 @@ impl GpuSurface {
             &gravity_buffer,
         );
 
+        let border_params_buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("truchet border params"),
+            size: std::mem::size_of::<BorderParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let border_params = BorderParams {
+            period: [pattern.grid().0 as f32, pattern.grid().1 as f32],
+            thickness: crate::truchet::SUPERSAMPLE as f32,
+            _padding: 0.0,
+        };
+        renderer.queue.write_buffer(
+            &border_params_buffer,
+            0,
+            bytemuck::bytes_of(&border_params),
+        );
+        let border_capacity = BORDER_DEFAULT_CAPACITY;
+        let border_buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("truchet debug borders"),
+            size: (border_capacity * std::mem::size_of::<[f32; 4]>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let border_bind_group =
+            make_border_bind_group(renderer, &border_params_buffer, &border_buffer);
+
+        let tile_params_buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("truchet tile params"),
+            size: std::mem::size_of::<TileParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let tile_capacity = TILE_DEFAULT_CAPACITY;
+        let tile_buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("truchet tiles"),
+            size: (tile_capacity * std::mem::size_of::<[f32; 8]>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let atlas = create_atlas(renderer, &mip_pipeline, source_format, cfg)?;
+        let atlas_key = (cfg.fg, cfg.bg, cfg.base.max(1));
+        let tile_bind_group = make_tile_bind_group(
+            renderer,
+            &tile_params_buffer,
+            &atlas.sampling_view,
+            &tile_buffer,
+        );
+
         let mut this = Self {
             surface,
             config,
@@ -525,14 +832,34 @@ impl GpuSurface {
             mapping_bind_group,
             mapping_pipeline,
             mip_pipeline,
+            debug_tiles: cfg.debug_tiles,
+            border_pipeline,
+            border_params_buffer,
+            border_buffer,
+            border_capacity,
+            border_bind_group,
+            needs_mips: false,
+            tile_pipeline,
+            tile_params_buffer,
+            tile_buffer,
+            tile_capacity,
+            tile_bind_group,
+            atlas_sampling_view: atlas.sampling_view,
+            atlas_key,
+            atlas_cell: atlas.cell,
+            atlas_body: atlas.body,
+            atlas_margin: atlas.margin,
+            atlas_width: atlas.width,
+            atlas_height: atlas.height,
+            clear_color: wgpu::Color::BLACK,
         };
-        this.upload_full(renderer, pattern);
+        this.update_tile_params(renderer, cfg);
         this.update_uniforms(renderer, pattern, cfg);
-        this.generate_mips(renderer);
+        this.render_tiles(renderer, pattern);
         Ok(this)
     }
 
-    /// Replace the torus source with the pattern's current full image (after a
+    /// Replace the tile source with the pattern's current tiles (after a
     /// pattern/config rebuild or resize).
     pub fn rebuild(
         &mut self,
@@ -548,78 +875,105 @@ impl GpuSurface {
         self.mip_views = mip_views;
         self.mip_bind_groups = make_mip_bind_groups(renderer, &self.mip_views);
         self.grid = pattern.grid();
+        self.debug_tiles = cfg.debug_tiles;
+        let border_params = BorderParams {
+            period: [self.grid.0 as f32, self.grid.1 as f32],
+            thickness: crate::truchet::SUPERSAMPLE as f32,
+            _padding: 0.0,
+        };
+        renderer.queue.write_buffer(
+            &self.border_params_buffer,
+            0,
+            bytemuck::bytes_of(&border_params),
+        );
         self.mapping_bind_group = make_mapping_bind_group(
             renderer,
             &self.sampling_view,
             &self.params_buffer,
             &self.gravity_buffer,
         );
-        self.upload_full(renderer, pattern);
+        let atlas_key = (cfg.fg, cfg.bg, cfg.base.max(1));
+        if atlas_key != self.atlas_key {
+            let atlas = create_atlas(renderer, &self.mip_pipeline, self.source_format, cfg)?;
+            self.atlas_sampling_view = atlas.sampling_view;
+            self.atlas_cell = atlas.cell;
+            self.atlas_body = atlas.body;
+            self.atlas_margin = atlas.margin;
+            self.atlas_width = atlas.width;
+            self.atlas_height = atlas.height;
+            self.atlas_key = atlas_key;
+        }
+        self.tile_bind_group = make_tile_bind_group(
+            renderer,
+            &self.tile_params_buffer,
+            &self.atlas_sampling_view,
+            &self.tile_buffer,
+        );
+        self.update_tile_params(renderer, cfg);
         self.update_uniforms(renderer, pattern, cfg);
-        self.generate_mips(renderer);
+        self.render_tiles(renderer, pattern);
         Ok(())
     }
 
-    /// Upload the pattern's dirty torus rects (after animation ticks).
-    /// Returns true if anything was uploaded.
-    pub fn upload_dirty(&mut self, renderer: &GpuRenderer, pattern: &mut Pattern) -> bool {
-        let dirty: Vec<Rect> = pattern.take_torus_dirty();
-        if dirty.is_empty() {
+    /// Render all tiles from the pattern into mip 0 of the source texture on
+    /// the GPU (and the debug borders when enabled). Returns true if rendered.
+    pub fn render_tiles(&mut self, renderer: &GpuRenderer, pattern: &Pattern) -> bool {
+        let data = tile_instance_data(pattern);
+        if data.is_empty() {
             return false;
         }
-        let ss = crate::truchet::SUPERSAMPLE as u32;
-        for rect in dirty {
-            if rect.w == 0 || rect.h == 0 {
-                continue;
+        if data.len() > self.tile_capacity {
+            let mut capacity = self.tile_capacity.max(1);
+            while capacity < data.len() {
+                capacity *= 2;
             }
-            let w = rect.w as u32 * ss;
-            let h = rect.h as u32 * ss;
-            // Prefer the already-rasterized torus buffer (zero-copy, BGRA)
-            // instead of drawing the tiles a second time; only seam-touching
-            // rects need wrapped tile copies rendered from scratch.
-            let wrapped = pattern.torus_rect_needs_wrap(rect);
-            let owned = if wrapped {
-                pattern.torus_bgra_rect(rect)
-            } else {
-                Vec::new()
-            };
-            let stride = pattern.torus_buffer_stride();
-            let start = (rect.y * ss as usize) * stride + (rect.x * ss as usize) * 4;
-            let buf = pattern.torus_buffer_bgra();
-            if start >= buf.len() {
-                continue;
-            }
-            let data: &[u8] = if wrapped { &owned } else { &buf[start..] };
-            if data.is_empty() {
-                continue;
-            }
-            let bytes_per_row = if wrapped { w * 4 } else { stride as u32 };
-            renderer.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.source_texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: rect.x as u32 * ss,
-                        y: rect.y as u32 * ss,
-                        z: 0,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                data,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(bytes_per_row),
-                    rows_per_image: Some(h),
-                },
-                wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
+            self.tile_buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("truchet tiles"),
+                size: (capacity * std::mem::size_of::<[f32; 8]>()) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.tile_capacity = capacity;
+            self.tile_bind_group = make_tile_bind_group(
+                renderer,
+                &self.tile_params_buffer,
+                &self.atlas_sampling_view,
+                &self.tile_buffer,
             );
         }
-        self.generate_mips(renderer);
+        renderer
+            .queue
+            .write_buffer(&self.tile_buffer, 0, bytemuck::cast_slice(&data));
+        render_tile_pass(
+            renderer,
+            &self.tile_pipeline,
+            &self.tile_bind_group,
+            &self.mip_views[0],
+            self.clear_color,
+            data.len() as u32,
+        );
+        if self.debug_tiles {
+            self.draw_debug_borders(renderer, pattern);
+        }
+        self.needs_mips = true;
         true
+    }
+
+    fn update_tile_params(&mut self, renderer: &GpuRenderer, cfg: &Config) {
+        let (params, clear_color) = build_tile_params(
+            self.grid,
+            self.atlas_cell,
+            self.atlas_body,
+            self.atlas_margin,
+            self.atlas_width,
+            self.atlas_height,
+            cfg,
+            self.source_format.is_srgb(),
+        );
+        self.clear_color = clear_color;
+        renderer
+            .queue
+            .write_buffer(&self.tile_params_buffer, 0, bytemuck::bytes_of(&params));
     }
 
     /// Update only the mapping uniforms (mapping type and its parameters);
@@ -652,11 +1006,17 @@ impl GpuSurface {
         self.surface.configure(&renderer.device, &self.config);
     }
 
-    /// Present one frame.
-    pub fn draw(&mut self, renderer: &GpuRenderer) {
+    /// Present one frame. Returns the time spent blocked waiting for a
+    /// swapchain image (not counted against the animation frame budget).
+    pub fn draw(&mut self, renderer: &GpuRenderer) -> Duration {
         if self.config.width == 0 || self.config.height == 0 {
-            return;
+            return Duration::ZERO;
         }
+        if self.needs_mips {
+            self.generate_mips(renderer);
+            self.needs_mips = false;
+        }
+        let acquire_started = Instant::now();
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
@@ -667,15 +1027,16 @@ impl GpuSurface {
                     | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
                     other => {
                         eprintln!("warning: could not acquire wgpu frame: {other:?}");
-                        return;
+                        return acquire_started.elapsed();
                     }
                 }
             }
             other => {
                 eprintln!("warning: could not acquire wgpu frame: {other:?}");
-                return;
+                return acquire_started.elapsed();
             }
         };
+        let blocked = acquire_started.elapsed();
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -707,6 +1068,7 @@ impl GpuSurface {
         }
         renderer.queue.submit(std::iter::once(encoder.finish()));
         renderer.queue.present(frame);
+        blocked
     }
 
     /// Current output size in pixels.
@@ -714,30 +1076,71 @@ impl GpuSurface {
         (self.width, self.height)
     }
 
-    fn upload_full(&self, renderer: &GpuRenderer, pattern: &Pattern) {
-        let data = pattern.torus_bgra();
-        let (gw, gh) = pattern.grid();
-        let w = (gw * crate::truchet::SUPERSAMPLE) as u32;
-        let h = (gh * crate::truchet::SUPERSAMPLE) as u32;
-        renderer.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.source_texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(w * 4),
-                rows_per_image: Some(h),
-            },
-            wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-        );
+    /// Draw the red debug borders for every changed tile directly into mip 0
+    /// of the source texture (after the tile pass, before mip generation).
+    fn draw_debug_borders(&mut self, renderer: &GpuRenderer, pattern: &Pattern) {
+        let rects = pattern.changed_tile_rects();
+        if rects.is_empty() {
+            return;
+        }
+        let ss = crate::truchet::SUPERSAMPLE as f32;
+        let data: Vec<[f32; 4]> = rects
+            .iter()
+            .map(|r| {
+                [
+                    r.x as f32 * ss,
+                    r.y as f32 * ss,
+                    (r.x + r.w) as f32 * ss,
+                    (r.y + r.h) as f32 * ss,
+                ]
+            })
+            .collect();
+        if data.len() > self.border_capacity {
+            let mut capacity = self.border_capacity.max(1);
+            while capacity < data.len() {
+                capacity *= 2;
+            }
+            self.border_buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("truchet debug borders"),
+                size: (capacity * std::mem::size_of::<[f32; 4]>()) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.border_capacity = capacity;
+            self.border_bind_group =
+                make_border_bind_group(renderer, &self.border_params_buffer, &self.border_buffer);
+        }
+        renderer
+            .queue
+            .write_buffer(&self.border_buffer, 0, bytemuck::cast_slice(&data));
+        let mut encoder = renderer
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("truchet debug borders"),
+            });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("truchet debug borders"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.mip_views[0],
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.border_pipeline);
+            pass.set_bind_group(0, &self.border_bind_group, &[]);
+            pass.draw(0..6, 0..(data.len() as u32 * 4));
+        }
+        renderer.queue.submit(std::iter::once(encoder.finish()));
+        self.needs_mips = true;
     }
 
     fn update_uniforms(&mut self, renderer: &GpuRenderer, pattern: &Pattern, cfg: &Config) {
@@ -808,6 +1211,83 @@ fn generate_mips(
     renderer.queue.submit(std::iter::once(encoder.finish()));
 }
 
+/// Build the uniform and clear color for the GPU tile pass.
+#[allow(clippy::too_many_arguments)]
+fn build_tile_params(
+    grid: (usize, usize),
+    atlas_cell: f32,
+    atlas_body: f32,
+    atlas_margin: f32,
+    atlas_width: f32,
+    atlas_height: f32,
+    cfg: &Config,
+    srgb: bool,
+) -> (TileParams, wgpu::Color) {
+    let fg = rgb_components(cfg.fg, srgb);
+    let bg = rgb_components(cfg.bg, srgb);
+    let params = TileParams {
+        source_size: [
+            (grid.0 * crate::truchet::SUPERSAMPLE) as f32,
+            (grid.1 * crate::truchet::SUPERSAMPLE) as f32,
+        ],
+        atlas_cell,
+        atlas_body,
+        atlas_margin,
+        atlas_width,
+        atlas_height,
+        atlas_cols: crate::truchet::MOTIF_ATLAS_COLS as f32,
+        atlas_rows: crate::truchet::MOTIF_ATLAS_ROWS as f32,
+        fg_r: fg[0],
+        fg_g: fg[1],
+        fg_b: fg[2],
+        bg_r: bg[0],
+        bg_g: bg[1],
+        bg_b: bg[2],
+        _padding: 0.0,
+    };
+    let clear_color = wgpu::Color {
+        r: bg[0] as f64,
+        g: bg[1] as f64,
+        b: bg[2] as f64,
+        a: 1.0,
+    };
+    (params, clear_color)
+}
+
+/// Pack the pattern's tiles into `[x, y, size, 0, motif, rot, mirror, invert]`
+/// rows for the GPU tile pass.
+fn tile_instance_data(pattern: &Pattern) -> Vec<[f32; 8]> {
+    pattern
+        .tile_instances()
+        .iter()
+        .map(|t| {
+            [
+                t.x as f32,
+                t.y as f32,
+                t.size as f32,
+                0.0,
+                t.motif as f32,
+                t.rot as f32,
+                t.mirror as f32,
+                if t.invert { 1.0 } else { 0.0 },
+            ]
+        })
+        .collect()
+}
+
+fn create_mip_views(texture: &wgpu::Texture, mip_levels: u32) -> Vec<wgpu::TextureView> {
+    (0..mip_levels)
+        .map(|level| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("truchet mip"),
+                base_mip_level: level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
 fn create_source_texture(
     renderer: &GpuRenderer,
     pattern: &Pattern,
@@ -834,16 +1314,164 @@ fn create_source_texture(
         view_formats: &[],
     });
     let sampling_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut mip_views = Vec::with_capacity(mip_levels as usize);
-    for level in 0..mip_levels {
-        mip_views.push(texture.create_view(&wgpu::TextureViewDescriptor {
-            label: Some("truchet mip"),
-            base_mip_level: level,
-            mip_level_count: Some(1),
-            ..Default::default()
-        }));
-    }
+    let mip_views = create_mip_views(&texture, mip_levels);
     (texture, mip_levels, sampling_view, mip_views)
+}
+
+/// Build the mask atlas texture (mipmapped) for the tile pass.
+fn create_atlas(
+    renderer: &GpuRenderer,
+    mip_pipeline: &wgpu::RenderPipeline,
+    format: wgpu::TextureFormat,
+    cfg: &Config,
+) -> Result<AtlasResources, String> {
+    let atlas = crate::truchet::motif_atlas(cfg.base.max(1));
+    let width = atlas.width as u32;
+    let height = atlas.height as u32;
+    if width == 0 || height == 0 {
+        return Err("empty motif atlas".into());
+    }
+    let mip_levels = 32 - width.max(height).leading_zeros();
+    let texture = renderer.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("truchet motif atlas"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: mip_levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    renderer.queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &atlas.bgra,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * 4),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    let sampling_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let mip_views = create_mip_views(&texture, mip_levels);
+    let mip_bind_groups = make_mip_bind_groups(renderer, &mip_views);
+    generate_mips(
+        renderer,
+        mip_pipeline,
+        mip_levels,
+        &mip_views,
+        &mip_bind_groups,
+    );
+    Ok(AtlasResources {
+        sampling_view,
+        cell: (atlas.body + 2 * atlas.margin) as f32,
+        body: atlas.body as f32,
+        margin: atlas.margin as f32,
+        width: atlas.width as f32,
+        height: atlas.height as f32,
+    })
+}
+
+fn make_tile_bind_group(
+    renderer: &GpuRenderer,
+    params_buffer: &wgpu::Buffer,
+    atlas_view: &wgpu::TextureView,
+    tile_buffer: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    renderer.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("truchet tiles"),
+        layout: &renderer.tile_bind_layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: params_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(atlas_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&renderer.tile_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: tile_buffer.as_entire_binding(),
+            },
+        ],
+    })
+}
+
+/// Encode and submit the GPU tile pass into `target`, clearing to `clear_color`.
+fn render_tile_pass(
+    renderer: &GpuRenderer,
+    pipeline: &wgpu::RenderPipeline,
+    bind_group: &wgpu::BindGroup,
+    target: &wgpu::TextureView,
+    clear_color: wgpu::Color,
+    instance_count: u32,
+) {
+    let mut encoder = renderer
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("truchet tiles"),
+        });
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("truchet tiles"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(clear_color),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, bind_group, &[]);
+        pass.draw(0..6, 0..instance_count);
+    }
+    renderer.queue.submit(std::iter::once(encoder.finish()));
+}
+
+fn color_component(byte: u32, srgb: bool) -> f32 {
+    let v = (byte & 0xFF) as f32 / 255.0;
+    if !srgb {
+        v
+    } else if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn rgb_components(color: u32, srgb: bool) -> [f32; 3] {
+    [
+        color_component(color >> 16, srgb),
+        color_component(color >> 8, srgb),
+        color_component(color, srgb),
+    ]
 }
 
 fn make_mip_bind_groups(
@@ -870,6 +1498,29 @@ fn make_mip_bind_groups(
                 })
         })
         .collect()
+}
+
+fn make_border_bind_group(
+    renderer: &GpuRenderer,
+    params_buffer: &wgpu::Buffer,
+    border_buffer: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    renderer
+        .device
+        .create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("truchet debug borders"),
+            layout: &renderer.border_bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: params_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: border_buffer.as_entire_binding(),
+                },
+            ],
+        })
 }
 
 fn make_mapping_bind_group(
@@ -1235,8 +1886,143 @@ mod tests {
         assert!(mean < 1.0, "2π phase should equal 0, mean diff {mean}");
     }
 
+    /// Render `pattern` with the production GPU tile pipeline into an
+    /// offscreen texture and return BGRA bytes.
+    fn gpu_render_tiles(
+        renderer: &GpuRenderer,
+        pattern: &Pattern,
+        cfg: &Config,
+    ) -> (usize, usize, Vec<u8>) {
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let (gw, gh) = pattern.grid();
+        let width = gw * SUPERSAMPLE;
+        let height = gh * SUPERSAMPLE;
+        let mip_pipeline = renderer.create_mip_pipeline(format);
+        let atlas = create_atlas(renderer, &mip_pipeline, format, cfg).unwrap();
+        let tile_pipeline = renderer.create_tile_pipeline(format);
+
+        let params_buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test tile params"),
+            size: std::mem::size_of::<TileParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let (params, clear_color) = build_tile_params(
+            pattern.grid(),
+            atlas.cell,
+            atlas.body,
+            atlas.margin,
+            atlas.width,
+            atlas.height,
+            cfg,
+            format.is_srgb(),
+        );
+        renderer
+            .queue
+            .write_buffer(&params_buffer, 0, bytemuck::bytes_of(&params));
+
+        let data = tile_instance_data(pattern);
+        let tile_buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test tiles"),
+            size: (data.len().max(1) * 32) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        renderer
+            .queue
+            .write_buffer(&tile_buffer, 0, bytemuck::cast_slice(&data));
+        let tile_bind_group = make_tile_bind_group(
+            renderer,
+            &params_buffer,
+            &atlas.sampling_view,
+            &tile_buffer,
+        );
+
+        let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test tiles target"),
+            size: wgpu::Extent3d {
+                width: width as u32,
+                height: height as u32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        render_tile_pass(
+            renderer,
+            &tile_pipeline,
+            &tile_bind_group,
+            &view,
+            clear_color,
+            data.len() as u32,
+        );
+        let pixels = readback_pixels(renderer, &target, width, height);
+        (width, height, pixels)
+    }
+
+    #[test]
+    fn gpu_tile_pass_matches_cpu_torus_source() {
+        use crate::truchet::rng::stable_seed;
+        let Ok(renderer) = GpuRenderer::new_headless() else {
+            return;
+        };
+        let cfg = Config {
+            base: 64,
+            passes: 2,
+            probability: 0.8,
+            subdivision_strategy: SubdivisionStrategy::SymmetricIn,
+            fg: 0xFFFF_FFFF,
+            bg: 0xFF00_0000,
+            debug_tiles: false,
+            excluded: 0,
+            mapping: Mapping::Linear,
+            ..Config::default()
+        };
+        let pattern = Pattern::with_seed(320, 240, cfg, stable_seed(320, 240));
+        let (w, h, gpu) = gpu_render_tiles(&renderer, &pattern, &cfg);
+        let cpu = pattern.torus_bgra();
+        assert_eq!(gpu.len(), cpu.len());
+        let (gw, gh) = pattern.grid();
+        assert_eq!((w, h), (gw * SUPERSAMPLE, gh * SUPERSAMPLE));
+        // Compare the interior (away from the torus seam where the GPU pass
+        // clips overhangs rather than wrapping them).
+        let margin = (cfg.base / 3 + 2) * SUPERSAMPLE;
+        let mut sum = 0u64;
+        let mut count = 0u64;
+        let mut dark = 0usize;
+        let mut bright = 0usize;
+        for y in margin..h - margin {
+            for x in margin..w - margin {
+                let o = (y * w + x) * 4;
+                for c in 0..3 {
+                    let d = (gpu[o + c] as i32 - cpu[o + c] as i32).abs() as u64;
+                    sum += d;
+                    count += 1;
+                }
+                // BGRA: R is at byte offset 2.
+                if gpu[o + 2] < 64 {
+                    dark += 1;
+                }
+                if gpu[o + 2] > 192 {
+                    bright += 1;
+                }
+            }
+        }
+        let mean = sum as f64 / count as f64;
+        eprintln!("tile GPU vs CPU mean abs diff = {mean:.3}");
+        assert!(mean < 20.0, "GPU tile render differs from CPU (mean {mean})");
+        assert!(dark > 0 && bright > 0, "GPU tile render is flat");
+    }
+
     #[test]
     fn main_pipeline_is_rebuilt_per_surface() {
+        assert_eq!(std::mem::size_of::<TileParams>(), 64);
+        assert_eq!(std::mem::size_of::<BorderParams>(), 16);
         // Param/layout sizes are checked in uniforms.rs; here just ensure the
         // shader sources parse when a GPU is available.
         let Ok(renderer) = GpuRenderer::new_headless() else {
@@ -1244,5 +2030,147 @@ mod tests {
         };
         let _ = renderer.create_mapping_pipeline(wgpu::TextureFormat::Rgba8Unorm);
         let _ = renderer.create_mip_pipeline(wgpu::TextureFormat::Rgba8Unorm);
+        let _ = renderer.create_border_pipeline(wgpu::TextureFormat::Rgba8Unorm);
+        let _ = renderer.create_tile_pipeline(wgpu::TextureFormat::Rgba8Unorm);
+    }
+
+    #[test]
+    fn border_pass_draws_red_border_around_changed_tiles() {
+        let Ok(renderer) = GpuRenderer::new_headless() else {
+            return;
+        };
+        let (w, h) = (64usize, 64usize);
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("border test target"),
+            size: wgpu::Extent3d {
+                width: w as u32,
+                height: h as u32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+        // Fill the target with a known colour.
+        {
+            let mut encoder = renderer
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            {
+                let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("fill"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: 0x11 as f64 / 255.0,
+                                g: 0x22 as f64 / 255.0,
+                                b: 0x33 as f64 / 255.0,
+                                a: 1.0,
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+            }
+            renderer.queue.submit(std::iter::once(encoder.finish()));
+        }
+
+        let pipeline = renderer.create_border_pipeline(format);
+        let params_buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("border params"),
+            size: std::mem::size_of::<BorderParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // period * 2 = texture size (64), so period = 32 output pixels.
+        let params = BorderParams {
+            period: [32.0, 32.0],
+            thickness: 2.0,
+            _padding: 0.0,
+        };
+        renderer
+            .queue
+            .write_buffer(&params_buffer, 0, bytemuck::bytes_of(&params));
+
+        let changed: Vec<[f32; 4]> = vec![[8.0, 8.0, 24.0, 24.0], [36.0, 36.0, 56.0, 56.0]];
+        let border_buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("changed tiles"),
+            size: (changed.len() * 16) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        renderer
+            .queue
+            .write_buffer(&border_buffer, 0, bytemuck::cast_slice(&changed));
+        let bind_group = make_border_bind_group(&renderer, &params_buffer, &border_buffer);
+
+        let mut encoder = renderer
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("border"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.draw(0..6, 0..(changed.len() as u32 * 4));
+        }
+        renderer.queue.submit(std::iter::once(encoder.finish()));
+
+        let pixels = readback_pixels(&renderer, &target, w, h);
+        let px = |x: usize, y: usize| {
+            let o = (y * w + x) * 4;
+            [
+                pixels[o],
+                pixels[o + 1],
+                pixels[o + 2],
+                pixels[o + 3],
+            ]
+        };
+        // First rect [8,8,24,24): 2-texel red border, interior/exterior unchanged.
+        for (x, y) in [
+            (8, 8),
+            (9, 8),
+            (23, 8),
+            (8, 9),
+            (23, 23),
+            (8, 23),
+            (23, 9),
+            (9, 23),
+        ] {
+            assert_eq!(px(x, y), [255, 0, 0, 255], "border pixel ({x},{y})");
+        }
+        assert_eq!(px(16, 16), [0x11, 0x22, 0x33, 0xFF], "interior untouched");
+        assert_eq!(px(0, 0), [0x11, 0x22, 0x33, 0xFF], "exterior untouched");
+        // Second rect [36,36,56,56).
+        assert_eq!(px(36, 36), [255, 0, 0, 255]);
+        assert_eq!(px(55, 55), [255, 0, 0, 255]);
+        assert_eq!(px(46, 46), [0x11, 0x22, 0x33, 0xFF]);
     }
 }

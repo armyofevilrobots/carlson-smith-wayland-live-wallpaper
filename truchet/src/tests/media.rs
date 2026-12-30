@@ -64,3 +64,63 @@ fn render_mosaic_draws_into_one_canvas() {
     let ink = shm.chunks_exact(4).filter(|p| p[0] < 64).count();
     assert!(ink > 0, "mosaic rendered no ink");
 }
+
+#[test]
+fn motif_atlas_has_transparent_outside_and_painted_cells() {
+    use crate::media::{motif_atlas, MOTIF_ATLAS_COLS, MOTIF_ATLAS_ROWS};
+    let atlas = motif_atlas(32);
+    let cell = atlas.body + 2 * atlas.margin;
+    assert_eq!(atlas.body, 64);
+    assert!(atlas.margin >= 10);
+    assert_eq!(atlas.width, MOTIF_ATLAS_COLS * cell);
+    assert_eq!(atlas.height, MOTIF_ATLAS_ROWS * cell);
+    assert_eq!(atlas.bgra.len(), atlas.width * atlas.height * 4);
+
+    let px = |x: usize, y: usize| {
+        let o = (y * atlas.width + x) * 4;
+        [atlas.bgra[o], atlas.bgra[o + 1], atlas.bgra[o + 2], atlas.bgra[o + 3]]
+    };
+    // The outer corner of a cell is outside the padded tile body and stays
+    // transparent (the tile background only paints the body + any overhang).
+    assert_eq!(px(0, 0)[3], 0, "atlas corner must be transparent");
+    // Interior of the first cell contains both tile background (opaque
+    // black) and ink (opaque white).
+    let body_x = atlas.margin + atlas.body / 2;
+    let body_y = atlas.margin + atlas.body / 2;
+    let mut opaque_black = 0usize;
+    let mut opaque_white = 0usize;
+    for y in atlas.margin..atlas.margin + atlas.body {
+        for x in atlas.margin..atlas.margin + atlas.body {
+            let p = px(x, y);
+            assert_eq!(p[3], 0xFF, "tile body must be opaque at ({x},{y})");
+            if p[0] == 0 && p[1] == 0 && p[2] == 0 {
+                opaque_black += 1;
+            } else if p[0] == 255 && p[1] == 255 && p[2] == 255 {
+                opaque_white += 1;
+            } else {
+                panic!("unexpected atlas color at ({x},{y}): {p:?}");
+            }
+        }
+    }
+    assert!(opaque_black > 0 && opaque_white > 0, "first cell must have ink and background");
+    // The centre of the body is inside the first cell.
+    let _ = (body_x, body_y);
+
+    // Every cell differs (16 distinct motifs).
+    let mut cells: Vec<Vec<u8>> = Vec::new();
+    for i in 0..16 {
+        let col = i % MOTIF_ATLAS_COLS;
+        let row = i / MOTIF_ATLAS_COLS;
+        let x0 = col * cell;
+        let y0 = row * cell;
+        let mut bytes = Vec::new();
+        for y in y0..y0 + cell {
+            for x in x0..x0 + cell {
+                let o = (y * atlas.width + x) * 4;
+                bytes.extend_from_slice(&atlas.bgra[o..o + 4]);
+            }
+        }
+        assert!(!cells.contains(&bytes), "duplicate atlas cell {i}");
+        cells.push(bytes);
+    }
+}

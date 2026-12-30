@@ -46,6 +46,9 @@ pub struct Pattern {
     /// Pattern-space dirty rects accumulated by tile changes, for incremental
     /// GPU texture uploads. Bounded: collapses to the full grid if it grows.
     torus_dirty: Vec<Rect>,
+    /// Whether the supersampled `buf` is maintained (CPU/offline rendering).
+    /// GPU-source patterns skip it and render tiles on the GPU instead.
+    maintain_buffer: bool,
 }
 
 impl Pattern {
@@ -57,6 +60,38 @@ impl Pattern {
     /// Position of the screen's top-left corner inside the torus grid.
     pub fn view(&self) -> (usize, usize) {
         self.view
+    }
+
+    /// Cells of tiles changed by animation (rotation, mutation or resorption),
+    /// in pattern coordinates. Mirrored copies are included because `tiles`
+    /// holds all quadrants for symmetric layouts.
+    pub fn changed_tile_rects(&self) -> Vec<Rect> {
+        self.tiles
+            .iter()
+            .filter(|t| t.changed)
+            .map(|t| t.rect(self.cfg.base))
+            .collect()
+    }
+
+    /// Like [`Self::changed_tile_rects`], limited to tiles whose cells
+    /// intersect one of `dirty`.
+    pub fn changed_tile_rects_in(&self, dirty: &[Rect]) -> Vec<Rect> {
+        self.tiles
+            .iter()
+            .filter(|t| t.changed)
+            .map(|t| t.rect(self.cfg.base))
+            .filter(|r| {
+                dirty.iter().any(|d| {
+                    r.x < d.x + d.w && r.x + r.w > d.x && r.y < d.y + d.h && r.y + r.h > d.y
+                })
+            })
+            .collect()
+    }
+
+    /// Whether tile changes have been recorded since the last
+    /// [`Self::take_torus_dirty`] (used as the GPU tile-render signal).
+    pub fn has_pending_tile_changes(&self) -> bool {
+        !self.torus_dirty.is_empty()
     }
 
     /// Take the pattern-space dirty rects accumulated since the last call
@@ -183,16 +218,24 @@ impl Pattern {
     /// different tiling (each launch looks different).
     pub fn new(w: usize, h: usize, cfg: Config) -> Self {
         let seed = crate::rng::time_nonce() ^ ((w as u64) << 32) ^ h as u64;
-        Self::new_seeded(w, h, cfg, Rng::new(seed))
+        Self::new_seeded(w, h, cfg, Rng::new(seed), true)
     }
 
     /// Create a pattern with an explicit deterministic seed (for reproducible
     /// media and tests).
     pub fn with_seed(w: usize, h: usize, cfg: Config, seed: u64) -> Self {
-        Self::new_seeded(w, h, cfg, Rng::from_seed(seed))
+        Self::new_seeded(w, h, cfg, Rng::from_seed(seed), true)
     }
 
-    fn new_seeded(w: usize, h: usize, cfg: Config, mut rng: Rng) -> Self {
+    /// Create a pattern intended as a GPU source: tile state is generated,
+    /// but the CPU supersampled buffer is not allocated or repainted. Use
+    /// [`Self::tile_instances`] to render the tiles on the GPU.
+    pub fn new_gpu_source(w: usize, h: usize, cfg: Config) -> Self {
+        let seed = crate::rng::time_nonce() ^ ((w as u64) << 32) ^ h as u64;
+        Self::new_seeded(w, h, cfg, Rng::new(seed), false)
+    }
+
+    fn new_seeded(w: usize, h: usize, cfg: Config, mut rng: Rng, maintain_buffer: bool) -> Self {
         let base = cfg.base.max(1);
         let max_passes = (base as f64).log2().floor().max(0.0) as usize;
         let passes = cfg.passes.min(max_passes);
@@ -217,7 +260,11 @@ impl Pattern {
         };
         let cw = grid.0 * SS;
         let ch = grid.1 * SS;
-        let mut buf = vec![cfg.bg; cw * ch];
+        let mut buf = if maintain_buffer {
+            vec![cfg.bg; cw * ch]
+        } else {
+            Vec::new()
+        };
 
         let mut motif_picker = MotifPicker::new(cfg.excluded);
 
@@ -293,58 +340,60 @@ impl Pattern {
         if symmetric {
             tiles = mirror_quarter(&tiles, base, grid);
         }
-        let full_clip = if symmetric {
-            // Draw the top-left quarter only, then mirror it.
-            Clip {
-                x0: 0,
-                y0: 0,
-                x1: (grid.0 / 2) * SS,
-                y1: (grid.1 / 2) * SS,
+        if maintain_buffer {
+            let full_clip = if symmetric {
+                // Draw the top-left quarter only, then mirror it.
+                Clip {
+                    x0: 0,
+                    y0: 0,
+                    x1: (grid.0 / 2) * SS,
+                    y1: (grid.1 / 2) * SS,
+                }
+            } else {
+                Clip {
+                    x0: 0,
+                    y0: 0,
+                    x1: cw,
+                    y1: ch,
+                }
+            };
+            let mut borders: Vec<(usize, usize, usize)> = Vec::new();
+            for t in &tiles {
+                if symmetric && t.mirror != 0 {
+                    continue;
+                }
+                draw_tile(
+                    &mut buf,
+                    grid.0,
+                    grid.1,
+                    t.x,
+                    t.y,
+                    t.size(base),
+                    t.depth & 1 == 1,
+                    t.rot as usize,
+                    t.mirror,
+                    cfg.fg,
+                    cfg.bg,
+                    &polys[t.motif as usize],
+                    full_clip,
+                );
+                if cfg.debug_tiles && t.changed {
+                    borders.push((t.x, t.y, t.size(base)));
+                }
             }
-        } else {
-            Clip {
-                x0: 0,
-                y0: 0,
-                x1: cw,
-                y1: ch,
+            // Debug borders go on top of every tile's content.
+            for (x, y, size) in borders {
+                draw_tile_border(
+                    &mut buf,
+                    grid.0,
+                    grid.1,
+                    x,
+                    y,
+                    size,
+                    0xFFFF0000,
+                    full_clip,
+                );
             }
-        };
-        let mut borders: Vec<(usize, usize, usize)> = Vec::new();
-        for t in &tiles {
-            if symmetric && t.mirror != 0 {
-                continue;
-            }
-            draw_tile(
-                &mut buf,
-                grid.0,
-                grid.1,
-                t.x,
-                t.y,
-                t.size(base),
-                t.depth & 1 == 1,
-                t.rot as usize,
-                t.mirror,
-                cfg.fg,
-                cfg.bg,
-                &polys[t.motif as usize],
-                full_clip,
-            );
-            if cfg.debug_tiles && t.changed {
-                borders.push((t.x, t.y, t.size(base)));
-            }
-        }
-        // Debug borders go on top of every tile's content.
-        for (x, y, size) in borders {
-            draw_tile_border(
-                &mut buf,
-                grid.0,
-                grid.1,
-                x,
-                y,
-                size,
-                0xFFFF0000,
-                full_clip,
-            );
         }
 
         let mut app = Self {
@@ -367,8 +416,9 @@ impl Pattern {
             grid,
             view,
             torus_dirty: Vec::new(),
+            maintain_buffer,
         };
-        if symmetric {
+        if symmetric && maintain_buffer {
             app.mirror_buffer_rect(Rect {
                 x: 0,
                 y: 0,
@@ -595,6 +645,11 @@ impl Pattern {
                 h: self.grid.1,
             });
         }
+        if !self.maintain_buffer {
+            // GPU-source patterns render from `tiles`; only `torus_dirty`
+            // (used as a change signal) matters here.
+            return Vec::new();
+        }
         if self.symmetric() {
             for r in self.quarter_rects(expanded) {
                 self.repaint_quarter(r);
@@ -606,6 +661,24 @@ impl Pattern {
             self.repaint_pattern(expanded);
             self.pattern_to_screen(expanded).into_iter().collect()
         }
+    }
+
+    /// Snapshot of every tile (in draw order: largest/depth 0 first) for GPU
+    /// tile rendering. The `invert` flag is the subdivision parity.
+    pub fn tile_instances(&self) -> Vec<crate::tiles::TileInstance> {
+        let base = self.cfg.base;
+        self.tiles
+            .iter()
+            .map(|t| crate::tiles::TileInstance {
+                x: t.x,
+                y: t.y,
+                size: t.size(base),
+                motif: t.motif,
+                rot: t.rot,
+                mirror: t.mirror,
+                invert: t.depth & 1 == 1,
+            })
+            .collect()
     }
 
     /// Redraw a pattern-space rect from all tiles (non-mirrored patterns).

@@ -27,7 +27,7 @@ use carlson_wallpaper::app::args::Args;
 use carlson_wallpaper::app::timerfd::{drain_timerfd, make_poll_timerfd, make_timerfd};
 use carlson_wallpaper::app::{gpu::GpuRenderer, App, AppAnimation, AppSettings};
 use carlson_wallpaper::integration::dbus::GuiCommand;
-use carlson_wallpaper::settings::{ScheduleType, Settings, MAX_ANIMATION_RATE};
+use carlson_wallpaper::settings::{ScheduleType, Settings};
 use carlson_wallpaper::{gui_manager, integration, png, truchet};
 use std::sync::{Arc, Mutex};
 
@@ -262,6 +262,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err(err.into());
         }
 
+        app.begin_frame();
         let wl_revents = pollfds[0].revents;
         if wl_revents != 0 {
             match read_guard.read() {
@@ -283,6 +284,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             drop(read_guard);
         }
 
+        // Rotation/resorption/mutation expirations are collected and applied
+        // together after all roles are handled, so the frame budget can drop
+        // excess changes instead of catching up.
+        let mut animation_expirations = [0u64; 3];
         for (i, role) in roles.iter().enumerate() {
             if pollfds[i].revents & libc::POLLIN == 0 {
                 continue;
@@ -291,44 +296,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Role::Wl => {}
                 Role::Rotation => {
                     if let Some(t) = &rotation_timer {
-                        let exp = drain_timerfd(t);
-                        if exp > 0 {
-                            let n = match app.rotation_type() {
-                                ScheduleType::Batch => app.rotation_rate(),
-                                ScheduleType::Continuous => {
-                                    (exp as usize).min(app.rotation_rate().max(1)).min(MAX_ANIMATION_RATE)
-                                }
-                            };
-                            app.tick(n);
-                        }
+                        animation_expirations[0] = drain_timerfd(t);
                     }
                 }
                 Role::Resorption => {
                     if let Some(t) = &resorption_timer {
-                        let exp = drain_timerfd(t);
-                        if exp > 0 {
-                            let n = match app.resorption_type() {
-                                ScheduleType::Batch => app.resorption_rate(),
-                                ScheduleType::Continuous => {
-                                    (exp as usize).min(app.resorption_rate().max(1)).min(MAX_ANIMATION_RATE)
-                                }
-                            };
-                            app.tick_resorptions(n);
-                        }
+                        animation_expirations[1] = drain_timerfd(t);
                     }
                 }
                 Role::Mutation => {
                     if let Some(t) = &mutation_timer {
-                        let exp = drain_timerfd(t);
-                        if exp > 0 {
-                            let n = match app.mutation_type() {
-                                ScheduleType::Batch => app.mutation_rate(),
-                                ScheduleType::Continuous => {
-                                    (exp as usize).min(app.mutation_rate().max(1)).min(MAX_ANIMATION_RATE)
-                                }
-                            };
-                            app.tick_mutations(n);
-                        }
+                        animation_expirations[2] = drain_timerfd(t);
                     }
                 }
                 Role::Wave => {
@@ -361,9 +339,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        // Present at most one frame per surface for all timers that fired in
-        // this poll iteration.
+        // Apply at most one tile-changing animation within the 8 ms budget,
+        // then present at most one frame per surface for all timers that fired
+        // in this poll iteration.
+        app.apply_animation_ticks(animation_expirations);
         app.flush_redraws();
+        app.end_frame();
 
         if wl_revents & (libc::POLLHUP | libc::POLLERR) != 0 {
             // Compositor hung up; next read will surface BrokenPipe/EOF.

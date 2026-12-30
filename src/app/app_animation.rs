@@ -2,6 +2,7 @@
 
 use std::time::Instant;
 
+use crate::app::frame_budget::AnimationKind;
 use crate::app::App;
 use crate::settings::{Mapping, ScheduleType};
 use crate::truchet::{Pattern, Rect};
@@ -18,6 +19,15 @@ pub trait AppAnimation {
     fn mutation_rate(&self) -> usize;
     fn mutation_type(&self) -> ScheduleType;
     fn take_timers_dirty(&mut self) -> bool;
+    /// Begin timing a frame (called right after the event loop's poll).
+    fn begin_frame(&mut self);
+    /// Finish timing a frame (called after pending redraws are presented).
+    fn end_frame(&mut self);
+    /// Apply at most one pending rotation/resorption/mutation tick within the
+    /// frame budget; drops the rest when the app is falling behind.
+    fn apply_animation_ticks(&mut self, expirations: [u64; 3]);
+    /// Clear frame pacing state (e.g. after waking from display sleep).
+    fn reset_frame_budget(&mut self);
     /// Whether the sinusoidal wave animation should run (non-zero cycle,
     /// sinusoidal mapping, and not asleep).
     fn wave_active(&self) -> bool;
@@ -53,6 +63,55 @@ impl AppAnimation for App {
     }
     fn take_timers_dirty(&mut self) -> bool {
         std::mem::replace(&mut self.timers_dirty, false)
+    }
+
+    fn begin_frame(&mut self) {
+        self.frame_blocked = std::time::Duration::ZERO;
+        self.animation_budget.begin_frame(Instant::now());
+    }
+
+    fn end_frame(&mut self) {
+        self.animation_budget
+            .end_frame(Instant::now(), self.frame_blocked);
+    }
+
+    fn apply_animation_ticks(&mut self, expirations: [u64; 3]) {
+        let Some(kind) = self.animation_budget.pick(expirations, Instant::now()) else {
+            if crate::app::debug_animation() {
+                let dropped = self.animation_budget.dropped_this_frame();
+                if dropped > 0 {
+                    eprintln!("animation: declaring bankruptcy, dropped {dropped} change(s)");
+                }
+            }
+            return;
+        };
+        match kind {
+            AnimationKind::Rotation => {
+                let count = match self.rotation_type {
+                    ScheduleType::Batch => self.rate,
+                    ScheduleType::Continuous => 1,
+                };
+                self.tick(count);
+            }
+            AnimationKind::Resorption => {
+                let count = match self.resorption_type {
+                    ScheduleType::Batch => self.resorption_rate,
+                    ScheduleType::Continuous => 1,
+                };
+                self.tick_resorptions(count);
+            }
+            AnimationKind::Mutation => {
+                let count = match self.mutation_type {
+                    ScheduleType::Batch => self.mutation_rate,
+                    ScheduleType::Continuous => 1,
+                };
+                self.tick_mutations(count);
+            }
+        }
+    }
+
+    fn reset_frame_budget(&mut self) {
+        self.animation_budget.reset_timing(Instant::now());
     }
 
     fn wave_active(&self) -> bool {
@@ -161,13 +220,19 @@ impl App {
             };
             if s.gpu.is_some() {
                 let _ = op(pattern);
-                let uploaded = match (gpu, s.gpu.as_mut()) {
+                let rendered = match (gpu, s.gpu.as_mut()) {
                     (Some(renderer), Some(gpu_surface)) => {
-                        gpu_surface.upload_dirty(renderer, pattern)
+                        if pattern.has_pending_tile_changes() {
+                            gpu_surface.render_tiles(renderer, pattern);
+                            let _ = pattern.take_torus_dirty();
+                            true
+                        } else {
+                            false
+                        }
                     }
                     _ => false,
                 };
-                if uploaded {
+                if rendered {
                     s.needs_redraw = true;
                 }
                 continue;
@@ -207,7 +272,7 @@ impl App {
                 continue;
             }
             if let Some(gpu_surface) = s.gpu.as_mut() {
-                gpu_surface.draw(renderer);
+                self.frame_blocked += gpu_surface.draw(renderer);
             }
             s.needs_redraw = false;
         }
