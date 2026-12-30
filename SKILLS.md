@@ -31,7 +31,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 
 ## Rendering/state design
 - Keep retained render state (`Pattern`): config, tile list, RNG, a shuffled deck of all allowed motif indices, polygon sets for all motifs (15 Carlson + blank `0`), and the supersampled pixel buffer. Don’t regenerate the whole pattern per tick. Each tile stores its own motif index; rotation keeps it, subdivision deals new ones.
-- Initial generation is deterministic (seeded splitmix64, mixed with size) so a given size/config is stable.
+- Initial generation uses a splitmix64 PRNG seeded from time entropy: `Rng::new(seed)` mixes in `time_nonce()` (wall-clock nanoseconds from `SystemTime` mixed with an atomic counter), and `Pattern::new` calls it as `Rng::new(time_nonce() ^ ((w as u64) << 32) ^ h as u64)` so each launch (and each pattern rebuild) gets a different tiling. `Rng::from_seed` is the deterministic variant; `Pattern::with_seed(w, h, cfg, seed)` + `rng::stable_seed(w, h)` (`MEDIA_SEED ^ (w<<32) ^ h`) keep the media examples reproducible.
 - Rotation/resorption/shape-mutation operate on the live tile vec and RNG; resorption may restructure the tile list (keep it depth-sorted, largest first). Shape mutation only rewrites a tile’s motif.
 
 ## Dirty-rect repaint (critical for correctness)
@@ -73,7 +73,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   because nextest/cargo otherwise only run the root package's tests.
 - Daemon bin `carlson-smith-wayland-live-wallpaper` (`src/main.rs` poll loop): the application lives in `src/app/`:
   `mod.rs` = `App`/`SurfaceState` structs and constructor; `app_animation.rs` = `AppAnimation` trait (rates, timer
-  dirty flag, `tick`/`tick_resorptions`/`tick_mutations`); `app_settings.rs` = `AppSettings` trait (config reload,
+  dirty flag, `tick`/`tick_resorptions`/`tick_mutations`/`tick_wave`, `flush_redraws`); `app_settings.rs` = `AppSettings` trait (config reload,
   `apply_settings`, DMS follow, `poll_dms`); `app_frames.rs` = frame-callback throttle and shm commits
   (`commit_surface_canvas`, `on_frame_done`, `retry_stalled_frames`); `app_surfaces.rs` = background layer surface
   creation and sleep/wake (`is_asleep`, `set_asleep`); `app_input.rs` = pending-click / shortcut glue
@@ -92,18 +92,35 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   `main.rs`; if it fails, the daemon logs a warning and uses the old CPU/shm path. For GPU surfaces the CPU `Pattern`
   is built with `Mapping::Linear` (tile source only) and uploaded as a `Rgba8Unorm` torus texture at 2x output
   resolution (`Pattern::torus_rgba()` / `torus_rgba_rect(rect)`, GPU mip chain via `mip.wgsl`); the fragment shader
-  `mapping.wgsl` computes the source coordinate for every output pixel for all five `Mapping` variants (linear uses
+  `mapping.wgsl` computes the source coordinate for every output pixel for all six `Mapping` variants (linear uses
   `view`; hyperbolic/gravity/sinusoidal/sinusoidal-angle/Perlin mirror `truchet/src/warp.rs`) and samples the mipmapped
   texture with `AddressMode::Repeat`, so mip selection is automatic from coordinate derivatives. Uniform block
-  `uniforms::Params` (64 bytes) carries screen size, period, view, base, hyperbolic radius/k, gravity rt/swirl/step,
+  `uniforms::Params` (80 bytes) carries screen size, period, view, base, hyperbolic radius/k, gravity rt/swirl/step,
   sinusoidal amplitude/scale/angle/phase, the Perlin fields and the mapping discriminant; the 4097-sample gravity arc-length table is a storage
-  buffer (`GravityProfile::table()`). Animation ticks drain `Pattern::take_torus_dirty()`, upload only those rects
-  into mip 0, regenerate mips on the GPU and draw; config changes rebuild the texture/uniforms. Device limits come
-  from `adapter.limits()` because the 2x source (e.g. 11040px wide) exceeds wgpu's default 8192 texture limit. On
-  sleep the wgpu surface is dropped before destroying the Wayland surface. Live check on this machine: RADV RX 7600
-  XT, Vulkan; all five mappings matched the CPU `--dump` output (max diff 32, mean < 0.4 at 5120x1440), ~5.9% of one
-  core at 9 ops/s and ~13.5% at 21 ops/s (previously ~64%). Offline modes (`--dump`, `--sheet`, media examples,
-  tests) still use the CPU `Pattern`/warp path.
+  buffer (`GravityProfile::table()`). The source texture is `Bgra8Unorm` (or `Bgra8UnormSrgb` for sRGB surfaces),
+  matching `Pattern.buf`'s in-memory `[B,G,R,A]` byte order. Animation ticks drain `Pattern::take_torus_dirty()` and
+  upload only those rects into mip 0: interior rects are copied zero-copy from the already-rasterized torus buffer
+  (`Pattern::torus_buffer_bgra` + `torus_buffer_stride`, avoiding a second CPU tile rasterization and RGBA
+  conversion), while seam-touching rects (`Pattern::torus_rect_needs_wrap`) are rendered from tiles with wrapped
+  copies (`Pattern::torus_bgra_rect`); mips are regenerated on the GPU. `tick_surfaces`/`tick_wave` only mark `SurfaceState.needs_redraw`; `main.rs` calls
+  `App::flush_redraws()` once after handling all poll roles, so multiple timers firing together coalesce into one
+  draw per surface. Mapping-only config changes call `GpuSurface::update_mapping` (uniforms only); only tile-affecting
+  config fields rebuild the texture. `add_background_surface` ignores an output that already has a surface and
+  `OutputHandler::new_output` ignores events while asleep, so sleep/wake cannot create duplicate background layers
+  (previously a single daemon could end up with two `truchet-bg` surfaces on one output, doubling CPU). Device limits
+  come from `adapter.limits()` because the 2x source (e.g. 11040px wide) exceeds wgpu's default 8192 texture limit.
+  On sleep the wgpu surface is dropped before destroying the Wayland surface. Live check on this machine: RADV RX 7600
+  XT, Vulkan; all six mappings matched the CPU `--dump` output (max diff 32, mean < 0.4 at 5120x1440), ~5.9% of one
+  core at 9 ops/s and ~13.5% at 21 ops/s with the old CPU rasterization (previously ~64%). Offline modes (`--dump`,
+  `--sheet`, media examples, tests) still use the CPU `Pattern`/warp path.
+- Performance profile (2026-12-30, current sinusoidal config at 5120x1440): perf showed ~75% of daemon CPU in
+  `truchet::raster::fill` (CPU tile rasterization on animation ticks), ~7% in `rgba_from_u32`, ~3.5% in
+  `mirror_buffer_rect`; wave-only (rotation/resorption/mutation = 0) had no `fill` samples and was tiny. Main causes
+  were duplicate layer surfaces per output (single daemon, two `truchet-bg` surfaces, 20.9% CPU; one surface 7.2%) and
+  rasterizing every changed tile twice (once into `Pattern.buf`, once into `torus_rgba_rect`/`draw_torus_rect`).
+  Fixes above remove the duplicate surface and reuse `buf` (zero-copy BGRA) for interior uploads; after the fixes
+  the same configuration measured 3.3-4.9% of one core (service daemon: 4.7%) with one surface, and perf samples
+  dropped from 1726 to 934 over 20 s. The sinusoidal fragment shader is not a CPU bottleneck.
 - GUI bin `carlson-smith-wallpaper-settings` (`src/bin/settings/`): ordinary winit/eframe (glow) window, `app_id = carlson-smith-wallpaper-settings`. Owns the config file; daemon only reads it.
 - GUI lifecycle: `gui_manager` thread owns spawn/close/reap. Spawn = sibling of the daemon binary (`--settings-bin` to override), then it waits (bounded, `GUI_START_TIMEOUT`) for the new process to claim `org.carlsonsmith.Wallpaper.Settings`, so a repeated command during startup cannot spawn a second window. Close = D-Bus `Close` on the GUI's own name, which does `ctx.send_viewport_cmd(ViewportCommand::Close)` — thread-safe and wakes the winit loop; eframe then exits and the name is released. `Show` is **idempotent**: if the window is already running it does nothing (the old close-and-respawn behavior made repeated/stale clicks look like the window closed and immediately relaunched); `Hide` closes it, `Toggle` switches. The GUI claims its D-Bus name (with `DoNotQueue`) in `main()` *before* creating the eframe window, so a second launch exits without opening a window and the daemon sees it as running as soon as it starts.
 - Daemon control service: `org.carlsonsmith.Wallpaper` (`Show`/`Hide`/`Toggle`/`GetEffectiveConfig`) on a zbus thread; methods only push to an mpsc consumed by `gui_manager` (it may block freely; the wallpaper loop never does). `--gui-show`/`--gui-hide` are clients handled before any Wayland/config init; error+exit(1) if no daemon owns the name.
@@ -195,8 +212,8 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   coordinates: `sample = ((p - screen_centre) / base) * scale`, `f = 1 + amplitude_sum` via fBm over
   `perlin_octaves` (each octave doubles frequency and halves amplitude, normalised by the amplitude sum), then
   `source = period/2 + (p - screen_centre) + base * amplitude * (fbm_x(sample), fbm_y(sample))`. The x and y fields
-  use the same parameters but different fixed seeds (`PERLIN_SEED_X`, `PERLIN_SEED_Y`); their 512-entry permutation
-  tables are built with the crate `Rng` and uploaded to the shader as one 1024-entry `u32` storage buffer (x table at
+  use the same parameters but different fixed seeds (`PERLIN_SEED_X`, `PERLIN_SEED_Y`) mixed with one time-sourced nonce; their 512-entry permutation
+  tables are built once per process with `Rng::from_seed` and cached in a `OnceLock`, then uploaded to the shader as one 1024-entry `u32` storage buffer (x table at
   offset 0, y table at offset 512). CPU implementation: `PerlinProfile::source`/`perlin2`/`perlin_fbm` in
   `truchet/src/warp.rs`; GPU implementation: `mapping.wgsl` (`perlin2`/`perlin_fbm`, case `5u`). CPU mip level
   uses a finite-difference Jacobian; GPU uses texture-sampling derivatives.

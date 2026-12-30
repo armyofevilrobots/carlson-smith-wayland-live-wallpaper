@@ -15,6 +15,7 @@ mod visuals;
 
 use carlson_wallpaper::settings::theme::{resolve_palette, PaletteColors, ThemeArg};
 use carlson_wallpaper::settings::Settings;
+use carlson_wallpaper::truchet::rng::stable_seed;
 use carlson_wallpaper::truchet::Pattern;
 use carlson_wallpaper::{png, settings::Config};
 use clap::ValueEnum;
@@ -114,7 +115,7 @@ fn make_pattern(theme: &str, w: usize, h: usize) -> Result<Pattern, String> {
         mapping: carlson_wallpaper::settings::Mapping::Linear,
         ..Config::default()
     };
-    Ok(Pattern::new(w, h, cfg))
+    Ok(Pattern::with_seed(w, h, cfg, stable_seed(w, h)))
 }
 
 /// The exclusion-accordion thumbnails, drawn like the real Settings window.

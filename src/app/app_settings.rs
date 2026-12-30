@@ -79,6 +79,14 @@ impl App {
             || self.mutation_type != self.settings.mutation_schedule()
             || self.wave_rate != wave_rate
             || self.cfg.mapping != cfg.mapping;
+        let tile_changed = cfg.base != self.cfg.base
+            || cfg.passes != self.cfg.passes
+            || cfg.probability != self.cfg.probability
+            || cfg.fg != self.cfg.fg
+            || cfg.bg != self.cfg.bg
+            || cfg.debug_tiles != self.cfg.debug_tiles
+            || cfg.excluded != self.cfg.excluded
+            || cfg.subdivision_strategy != self.cfg.subdivision_strategy;
         let pattern_changed = cfg != self.cfg;
 
         self.cfg = cfg;
@@ -101,23 +109,34 @@ impl App {
                 continue;
             }
             if s.gpu.is_some() {
-                let source_cfg = crate::settings::Config {
-                    mapping: crate::settings::Mapping::Linear,
-                    ..cfg
-                };
-                let pattern = Pattern::new(s.width, s.height, source_cfg);
-                if let (Some(renderer), Some(gpu_surface)) = (&self.gpu, s.gpu.as_mut()) {
-                    match gpu_surface.rebuild(renderer, &pattern, &cfg) {
-                        Ok(()) => {
-                            gpu_surface.set_sinusoidal_phase(renderer, self.sinusoidal_phase as f32);
-                            gpu_surface.draw(renderer)
-                        }
-                        Err(e) => {
-                            eprintln!("warning: could not update wgpu surface: {e}")
+                if tile_changed {
+                    let source_cfg = crate::settings::Config {
+                        mapping: crate::settings::Mapping::Linear,
+                        ..cfg
+                    };
+                    let pattern = Pattern::new(s.width, s.height, source_cfg);
+                    if let (Some(renderer), Some(gpu_surface)) = (&self.gpu, s.gpu.as_mut()) {
+                        match gpu_surface.rebuild(renderer, &pattern, &cfg) {
+                            Ok(()) => {
+                                gpu_surface
+                                    .set_sinusoidal_phase(renderer, self.sinusoidal_phase as f32);
+                                gpu_surface.draw(renderer)
+                            }
+                            Err(e) => {
+                                eprintln!("warning: could not update wgpu surface: {e}")
+                            }
                         }
                     }
+                    s.pattern = Some(pattern);
+                } else if let (Some(renderer), Some(gpu_surface), Some(pattern)) =
+                    (&self.gpu, s.gpu.as_mut(), s.pattern.as_ref())
+                {
+                    // Mapping-only change: update uniforms, keep the tile
+                    // source texture and mip chain.
+                    gpu_surface.update_mapping(renderer, pattern, &cfg);
+                    gpu_surface.set_sinusoidal_phase(renderer, self.sinusoidal_phase as f32);
+                    gpu_surface.draw(renderer);
                 }
-                s.pattern = Some(pattern);
                 continue;
             }
             let mut pattern = Pattern::new(s.width, s.height, cfg);

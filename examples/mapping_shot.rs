@@ -16,6 +16,7 @@ use carlson_wallpaper::settings::theme::ThemeArg;
 use carlson_wallpaper::settings::{
     motif_index, parse_color, Config, Mapping, SubdivisionStrategy, BLANK_MOTIF_BIT,
 };
+use carlson_wallpaper::truchet::rng::stable_seed;
 use carlson_wallpaper::{png, truchet::Pattern};
 use clap::ValueEnum;
 
@@ -69,7 +70,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ..Config::default()
     };
     std::fs::create_dir_all(out_dir)?;
-    let mut pattern = Pattern::new(w, h, cfg);
+    let mut pattern = Pattern::with_seed(w, h, cfg, stable_seed(w, h));
     for i in 0..frames {
         // The live animation throttles warp refreshes; offline frames must be
         // current, so force one before capturing.

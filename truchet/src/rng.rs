@@ -1,15 +1,51 @@
-//! Deterministic PRNG and the shuffled motif deck.
+//! Splitmix64 PRNG and the shuffled motif deck.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::motifs::CARLSON_MOTIFS;
 
-/// Deterministic PRNG (splitmix64) so the pattern is stable per resolution.
+/// Base seed used by the reproducible media examples.
+pub const MEDIA_SEED: u64 = 0x0A24_BEEF_CAFE_F00D;
+
+/// Deterministic seed for a given output size, used by the media examples to
+/// keep generated images reproducible: `MEDIA_SEED ^ (w << 32) ^ h`.
+pub fn stable_seed(w: usize, h: usize) -> u64 {
+    MEDIA_SEED ^ ((w as u64) << 32) ^ h as u64
+}
+
+/// Time-sourced entropy for seeding the PRNG: the current wall-clock time in
+/// nanoseconds mixed with a process-wide counter so every call differs even
+/// when the clock resolution is coarse (or two calls happen at the same
+/// instant).
+pub(crate) fn time_nonce() -> u64 {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    nanos ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
+/// Splitmix64 PRNG. `Rng::new` mixes a time-based nonce into the seed, so
+/// each seeding is time-sourced even when the caller's base seed is constant;
+/// `Rng::from_seed` is the deterministic variant.
 #[derive(Clone)]
 pub(crate) struct Rng(u64);
 
 impl Rng {
+    /// Seed with `seed` mixed with a time-based nonce.
     pub(crate) fn new(seed: u64) -> Self {
+        Self(seed ^ time_nonce())
+    }
+
+    /// Deterministic PRNG from an explicit seed (no time entropy), for
+    /// reproducible media generation and tests.
+    pub(crate) fn from_seed(seed: u64) -> Self {
         Self(seed)
     }
+
     pub(crate) fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;

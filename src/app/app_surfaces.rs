@@ -19,6 +19,12 @@ impl App {
         qh: &QueueHandle<App>,
         output: wl_output::WlOutput,
     ) {
+        // One background surface per output: `new_output` can fire again
+        // around sleep/wake, and duplicating the surface duplicates all
+        // rendering work (pattern, textures, animation, mips).
+        if self.surfaces.iter().any(|s| s.output == output) {
+            return;
+        }
         let wl_surface = self.compositor_state.create_surface(qh);
         let layer_surface = self.layer_shell.create_layer_surface(
             qh,
@@ -48,6 +54,7 @@ impl App {
             committed_at: None,
             pending_damage: Vec::new(),
             gpu: None,
+            needs_redraw: false,
         });
     }
 

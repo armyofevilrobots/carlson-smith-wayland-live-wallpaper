@@ -72,7 +72,8 @@ impl Pattern {
     }
 
     /// One pattern-space region of the torus source at `SS` times output
-    /// resolution, as tightly packed RGBA8 bytes (`rect.w * 2` by `rect.h * 2`).
+    /// resolution, as tightly packed RGBA8 bytes (`rect.w * 2` by `rect.h * 2`),
+    /// rendered directly from the tiles (with wrapped copies).
     pub fn torus_rgba_rect(&self, rect: Rect) -> Vec<u8> {
         let (gw, gh) = self.grid;
         let x = rect.x.min(gw);
@@ -88,7 +89,110 @@ impl Pattern {
         rgba_from_u32(&buf)
     }
 
+    /// One pattern-space region copied from the already-rasterized
+    /// supersampled torus buffer as tightly packed RGBA8 bytes, without
+    /// re-rendering tiles. Used for GPU dirty-rect uploads away from the torus
+    /// seam (the buffer is kept up to date by every tile repaint).
+    pub fn torus_rgba_from_buffer(&self, rect: Rect) -> Vec<u8> {
+        let (gw, gh) = self.grid;
+        let x = rect.x.min(gw);
+        let y = rect.y.min(gh);
+        let w = rect.w.min(gw - x);
+        let h = rect.h.min(gh - y);
+        if w == 0 || h == 0 {
+            return Vec::new();
+        }
+        let buf_w = gw * SS;
+        let out_w = w * SS;
+        let out_h = h * SS;
+        let mut out = Vec::with_capacity(out_w * out_h * 4);
+        for row in 0..out_h {
+            let start = (y * SS + row) * buf_w + x * SS;
+            for &c in &self.buf[start..start + out_w] {
+                out.extend_from_slice(&[
+                    ((c >> 16) & 0xFF) as u8,
+                    ((c >> 8) & 0xFF) as u8,
+                    (c & 0xFF) as u8,
+                    0xFF,
+                ]);
+            }
+        }
+        out
+    }
+
+    /// Whether `rect` is close enough to a torus edge that wrapped overhangs
+    /// of tiles from the opposite edge can affect its pixels. Rects that do
+    /// not touch a seam can be copied straight from `buf`; seam rects are
+    /// rendered from tiles with wrapped copies via [`Self::torus_rgba_rect`].
+    pub fn torus_rect_needs_wrap(&self, rect: Rect) -> bool {
+        let margin = overflow_margin(self.cfg.base) as isize;
+        let (gw, gh) = (self.grid.0 as isize, self.grid.1 as isize);
+        let x0 = rect.x as isize;
+        let y0 = rect.y as isize;
+        let x1 = x0 + rect.w as isize;
+        let y1 = y0 + rect.h as isize;
+        x0 < margin || y0 < margin || x1 + margin > gw || y1 + margin > gh
+    }
+
+    /// Full torus source image at `SS` times output resolution, as tightly
+    /// packed BGRA8 bytes (the shm byte order, ready for a `Bgra8Unorm` GPU
+    /// texture upload).
+    pub fn torus_bgra(&self) -> Vec<u8> {
+        let src = self.periodic_source();
+        let (gw, gh) = self.grid;
+        shm_from_u32(&src, gw * SS, gh * SS)
+    }
+
+    /// One pattern-space region of the torus source at `SS` times output
+    /// resolution, as tightly packed BGRA8 bytes (rendered from tiles with
+    /// wrapped copies).
+    pub fn torus_bgra_rect(&self, rect: Rect) -> Vec<u8> {
+        let (gw, gh) = self.grid;
+        let x = rect.x.min(gw);
+        let y = rect.y.min(gh);
+        let w = rect.w.min(gw - x);
+        let h = rect.h.min(gh - y);
+        if w == 0 || h == 0 {
+            return Vec::new();
+        }
+        let rect = Rect { x, y, w, h };
+        let mut buf = vec![self.cfg.bg; (w * SS) * (h * SS)];
+        self.draw_torus_rect(rect, &mut buf);
+        shm_from_u32(&buf, w * SS, h * SS)
+    }
+
+    /// Raw view of the supersampled torus buffer in BGRA8 byte order.
+    pub fn torus_buffer_bgra(&self) -> &[u8] {
+        // `buf` is `Vec<u32>`; on little-endian the memory bytes of an
+        // `0xAARRGGBB` value are B, G, R, A, which is exactly the shm/BGRA
+        // texture order.
+        unsafe {
+            std::slice::from_raw_parts(
+                self.buf.as_ptr() as *const u8,
+                self.buf.len() * std::mem::size_of::<u32>(),
+            )
+        }
+    }
+
+    /// Row stride in bytes of [`Self::torus_buffer_bgra`].
+    pub fn torus_buffer_stride(&self) -> usize {
+        self.grid.0 * SS * 4
+    }
+
+    /// Create a pattern with a time-sourced seed, so every call produces a
+    /// different tiling (each launch looks different).
     pub fn new(w: usize, h: usize, cfg: Config) -> Self {
+        let seed = crate::rng::time_nonce() ^ ((w as u64) << 32) ^ h as u64;
+        Self::new_seeded(w, h, cfg, Rng::new(seed))
+    }
+
+    /// Create a pattern with an explicit deterministic seed (for reproducible
+    /// media and tests).
+    pub fn with_seed(w: usize, h: usize, cfg: Config, seed: u64) -> Self {
+        Self::new_seeded(w, h, cfg, Rng::from_seed(seed))
+    }
+
+    fn new_seeded(w: usize, h: usize, cfg: Config, mut rng: Rng) -> Self {
         let base = cfg.base.max(1);
         let max_passes = (base as f64).log2().floor().max(0.0) as usize;
         let passes = cfg.passes.min(max_passes);
@@ -115,7 +219,6 @@ impl Pattern {
         let ch = grid.1 * SS;
         let mut buf = vec![cfg.bg; cw * ch];
 
-        let mut rng = Rng::new(0x0A24_BEEF_CAFE_F00D ^ ((w as u64) << 32) ^ h as u64);
         let mut motif_picker = MotifPicker::new(cfg.excluded);
 
         // Mirrored patterns generate the top-left quarter only; the other
@@ -498,13 +601,10 @@ impl Pattern {
             }
             self.orbit_dirty(cell, margin)
         } else {
-            match self.pattern_to_screen(expanded) {
-                Some(sr) => {
-                    self.repaint_pattern(sr);
-                    vec![sr]
-                }
-                None => Vec::new(),
-            }
+            // Update the full pattern-space region (including any off-screen
+            // part of the grid) so GPU uploads from `buf` are complete.
+            self.repaint_pattern(expanded);
+            self.pattern_to_screen(expanded).into_iter().collect()
         }
     }
 

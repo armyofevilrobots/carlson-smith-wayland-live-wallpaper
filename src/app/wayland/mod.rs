@@ -105,6 +105,10 @@ impl OutputHandler for App {
         qh: &QueueHandle<Self>,
         output: wl_output::WlOutput,
     ) {
+        if self.asleep {
+            // Surfaces are recreated for all outputs on wake.
+            return;
+        }
         self.add_background_surface(qh, output);
     }
 

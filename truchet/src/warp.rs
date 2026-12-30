@@ -456,9 +456,9 @@ const PERLIN_GRADIENTS: [(f64, f64); 8] = [
     (-0.707_106_78, -0.707_106_78),
 ];
 
-/// Build a 512-entry permutation table from a seed.
+/// Build a 512-entry permutation table from an explicit seed.
 fn perlin_permutation(seed: u64) -> [u8; 512] {
-    let mut rng = crate::rng::Rng::new(seed);
+    let mut rng = crate::rng::Rng::from_seed(seed);
     let mut p: [u8; 256] = std::array::from_fn(|i| i as u8);
     for i in (1..256).rev() {
         let j = (rng.next_u64() as usize) % (i + 1);
@@ -472,12 +472,19 @@ fn perlin_permutation(seed: u64) -> [u8; 512] {
 }
 
 /// The two Perlin permutation tables: x displacement first, y displacement
-/// second. They use different seeds and are otherwise identical.
+/// second. They use different seeds but otherwise identical parameters. The
+/// tables are generated once per process from a time-sourced nonce (so each
+/// launch gets a fresh pair while the CPU warp and the GPU shader share the
+/// same tables).
 pub fn perlin_tables() -> ([u8; 512], [u8; 512]) {
-    (
-        perlin_permutation(PERLIN_SEED_X),
-        perlin_permutation(PERLIN_SEED_Y),
-    )
+    static TABLES: std::sync::OnceLock<([u8; 512], [u8; 512])> = std::sync::OnceLock::new();
+    *TABLES.get_or_init(|| {
+        let nonce = crate::rng::time_nonce();
+        (
+            perlin_permutation(nonce ^ PERLIN_SEED_X),
+            perlin_permutation(nonce ^ PERLIN_SEED_Y),
+        )
+    })
 }
 
 fn perlin_fade(t: f64) -> f64 {

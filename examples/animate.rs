@@ -6,6 +6,7 @@
 //! (4 quarter-turns + 2 resorptions), then writes `frameNNN.png`.
 
 use carlson_wallpaper::settings::Config;
+use carlson_wallpaper::truchet::rng::stable_seed;
 use carlson_wallpaper::{png, truchet::Pattern};
 
 fn main() {
@@ -32,7 +33,7 @@ fn main() {
         mapping: carlson_wallpaper::settings::Mapping::Linear,
         ..Config::default()
     };
-    let mut pattern = Pattern::new(w, h, cfg);
+    let mut pattern = Pattern::with_seed(w, h, cfg, stable_seed(w, h));
     for i in 0..frames {
         let rgba = png::from_shm(&pattern.downsample_full());
         let path = format!("{out_dir}/frame{i:03}.png");

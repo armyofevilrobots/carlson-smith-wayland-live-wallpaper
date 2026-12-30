@@ -87,11 +87,11 @@ impl AppAnimation for App {
             self.last_cpu_wave = now;
         }
         for s in &mut self.surfaces {
-            if let Some(gpu_surface) = s.gpu.as_mut() {
-                if let Some(renderer) = &self.gpu {
+            if s.gpu.is_some() {
+                if let (Some(renderer), Some(gpu_surface)) = (&self.gpu, s.gpu.as_mut()) {
                     gpu_surface.set_sinusoidal_phase(renderer, phase_f);
-                    gpu_surface.draw(renderer);
                 }
+                s.needs_redraw = true;
                 continue;
             }
             if !cpu_due {
@@ -161,11 +161,14 @@ impl App {
             };
             if s.gpu.is_some() {
                 let _ = op(pattern);
-                let (Some(renderer), Some(gpu_surface)) = (gpu, s.gpu.as_mut()) else {
-                    continue;
+                let uploaded = match (gpu, s.gpu.as_mut()) {
+                    (Some(renderer), Some(gpu_surface)) => {
+                        gpu_surface.upload_dirty(renderer, pattern)
+                    }
+                    _ => false,
                 };
-                if gpu_surface.upload_dirty(renderer, pattern) {
-                    gpu_surface.draw(renderer);
+                if uploaded {
+                    s.needs_redraw = true;
                 }
                 continue;
             }
@@ -187,6 +190,26 @@ impl App {
                 self.retry_delay,
                 Instant::now(),
             );
+        }
+    }
+
+    /// Present any pending GPU frames. All animation roles handled in one poll
+    /// iteration coalesce into a single draw per surface.
+    pub fn flush_redraws(&mut self) {
+        let Some(renderer) = &self.gpu else {
+            for s in &mut self.surfaces {
+                s.needs_redraw = false;
+            }
+            return;
+        };
+        for s in &mut self.surfaces {
+            if !s.needs_redraw {
+                continue;
+            }
+            if let Some(gpu_surface) = s.gpu.as_mut() {
+                gpu_surface.draw(renderer);
+            }
+            s.needs_redraw = false;
         }
     }
 }

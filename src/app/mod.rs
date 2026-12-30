@@ -79,6 +79,8 @@ pub struct SurfaceState {
     pending_damage: Vec<Rect>,
     /// wgpu surface state when the GPU renderer is active for this output.
     gpu: Option<GpuSurface>,
+    /// A GPU redraw is pending until the poll loop finishes processing events.
+    needs_redraw: bool,
 }
 
 pub struct App {

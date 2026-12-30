@@ -361,6 +361,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
+        // Present at most one frame per surface for all timers that fired in
+        // this poll iteration.
+        app.flush_redraws();
+
         if wl_revents & (libc::POLLHUP | libc::POLLERR) != 0 {
             // Compositor hung up; next read will surface BrokenPipe/EOF.
         }

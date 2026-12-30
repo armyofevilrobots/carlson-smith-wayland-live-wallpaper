@@ -374,33 +374,29 @@ impl GpuRenderer {
     }
 }
 
-/// Choose a surface format and a matching source texture format. Non-sRGB
-/// formats preserve the CPU-rendered colors directly; if the surface only
-/// offers sRGB formats, both sides use sRGB so colors still round-trip.
+/// Choose a surface format and a matching source texture format. The source
+/// texture is always BGRA because `Pattern.buf` stores `0xAARRGGBB` (B, G, R,
+/// A in memory on little-endian); non-sRGB surfaces preserve the CPU-rendered
+/// colors directly, while sRGB surfaces use an sRGB source so colors still
+/// round-trip.
 fn choose_formats(
     caps: &wgpu::SurfaceCapabilities,
 ) -> (wgpu::TextureFormat, wgpu::TextureFormat) {
-    const CANDIDATES: [(wgpu::TextureFormat, wgpu::TextureFormat); 4] = [
-        (
-            wgpu::TextureFormat::Bgra8Unorm,
-            wgpu::TextureFormat::Rgba8Unorm,
-        ),
-        (
-            wgpu::TextureFormat::Rgba8Unorm,
-            wgpu::TextureFormat::Rgba8Unorm,
-        ),
-        (
-            wgpu::TextureFormat::Bgra8UnormSrgb,
-            wgpu::TextureFormat::Rgba8UnormSrgb,
-        ),
-        (
-            wgpu::TextureFormat::Rgba8UnormSrgb,
-            wgpu::TextureFormat::Rgba8UnormSrgb,
-        ),
-    ];
-    for &(surface, source) in &CANDIDATES {
-        if caps.formats.contains(&surface) {
-            return (surface, source);
+    let source_for = |surface: wgpu::TextureFormat| {
+        if surface.is_srgb() {
+            wgpu::TextureFormat::Bgra8UnormSrgb
+        } else {
+            wgpu::TextureFormat::Bgra8Unorm
+        }
+    };
+    for preferred in [
+        wgpu::TextureFormat::Bgra8Unorm,
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+    ] {
+        if caps.formats.contains(&preferred) {
+            return (preferred, source_for(preferred));
         }
     }
     let format = caps
@@ -408,12 +404,7 @@ fn choose_formats(
         .first()
         .copied()
         .unwrap_or(wgpu::TextureFormat::Bgra8Unorm);
-    let source = if format.is_srgb() {
-        wgpu::TextureFormat::Rgba8UnormSrgb
-    } else {
-        wgpu::TextureFormat::Rgba8Unorm
-    };
-    (format, source)
+    (format, source_for(format))
 }
 
 /// One output's GPU state: swapchain surface, torus source texture (mip 0 is
@@ -578,12 +569,31 @@ impl GpuSurface {
         }
         let ss = crate::truchet::SUPERSAMPLE as u32;
         for rect in dirty {
-            let data = pattern.torus_rgba_rect(rect);
-            if data.is_empty() {
+            if rect.w == 0 || rect.h == 0 {
                 continue;
             }
             let w = rect.w as u32 * ss;
             let h = rect.h as u32 * ss;
+            // Prefer the already-rasterized torus buffer (zero-copy, BGRA)
+            // instead of drawing the tiles a second time; only seam-touching
+            // rects need wrapped tile copies rendered from scratch.
+            let wrapped = pattern.torus_rect_needs_wrap(rect);
+            let owned = if wrapped {
+                pattern.torus_bgra_rect(rect)
+            } else {
+                Vec::new()
+            };
+            let stride = pattern.torus_buffer_stride();
+            let start = (rect.y * ss as usize) * stride + (rect.x * ss as usize) * 4;
+            let buf = pattern.torus_buffer_bgra();
+            if start >= buf.len() {
+                continue;
+            }
+            let data: &[u8] = if wrapped { &owned } else { &buf[start..] };
+            if data.is_empty() {
+                continue;
+            }
+            let bytes_per_row = if wrapped { w * 4 } else { stride as u32 };
             renderer.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &self.source_texture,
@@ -595,10 +605,10 @@ impl GpuSurface {
                     },
                     aspect: wgpu::TextureAspect::All,
                 },
-                &data,
+                data,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(w * 4),
+                    bytes_per_row: Some(bytes_per_row),
                     rows_per_image: Some(h),
                 },
                 wgpu::Extent3d {
@@ -610,6 +620,12 @@ impl GpuSurface {
         }
         self.generate_mips(renderer);
         true
+    }
+
+    /// Update only the mapping uniforms (mapping type and its parameters);
+    /// the tile source texture and mip chain are left untouched.
+    pub fn update_mapping(&mut self, renderer: &GpuRenderer, pattern: &Pattern, cfg: &Config) {
+        self.update_uniforms(renderer, pattern, cfg);
     }
 
     /// Update the sinusoidal mapping's wave phase (radians) and rewrite only
@@ -699,7 +715,7 @@ impl GpuSurface {
     }
 
     fn upload_full(&self, renderer: &GpuRenderer, pattern: &Pattern) {
-        let data = pattern.torus_rgba();
+        let data = pattern.torus_bgra();
         let (gw, gh) = pattern.grid();
         let w = (gw * crate::truchet::SUPERSAMPLE) as u32;
         let h = (gh * crate::truchet::SUPERSAMPLE) as u32;
@@ -965,10 +981,11 @@ mod tests {
         h: usize,
         sinusoidal_phase: f32,
     ) -> Vec<u8> {
-        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let source_format = wgpu::TextureFormat::Bgra8Unorm;
+        let target_format = wgpu::TextureFormat::Rgba8Unorm;
         let (source_texture, mip_levels, sampling_view, mip_views) =
-            create_source_texture(renderer, pattern, format);
-        let data = pattern.torus_rgba();
+            create_source_texture(renderer, pattern, source_format);
+        let data = pattern.torus_bgra();
         let tw = (pattern.grid().0 * SUPERSAMPLE) as u32;
         let th = (pattern.grid().1 * SUPERSAMPLE) as u32;
         renderer.queue.write_texture(
@@ -991,7 +1008,7 @@ mod tests {
             },
         );
         let mip_bind_groups = make_mip_bind_groups(renderer, &mip_views);
-        let mip_pipeline = renderer.create_mip_pipeline(format);
+        let mip_pipeline = renderer.create_mip_pipeline(source_format);
         generate_mips(
             renderer,
             &mip_pipeline,
@@ -1022,7 +1039,7 @@ mod tests {
             .write_buffer(&gravity_buffer, 0, bytemuck::cast_slice(&uniforms.gravity));
         let mapping_bind_group =
             make_mapping_bind_group(renderer, &sampling_view, &params_buffer, &gravity_buffer);
-        let pipeline = renderer.create_mapping_pipeline(format);
+        let pipeline = renderer.create_mapping_pipeline(target_format);
 
         let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("test target"),
@@ -1034,7 +1051,7 @@ mod tests {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format,
+            format: target_format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
@@ -1108,7 +1125,12 @@ mod tests {
             } else {
                 0.0
             };
-            let mut cpu_pattern = Pattern::new(w, h, cfg);
+            let mut cpu_pattern = Pattern::with_seed(
+                w,
+                h,
+                cfg,
+                crate::truchet::rng::stable_seed(w, h),
+            );
             if phase != 0.0 {
                 cpu_pattern.set_sinusoidal_phase(phase);
             }
@@ -1117,8 +1139,7 @@ mod tests {
                 .chunks_exact(4)
                 .flat_map(|px| [px[2], px[1], px[0], px[3]])
                 .collect();
-            let source_pattern = Pattern::new(w, h, Config { mapping: Mapping::Linear, ..cfg });
-            let gpu = gpu_render(&renderer, &source_pattern, &cfg, w, h, phase as f32);
+            let gpu = gpu_render(&renderer, &cpu_pattern, &cfg, w, h, phase as f32);
             assert_eq!(gpu.len(), cpu.len());
 
             let mut diff_sum = 0u64;
@@ -1169,7 +1190,12 @@ mod tests {
             sinusoidal_amplitude: 0.25,
             ..Config::default()
         };
-        let source = Pattern::new(w, h, Config { mapping: Mapping::Linear, ..cfg });
+        let source = Pattern::with_seed(
+            w,
+            h,
+            Config { mapping: Mapping::Linear, ..cfg },
+            crate::truchet::rng::stable_seed(w, h),
+        );
         let still = gpu_render(&renderer, &source, &cfg, w, h, 0.0);
         let forward = gpu_render(
             &renderer,

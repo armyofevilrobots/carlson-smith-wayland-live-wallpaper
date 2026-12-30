@@ -6,12 +6,18 @@ use crate::tiles::{draw_tile_offset, MIRROR_X, MIRROR_Y};
 use crate::warp::{warp_image, WarpMips};
 use crate::SS;
 
+
+/// Deterministic pattern for tests (reproduces the old fixed seed).
+fn test_pattern(w: usize, h: usize, cfg: Config) -> Pattern {
+    Pattern::with_seed(w, h, cfg, crate::rng::stable_seed(w, h))
+}
+
 /// Shape mutation: tiles keep position/size but picked ones get a random
 /// *different* allowed motif; excluded motifs never appear.
 #[test]
 fn shape_mutations_replace_motifs_within_allowed_set() {
     let excluded = 1u16 << 9; // "+"
-    let mut pattern = Pattern::new(
+    let mut pattern = test_pattern(
         1920,
         1080,
         Config {
@@ -46,7 +52,7 @@ fn shape_mutations_replace_motifs_within_allowed_set() {
 #[test]
 fn shape_mutations_respect_exclusions_over_time() {
     let excluded = (1u16 << 9) | (1u16 << 4); // "+" and "-"
-    let mut pattern = Pattern::new(
+    let mut pattern = test_pattern(
         1920,
         1080,
         Config {
@@ -67,7 +73,7 @@ fn shape_mutations_respect_exclusions_over_time() {
 #[test]
 fn live_pattern_honors_exclusions() {
     let excluded = (1u16 << 4) | (1u16 << 9); // "-" and "+"
-    let mut pattern = Pattern::new(
+    let mut pattern = test_pattern(
         1920,
         1080,
         Config {
@@ -86,7 +92,7 @@ fn live_pattern_uses_all_allowed_motifs() {
     use crate::motifs::{BLANK_MOTIF_BIT, BLANK_MOTIF_INDEX};
     // Default: "+" (index 9) is excluded and all other 15 motifs (including
     // the blank 0) appear.
-    let mut pattern = Pattern::new(1920, 1080, Config::default());
+    let mut pattern = test_pattern(1920, 1080, Config::default());
     let used: std::collections::HashSet<u8> = pattern.tiles.iter().map(|t| t.motif).collect();
     assert_eq!(used.len(), CARLSON_MOTIFS.len() - 1);
     assert!(!used.contains(&9), "\"+\" is excluded by default");
@@ -100,7 +106,7 @@ fn live_pattern_uses_all_allowed_motifs() {
     assert!(used.contains(&(BLANK_MOTIF_INDEX as u8)));
 
     // Excluding the blank motif instead gives all 15 Carlson motifs.
-    let pattern = Pattern::new(
+    let pattern = test_pattern(
         1920,
         1080,
         Config {
@@ -114,7 +120,7 @@ fn live_pattern_uses_all_allowed_motifs() {
     assert!(!used.contains(&(BLANK_MOTIF_INDEX as u8)));
 
     // No exclusions: all 16 motifs appear.
-    let pattern = Pattern::new(
+    let pattern = test_pattern(
         1920,
         1080,
         Config {
@@ -152,7 +158,7 @@ fn incremental_repaints_match_a_full_redraw() {
             ..Config::default()
         };
         let (w, h) = (1024, 768);
-        let mut p = Pattern::new(w, h, cfg);
+        let mut p = test_pattern(w, h, cfg);
         let mut canvas = p.downsample_full();
 
         // Compare the shadow canvas with a full render after one op's rects
@@ -216,7 +222,7 @@ fn profile_warp(mapping: crate::Mapping) {
     eprintln!("[prof] mapping: {mapping:?}");
     // Construction = one full warp (LUT + periodic source + mips + warp).
     let t = Instant::now();
-    let mut p = Pattern::new(w, h, cfg);
+    let mut p = test_pattern(w, h, cfg);
     eprintln!("[prof] Pattern::new (incl. first warp): {:?}", t.elapsed());
 
     let lut = p.warp.take().unwrap();
@@ -251,7 +257,7 @@ fn periodic_source_matches_a_naive_torus_render() {
             ..Config::default()
         };
         let (w, h) = (200, 130); // deliberately not a whole number of tiles
-        let p = Pattern::new(w, h, cfg);
+        let p = test_pattern(w, h, cfg);
         let incremental = p.periodic_source();
 
         let (gw, gh) = p.grid;
@@ -295,7 +301,7 @@ fn periodic_source_matches_a_naive_torus_render() {
 fn hyperbolic_warp_fills_the_screen() {
     use crate::Mapping;
     let cfg = Config { mapping: Mapping::Hyperbolic, ..Config::default() };
-    let pattern = Pattern::new(320, 240, cfg);
+    let pattern = test_pattern(320, 240, cfg);
     let out = pattern.downsample_full();
     assert_eq!(out.len(), 320 * 240 * 4);
     // Every pixel is opaque: the disk covers the whole background.
@@ -310,7 +316,7 @@ fn hyperbolic_warp_fills_the_screen() {
 fn gravity_warp_fills_the_screen() {
     use crate::Mapping;
     let cfg = Config { mapping: Mapping::Gravity, ..Config::default() };
-    let pattern = Pattern::new(320, 240, cfg);
+    let pattern = test_pattern(320, 240, cfg);
     let out = pattern.downsample_full();
     assert_eq!(out.len(), 320 * 240 * 4);
     // Every pixel is opaque: the well covers the whole background.
@@ -330,7 +336,7 @@ fn sinusoidal_warp_fills_the_screen() {
             subdivision_strategy: strategy,
             ..Config::default()
         };
-        let pattern = Pattern::new(320, 240, cfg);
+        let pattern = test_pattern(320, 240, cfg);
         let out = pattern.downsample_full();
         assert_eq!(out.len(), 320 * 240 * 4);
         // Every pixel is opaque.
@@ -351,7 +357,7 @@ fn sinusoidal_angle_warp_fills_the_screen() {
             sinusoidal_angle: angle,
             ..Config::default()
         };
-        let pattern = Pattern::new(320, 240, cfg);
+        let pattern = test_pattern(320, 240, cfg);
         let out = pattern.downsample_full();
         assert_eq!(out.len(), 320 * 240 * 4);
         assert!(out.chunks_exact(4).all(|px| px[3] == 0xFF));
@@ -370,7 +376,7 @@ fn perlin_warp_fills_the_screen() {
             subdivision_strategy: strategy,
             ..Config::default()
         };
-        let pattern = Pattern::new(320, 240, cfg);
+        let pattern = test_pattern(320, 240, cfg);
         let out = pattern.downsample_full();
         assert_eq!(out.len(), 320 * 240 * 4);
         assert!(out.chunks_exact(4).all(|px| px[3] == 0xFF));
@@ -391,7 +397,7 @@ fn sinusoidal_warp_refreshes_after_animation() {
         ..Config::default()
     };
     let (w, h) = (320, 240);
-    let mut p = Pattern::new(w, h, cfg);
+    let mut p = test_pattern(w, h, cfg);
     let before = p.downsample_full();
     std::thread::sleep(crate::warp::WARP_MIN_INTERVAL + std::time::Duration::from_millis(20));
     let rects = p.rotate(10);
@@ -411,7 +417,7 @@ fn torus_rgba_matches_periodic_source_and_region_crops() {
         subdivision_strategy: SubdivisionStrategy::SymmetricIn,
         ..Config::default()
     };
-    let p = Pattern::new(300, 200, cfg);
+    let p = test_pattern(300, 200, cfg);
     let (gw, gh) = p.grid();
     assert!(gw >= 300 && gh >= 200);
     let full = p.torus_rgba();
@@ -460,7 +466,7 @@ fn torus_dirty_covers_every_changed_pixel() {
         subdivision_strategy: SubdivisionStrategy::SymmetricIn,
         ..Config::default()
     };
-    let mut p = Pattern::new(320, 240, cfg);
+    let mut p = test_pattern(320, 240, cfg);
     assert!(p.take_torus_dirty().is_empty(), "no changes before any op");
     let grid = p.grid();
     let stride = grid.0 * SS * 4;
@@ -528,7 +534,7 @@ fn refresh_warp_now_ignores_the_throttle() {
         probability: 0.9,
         ..Config::default()
     };
-    let mut p = Pattern::new(320, 240, cfg);
+    let mut p = test_pattern(320, 240, cfg);
     let before = p.downsample_full();
     // Immediately after construction, animation ticks are throttled.
     p.rotate(20);
@@ -598,7 +604,7 @@ fn symmetric_pattern_mirrors_the_top_left_quarter() {
         ..Config::default()
     };
     let (w, h) = (600, 350);
-    let p = Pattern::new(w, h, cfg);
+    let p = test_pattern(w, h, cfg);
     // Even tile counts, grid centred on the screen.
     assert_eq!(p.grid, (640, 384));
     assert_eq!(p.view, (20, 17));
@@ -623,7 +629,7 @@ fn symmetric_animation_keeps_the_mirror() {
             ..Config::default()
         };
         let (w, h) = (512, 256);
-        let mut p = Pattern::new(w, h, cfg);
+        let mut p = test_pattern(w, h, cfg);
         let before = p.downsample_full();
         for round in 0..5 {
             p.rotate(20);
@@ -655,7 +661,7 @@ fn symmetric_render_is_mirrored() {
                 subdivision_strategy: strategy,
                 ..Config::default()
             };
-            let pattern = Pattern::new(w, h, cfg);
+            let pattern = test_pattern(w, h, cfg);
             let out = pattern.downsample_full();
             assert_mirrored(&out, w, h, &format!("{strategy:?} {w}x{h}"));
             let colors: std::collections::HashSet<[u8; 3]> =
@@ -678,7 +684,7 @@ fn symmetric_strategies_favour_centre_or_corner() {
             subdivision_strategy: strategy,
             ..Config::default()
         };
-        let p = Pattern::new(w, h, cfg);
+        let p = Pattern::with_seed(w, h, cfg, crate::rng::stable_seed(w, h));
         let corner = p
             .tiles
             .iter()
@@ -721,7 +727,7 @@ fn symmetric_warps_fill_the_screen() {
                 subdivision_strategy: strategy,
                 ..Config::default()
             };
-            let pattern = Pattern::new(320, 240, cfg);
+            let pattern = test_pattern(320, 240, cfg);
             let out = pattern.downsample_full();
             assert_eq!(out.len(), 320 * 240 * 4);
             assert!(out.chunks_exact(4).all(|px| px[3] == 0xFF));
@@ -747,7 +753,7 @@ fn debug_tile_borders_are_drawn_for_rotated_tiles() {
         ..Config::default()
     };
     let (w, h) = (256, 192);
-    let mut p = Pattern::new(w, h, cfg);
+    let mut p = test_pattern(w, h, cfg);
     let before = p.downsample_full();
     assert!(
         before
@@ -792,7 +798,7 @@ fn debug_tile_borders_follow_the_mirror() {
         ..Config::default()
     };
     let (w, h) = (512, 256);
-    let mut p = Pattern::new(w, h, cfg);
+    let mut p = test_pattern(w, h, cfg);
     let _ = p.rotate(1);
     let out = p.downsample_full();
     let rotated: Vec<_> = p.tiles.iter().filter(|t| t.changed).collect();
@@ -826,7 +832,7 @@ fn torus_source_includes_debug_tile_borders() {
         ..Config::default()
     };
     let (w, h) = (512, 256);
-    let mut p = Pattern::new(w, h, cfg);
+    let mut p = test_pattern(w, h, cfg);
     let before = p.torus_rgba();
     assert!(
         before
@@ -874,6 +880,13 @@ fn torus_source_includes_debug_tile_borders() {
     let stride = rect.w * ss * 4;
     let o = (t.y - rect.y) * ss * stride + (t.x - rect.x) * ss * 4;
     assert_eq!(&region[o..o + 4], &[255, 0, 0, 255]);
+    if !p.torus_rect_needs_wrap(rect) {
+        assert_eq!(
+            p.torus_rgba_from_buffer(rect),
+            region,
+            "buffer-uploaded region must include the debug border"
+        );
+    }
 }
 
 fn assert_debug_border(out: &[u8], x: usize, y: usize, size: usize, screen_w: usize) {
@@ -907,7 +920,7 @@ fn debug_tile_borders_are_drawn_for_mutation() {
         ..Config::default()
     };
     let (w, h) = (256, 192);
-    let mut p = Pattern::new(w, h, cfg);
+    let mut p = test_pattern(w, h, cfg);
     let _ = p.mutate(1);
     let out = p.downsample_full();
     let mutated: Vec<_> = p.tiles.iter().filter(|t| t.changed).collect();
@@ -929,7 +942,7 @@ fn debug_tile_borders_are_drawn_for_resorption() {
         ..Config::default()
     };
     let (w, h) = (512, 384);
-    let mut p = Pattern::new(w, h, cfg);
+    let mut p = test_pattern(w, h, cfg);
     assert!(p.tiles.iter().all(|t| !t.changed));
     let _ = p.resorb(200);
     let out = p.downsample_full();
@@ -956,7 +969,7 @@ fn pattern_sinusoidal_phase_updates_the_cpu_render() {
         ..Config::default()
     };
     for mapping in [Mapping::Sinusoidal, Mapping::SinusoidalAngle] {
-        let mut p = Pattern::new(
+        let mut p = test_pattern(
             320,
             240,
             Config {
@@ -977,5 +990,125 @@ fn pattern_sinusoidal_phase_updates_the_cpu_render() {
             p.downsample_full(),
             "{mapping:?}: 2π phase equals 0"
         );
+    }
+}
+
+#[test]
+fn pattern_new_is_time_seeded_and_with_seed_is_reproducible() {
+    use crate::rng::{stable_seed, Rng};
+    // Rng::new mixes time entropy; two calls with the same base seed differ.
+    let mut a = Rng::new(42);
+    let mut b = Rng::new(42);
+    assert_ne!(a.next_u64(), b.next_u64());
+    // Rng::from_seed is deterministic.
+    let mut a = Rng::from_seed(42);
+    let mut b = Rng::from_seed(42);
+    assert_eq!(a.next_u64(), b.next_u64());
+
+    let cfg = Config {
+        base: 64,
+        passes: 1,
+        probability: 0.5,
+        excluded: 0,
+        ..Config::default()
+    };
+    // Pattern::new differs per call even for the same size/config.
+    let p1 = Pattern::new(256, 192, cfg);
+    let p2 = Pattern::new(256, 192, cfg);
+    assert_ne!(p1.downsample_full(), p2.downsample_full());
+
+    // Pattern::with_seed is reproducible; stable_seed is the old fixed formula.
+    let seed = stable_seed(256, 192);
+    assert_eq!(seed, 0x0A24_BEEF_CAFE_F00D ^ ((256u64) << 32) ^ 192u64);
+    let p1 = Pattern::with_seed(256, 192, cfg, seed);
+    let p2 = Pattern::with_seed(256, 192, cfg, seed);
+    assert_eq!(p1.downsample_full(), p2.downsample_full());
+    let p3 = Pattern::with_seed(256, 192, cfg, seed ^ 1);
+    assert_ne!(p1.downsample_full(), p3.downsample_full());
+}
+
+#[test]
+fn torus_buffer_region_matches_tile_render_away_from_seams() {
+    use crate::{Rect, SubdivisionStrategy};
+    for strategy in [
+        SubdivisionStrategy::None,
+        SubdivisionStrategy::SymmetricIn,
+        SubdivisionStrategy::SymmetricOut,
+    ] {
+        let cfg = Config {
+            base: 64,
+            passes: 2,
+            probability: 0.8,
+            subdivision_strategy: strategy,
+            ..Config::default()
+        };
+        let mut p = test_pattern(320, 240, cfg);
+        let _ = p.rotate(5);
+        let _ = p.mutate(3);
+        let _ = p.resorb(3);
+        let (gw, gh) = p.grid();
+        let margin = crate::raster::overflow_margin(cfg.base) + 4;
+        let rect = Rect {
+            x: margin,
+            y: margin,
+            w: (gw - 2 * margin).min(96),
+            h: (gh - 2 * margin).min(96),
+        };
+        assert!(rect.w > 0 && rect.h > 0);
+        assert!(!p.torus_rect_needs_wrap(rect));
+        assert_eq!(
+            p.torus_rgba_from_buffer(rect),
+            p.torus_rgba_rect(rect),
+            "{strategy:?}: buffer copy differs from tile render"
+        );
+        // A rect on the torus seam is flagged for wrapped rendering.
+        let seam = Rect {
+            x: 0,
+            y: 0,
+            w: 16,
+            h: 16,
+        };
+        assert!(p.torus_rect_needs_wrap(seam));
+        let ss = crate::SUPERSAMPLE;
+        assert_eq!(p.torus_rgba_rect(seam).len(), 16 * ss * 16 * ss * 4);
+    }
+}
+
+#[test]
+fn torus_bgra_matches_rgba_with_swapped_channels() {
+    let cfg = Config {
+        base: 64,
+        passes: 1,
+        probability: 0.8,
+        ..Config::default()
+    };
+    let mut p = test_pattern(320, 240, cfg);
+    let _ = p.rotate(3);
+    let rgba = p.torus_rgba();
+    let bgra = p.torus_bgra();
+    assert_eq!(rgba.len(), bgra.len());
+    for (r, b) in rgba.chunks_exact(4).zip(bgra.chunks_exact(4)) {
+        assert_eq!(b[0], r[2]);
+        assert_eq!(b[1], r[1]);
+        assert_eq!(b[2], r[0]);
+        assert_eq!(b[3], 0xFF);
+    }
+    let (gw, gh) = p.grid();
+    let ss = crate::SUPERSAMPLE;
+    assert_eq!(p.torus_buffer_stride(), gw * ss * 4);
+    assert_eq!(p.torus_buffer_bgra().len(), gw * ss * gh * ss * 4);
+
+    let margin = crate::raster::overflow_margin(cfg.base) + 4;
+    let rect = crate::Rect {
+        x: margin,
+        y: margin,
+        w: 48,
+        h: 48,
+    };
+    assert!(!p.torus_rect_needs_wrap(rect));
+    let rgba_rect = p.torus_rgba_rect(rect);
+    let bgra_rect = p.torus_bgra_rect(rect);
+    for (r, b) in rgba_rect.chunks_exact(4).zip(bgra_rect.chunks_exact(4)) {
+        assert_eq!([b[0], b[1], b[2], b[3]], [r[2], r[1], r[0], 0xFF]);
     }
 }
