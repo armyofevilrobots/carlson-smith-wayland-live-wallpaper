@@ -78,7 +78,7 @@ impl App {
             || self.mutation_rate != self.settings.mutation_rate.min(MAX_ANIMATION_RATE)
             || self.mutation_type != self.settings.mutation_schedule()
             || self.wave_rate != wave_rate
-            || self.cfg.mapping != cfg.mapping;
+            || self.cfg.mappings != cfg.mappings;
         let tile_changed = cfg.base != self.cfg.base
             || cfg.passes != self.cfg.passes
             || cfg.probability != self.cfg.probability
@@ -111,7 +111,7 @@ impl App {
             if s.gpu.is_some() {
                 if tile_changed {
                     let source_cfg = crate::settings::Config {
-                        mapping: crate::settings::Mapping::Linear,
+                        mappings: crate::settings::MappingChain::default(),
                         debug_tiles: false,
                         ..cfg
                     };

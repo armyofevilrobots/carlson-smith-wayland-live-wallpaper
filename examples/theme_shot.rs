@@ -112,7 +112,6 @@ fn make_pattern(theme: &str, w: usize, h: usize) -> Result<Pattern, String> {
         fg,
         bg,
         debug_tiles: false,
-        mapping: carlson_wallpaper::settings::Mapping::Linear,
         ..Config::default()
     };
     Ok(Pattern::with_seed(w, h, cfg, stable_seed(w, h)))

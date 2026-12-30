@@ -59,14 +59,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         bg,
         debug_tiles: false,
         excluded: BLANK_MOTIF_BIT | (1u16 << motif_index("+").unwrap()),
-        mapping,
-        sinusoidal_amplitude: 0.25,
-        sinusoidal_scale: 1.0,
-        sinusoidal_angle: if mapping == Mapping::SinusoidalAngle {
-            45.0
-        } else {
-            0.0
-        },
+        mappings: carlson_wallpaper::settings::MappingChain::single(
+            carlson_wallpaper::settings::MappingSpec {
+                mapping,
+                sinusoidal_amplitude: 0.25,
+                sinusoidal_scale: 1.0,
+                sinusoidal_angle: if mapping == Mapping::SinusoidalAngle {
+                    45.0
+                } else {
+                    0.0
+                },
+                ..carlson_wallpaper::settings::MappingSpec::default()
+            },
+        ),
         ..Config::default()
     };
     std::fs::create_dir_all(out_dir)?;

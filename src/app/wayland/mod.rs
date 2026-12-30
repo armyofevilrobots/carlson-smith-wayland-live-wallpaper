@@ -171,7 +171,7 @@ impl LayerShellHandler for App {
         if let Some(renderer) = &self.gpu {
             surface.gpu = None;
             let source_cfg = crate::settings::Config {
-                mapping: crate::settings::Mapping::Linear,
+                mappings: crate::settings::MappingChain::default(),
                 debug_tiles: false,
                 ..self.cfg
             };

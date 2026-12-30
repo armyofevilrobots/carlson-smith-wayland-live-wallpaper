@@ -1,8 +1,8 @@
 //! The Settings window UI, drawn inside the eframe root viewport.
 
 use carlson_wallpaper::settings::{
-    Mapping, Settings, CARLSON_MOTIF_GROUPS, CARLSON_MOTIF_NAMES, MAX_ANIMATION_RATE,
-    MAX_SINUSOIDAL_CYCLE, MIN_SINUSOIDAL_CYCLE,
+    Mapping, MappingSpec, Settings, CARLSON_MOTIF_GROUPS, CARLSON_MOTIF_NAMES, MAX_ANIMATION_RATE,
+    MAX_MAPPINGS, MAX_SINUSOIDAL_CYCLE, MIN_SINUSOIDAL_CYCLE,
 };
 use carlson_wallpaper::truchet::config::{
     MAX_PERLIN_AMPLITUDE, MAX_PERLIN_OCTAVES, MAX_PERLIN_SCALE, MAX_SINUSOIDAL_AMPLITUDE,
@@ -70,104 +70,91 @@ pub fn show(
                     changed = true;
                 }
 
-                // Mapping ------------------------------------------------------
-                ui.horizontal(|ui| {
-                    ui.label("Mapping");
-                    let mut sel = settings.mapping;
-                    egui::ComboBox::from_id_salt("mapping_combo")
-                        .selected_text(match sel {
-                            Mapping::Linear => "Linear",
-                            Mapping::Hyperbolic => "Hyperbolic",
-                            Mapping::Gravity => "Gravity",
-                            Mapping::Sinusoidal => "Sinusoidal",
-                            Mapping::SinusoidalAngle => "Sinusoidal-angle",
-                            Mapping::PerlinDisplacement => "Perlin-displacement",
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut sel, Mapping::Linear, "Linear");
-                            ui.selectable_value(&mut sel, Mapping::Hyperbolic, "Hyperbolic");
-                            ui.selectable_value(&mut sel, Mapping::Gravity, "Gravity");
-                            ui.selectable_value(&mut sel, Mapping::Sinusoidal, "Sinusoidal");
-                            ui.selectable_value(
-                                &mut sel,
-                                Mapping::SinusoidalAngle,
-                                "Sinusoidal-angle",
-                            );
-                            ui.selectable_value(
-                                &mut sel,
-                                Mapping::PerlinDisplacement,
-                                "Perlin-displacement",
+                // Mappings -----------------------------------------------------
+                // Each mapping is its own sub-accordion with a drag handle and
+                // a trashcan; dragging a handle onto another mapping reorders
+                // the chain.
+                let mut delete_index: Option<usize> = None;
+                let mut move_from_to: Option<(usize, usize)> = None;
+                let mapping_count = settings.mappings.len();
+                for index in 0..mapping_count {
+                    let can_delete = mapping_count > 1;
+                    let title = format!(
+                        "{}. {}",
+                        index + 1,
+                        mapping_display_name(settings.mappings[index].mapping)
+                    );
+                    let section_id = ui.make_persistent_id(("mapping_section", index));
+                    let drag_id = ui.make_persistent_id(("mapping_drag", index));
+                    let (_, dropped) = ui.dnd_drop_zone::<usize, _>(egui::Frame::NONE, |ui| {
+                        let header = egui::collapsing_header::CollapsingState::load_with_default_open(
+                            ui.ctx(),
+                            section_id,
+                            true,
+                        )
+                        .show_header(ui, |ui| {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if trash_button(ui, can_delete).clicked() {
+                                        delete_index = Some(index);
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.dnd_drag_source(drag_id, index, |ui| {
+                                                drag_handle(ui);
+                                            });
+                                            ui.strong(&title);
+                                        },
+                                    );
+                                },
                             );
                         });
-                    if sel != settings.mapping {
-                        settings.mapping = sel;
-                        changed = true;
+                        let _ = header.body(|ui| {
+                            if mapping_controls(ui, index, &mut settings.mappings[index]) {
+                                changed = true;
+                            }
+                        });
+                    });
+                    if let Some(from) = dropped {
+                        move_from_to = Some((*from, index));
                     }
-                });
-
-                // Gravity well parameters -------------------------------------
-                if settings.mapping == Mapping::Gravity {
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut settings.gravity_radius, 0.02..=1.0)
-                                .text("Well radius"),
-                        )
-                        .on_hover_text("Throat radius as a fraction of the shorter screen side")
-                        .changed()
+                }
+                if let Some((from, to)) = move_from_to {
+                    if from != to
+                        && from < settings.mappings.len()
+                        && to < settings.mappings.len()
                     {
-                        changed = true;
-                    }
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut settings.gravity_depth, 0.0..=20.0)
-                                .text("Depth"),
-                        )
-                        .on_hover_text("How steep the well wall gets (slope multiplier at the throat)")
-                        .changed()
-                    {
-                        changed = true;
-                    }
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut settings.gravity_swirl, -std::f64::consts::PI..=std::f64::consts::PI)
-                                .text("Swirl"),
-                        )
-                        .on_hover_text("Orbital winding at the well centre, in radians")
-                        .changed()
-                    {
+                        let item = settings.mappings.remove(from);
+                        settings.mappings.insert(to, item);
                         changed = true;
                     }
                 }
-
-                // Sinusoidal mapping parameters ---------------------------------
-                let sinusoidal = matches!(
-                    settings.mapping,
-                    Mapping::Sinusoidal | Mapping::SinusoidalAngle
-                );
-                if sinusoidal {
-                    if ui
-                        .add(
-                            egui::Slider::new(
-                                &mut settings.sinusoidal_amplitude,
-                                MIN_SINUSOIDAL_AMPLITUDE..=MAX_SINUSOIDAL_AMPLITUDE,
-                            )
-                            .text("Amplitude"),
-                        )
-                        .on_hover_text("Amplitude of the coordinate scaling (-0.25 to 0.25): 1 + amplitude * sin(distance in tiles * scale)")
-                        .changed()
-                    {
+                if let Some(index) = delete_index {
+                    if settings.mappings.len() > 1 {
+                        settings.mappings.remove(index);
                         changed = true;
                     }
+                }
+                ui.horizontal(|ui| {
+                    let can_add = settings.mappings.len() < MAX_MAPPINGS;
                     if ui
-                        .add(
-                            egui::Slider::new(&mut settings.sinusoidal_scale, 0.0..=10.0)
-                                .text("Scale (k)"),
-                        )
-                        .on_hover_text("Angular scale in radians per largest tile")
-                        .changed()
+                        .add_enabled(can_add, egui::Button::new("Add another mapping"))
+                        .on_disabled_hover_text(format!(
+                            "At most {MAX_MAPPINGS} mappings are supported"
+                        ))
+                        .clicked()
                     {
+                        settings.mappings.push(MappingSpec::default());
                         changed = true;
                     }
+                });
+                if settings
+                    .mappings
+                    .iter()
+                    .any(|m| matches!(m.mapping, Mapping::Sinusoidal | Mapping::SinusoidalAngle))
+                {
                     if ui
                         .add(
                             egui::Slider::new(
@@ -179,62 +166,6 @@ pub fn show(
                         .on_hover_text(
                             "Cycles of 2π per second at the screen centre (positive = waves outward, negative = inward, 0 = static)",
                         )
-                        .changed()
-                    {
-                        changed = true;
-                    }
-                }
-                if settings.mapping == Mapping::SinusoidalAngle {
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut settings.sinusoidal_angle, 0.0..=360.0)
-                                .text("Angle")
-                                .suffix("°"),
-                        )
-                        .on_hover_text("Direction of the 1-D distance: 0° = X axis, 90° = Y axis")
-                        .changed()
-                    {
-                        changed = true;
-                    }
-                }
-
-                // Perlin displacement parameters ------------------------------
-                if settings.mapping == Mapping::PerlinDisplacement {
-                    if ui
-                        .add(
-                            egui::Slider::new(
-                                &mut settings.perlin_octaves,
-                                MIN_PERLIN_OCTAVES..=MAX_PERLIN_OCTAVES,
-                            )
-                            .text("Octaves"),
-                        )
-                        .on_hover_text("Number of octaves of Perlin noise used for the displacement")
-                        .changed()
-                    {
-                        changed = true;
-                    }
-                    if ui
-                        .add(
-                            egui::Slider::new(
-                                &mut settings.perlin_amplitude,
-                                MIN_PERLIN_AMPLITUDE..=MAX_PERLIN_AMPLITUDE,
-                            )
-                            .text("Amplitude"),
-                        )
-                        .on_hover_text("How much displacement is added, in largest-tile widths")
-                        .changed()
-                    {
-                        changed = true;
-                    }
-                    if ui
-                        .add(
-                            egui::Slider::new(
-                                &mut settings.perlin_scale,
-                                MIN_PERLIN_SCALE..=MAX_PERLIN_SCALE,
-                            )
-                            .text("Scale"),
-                        )
-                        .on_hover_text("Prescale of the position before sampling the noise (noise cells per tile)")
                         .changed()
                     {
                         changed = true;
@@ -453,6 +384,259 @@ pub fn show(
     });
 
     (changed, close)
+}
+
+fn mapping_display_name(mapping: Mapping) -> &'static str {
+    match mapping {
+        Mapping::Linear => "Linear",
+        Mapping::Hyperbolic => "Hyperbolic",
+        Mapping::Gravity => "Gravity",
+        Mapping::Sinusoidal => "Sinusoidal",
+        Mapping::SinusoidalAngle => "Sinusoidal-angle",
+        Mapping::PerlinDisplacement => "Perlin-displacement",
+    }
+}
+
+/// A painted 6-dot drag grip (the surrounding `dnd_drag_source` senses the drag).
+fn drag_handle(ui: &mut egui::Ui) {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(14.0, 20.0), egui::Sense::hover());
+    let color = if response.hovered() {
+        ui.visuals().strong_text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    let painter = ui.painter();
+    for row in 0..3 {
+        for col in 0..2 {
+            let x = rect.left() + 4.0 + col as f32 * 5.0;
+            let y = rect.top() + 4.0 + row as f32 * 5.0;
+            painter.circle_filled(egui::pos2(x, y), 1.4, color);
+        }
+    }
+}
+
+/// A small painted trashcan button.
+fn trash_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(20.0, 20.0),
+        if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    let color = if enabled {
+        ui.visuals().text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    if enabled && response.hovered() {
+        ui.painter()
+            .rect_filled(rect, 4.0, ui.visuals().widgets.hovered.bg_fill);
+    }
+    let painter = ui.painter();
+    let stroke = egui::Stroke::new(1.5, color);
+    let lid_y = rect.top() + 5.0;
+    painter.line_segment(
+        [
+            egui::pos2(rect.left() + 4.0, lid_y),
+            egui::pos2(rect.right() - 4.0, lid_y),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(rect.left() + 8.0, lid_y - 3.0),
+            egui::pos2(rect.right() - 8.0, lid_y - 3.0),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(rect.left() + 6.0, lid_y),
+            egui::pos2(rect.left() + 7.0, rect.bottom() - 4.0),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(rect.right() - 6.0, lid_y),
+            egui::pos2(rect.right() - 7.0, rect.bottom() - 4.0),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(rect.left() + 7.0, rect.bottom() - 4.0),
+            egui::pos2(rect.right() - 7.0, rect.bottom() - 4.0),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(rect.center().x - 2.0, lid_y + 3.0),
+            egui::pos2(rect.center().x - 2.0, rect.bottom() - 7.0),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(rect.center().x + 2.0, lid_y + 3.0),
+            egui::pos2(rect.center().x + 2.0, rect.bottom() - 7.0),
+        ],
+        stroke,
+    );
+    if enabled {
+        response.on_hover_text("Remove mapping")
+    } else {
+        response.on_hover_text("At least one mapping is required")
+    }
+}
+
+/// Controls for one mapping entry in the chain. Returns true if changed.
+fn mapping_controls(ui: &mut egui::Ui, index: usize, spec: &mut MappingSpec) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label("Mapping");
+        let mut sel = spec.mapping;
+        egui::ComboBox::from_id_salt(("mapping_combo", index))
+            .selected_text(mapping_display_name(sel))
+            .show_ui(ui, |ui| {
+                for m in [
+                    Mapping::Linear,
+                    Mapping::Hyperbolic,
+                    Mapping::Gravity,
+                    Mapping::Sinusoidal,
+                    Mapping::SinusoidalAngle,
+                    Mapping::PerlinDisplacement,
+                ] {
+                    ui.selectable_value(&mut sel, m, mapping_display_name(m));
+                }
+            });
+        if sel != spec.mapping {
+            spec.mapping = sel;
+            changed = true;
+        }
+    });
+
+    // Gravity parameters --------------------------------------------------
+    if spec.mapping == Mapping::Gravity {
+        if ui
+            .add(egui::Slider::new(&mut spec.gravity_radius, 0.02..=1.0).text("Well radius"))
+            .on_hover_text("Throat radius as a fraction of the shorter screen side")
+            .changed()
+        {
+            changed = true;
+        }
+        if ui
+            .add(egui::Slider::new(&mut spec.gravity_depth, 0.0..=20.0).text("Depth"))
+            .on_hover_text("How steep the well wall gets (slope multiplier at the throat)")
+            .changed()
+        {
+            changed = true;
+        }
+        if ui
+            .add(
+                egui::Slider::new(
+                    &mut spec.gravity_swirl,
+                    -std::f64::consts::PI..=std::f64::consts::PI,
+                )
+                .text("Swirl"),
+            )
+            .on_hover_text("Orbital winding at the well centre, in radians")
+            .changed()
+        {
+            changed = true;
+        }
+    }
+
+    // Sinusoidal parameters ------------------------------------------------
+    let sinusoidal = matches!(
+        spec.mapping,
+        Mapping::Sinusoidal | Mapping::SinusoidalAngle
+    );
+    if sinusoidal {
+        if ui
+            .add(
+                egui::Slider::new(
+                    &mut spec.sinusoidal_amplitude,
+                    MIN_SINUSOIDAL_AMPLITUDE..=MAX_SINUSOIDAL_AMPLITUDE,
+                )
+                .text("Amplitude"),
+            )
+            .on_hover_text(
+                "Amplitude of the coordinate scaling (-0.25 to 0.25): 1 + amplitude * sin(distance in tiles * scale)",
+            )
+            .changed()
+        {
+            changed = true;
+        }
+        if ui
+            .add(egui::Slider::new(&mut spec.sinusoidal_scale, 0.0..=10.0).text("Scale (k)"))
+            .on_hover_text("Angular scale in radians per largest tile")
+            .changed()
+        {
+            changed = true;
+        }
+    }
+    if spec.mapping == Mapping::SinusoidalAngle {
+        if ui
+            .add(
+                egui::Slider::new(&mut spec.sinusoidal_angle, 0.0..=360.0)
+                    .text("Angle")
+                    .suffix("°"),
+            )
+            .on_hover_text("Direction of the 1-D distance: 0° = X axis, 90° = Y axis")
+            .changed()
+        {
+            changed = true;
+        }
+    }
+
+    // Perlin parameters ----------------------------------------------------
+    if spec.mapping == Mapping::PerlinDisplacement {
+        if ui
+            .add(
+                egui::Slider::new(
+                    &mut spec.perlin_octaves,
+                    MIN_PERLIN_OCTAVES..=MAX_PERLIN_OCTAVES,
+                )
+                .text("Octaves"),
+            )
+            .on_hover_text("Number of octaves of Perlin noise used for the displacement")
+            .changed()
+        {
+            changed = true;
+        }
+        if ui
+            .add(
+                egui::Slider::new(
+                    &mut spec.perlin_amplitude,
+                    MIN_PERLIN_AMPLITUDE..=MAX_PERLIN_AMPLITUDE,
+                )
+                .text("Amplitude"),
+            )
+            .on_hover_text("How much displacement is added, in largest-tile widths")
+            .changed()
+        {
+            changed = true;
+        }
+        if ui
+            .add(
+                egui::Slider::new(&mut spec.perlin_scale, MIN_PERLIN_SCALE..=MAX_PERLIN_SCALE)
+                    .text("Scale"),
+            )
+            .on_hover_text(
+                "Prescale of the position before sampling the noise (noise cells per tile)",
+            )
+            .changed()
+        {
+            changed = true;
+        }
+    }
+
+    changed
 }
 
 /// A collapsing section whose label is as large as the section headings.

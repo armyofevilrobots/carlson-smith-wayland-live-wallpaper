@@ -79,6 +79,184 @@ impl Mapping {
     }
 }
 
+/// Maximum number of mappings that can be chained together.
+pub const MAX_MAPPINGS: usize = 8;
+
+/// One mapping in the screen-mapping chain, with its own parameter values.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MappingSpec {
+    #[serde(default)]
+    pub mapping: Mapping,
+    #[serde(default = "default_gravity_radius")]
+    pub gravity_radius: f64,
+    #[serde(default = "default_gravity_depth")]
+    pub gravity_depth: f64,
+    #[serde(default = "default_gravity_swirl")]
+    pub gravity_swirl: f64,
+    #[serde(default = "default_sinusoidal_amplitude")]
+    pub sinusoidal_amplitude: f64,
+    #[serde(default = "default_sinusoidal_scale")]
+    pub sinusoidal_scale: f64,
+    #[serde(default = "default_sinusoidal_angle")]
+    pub sinusoidal_angle: f64,
+    #[serde(default = "default_perlin_octaves")]
+    pub perlin_octaves: usize,
+    #[serde(default = "default_perlin_amplitude")]
+    pub perlin_amplitude: f64,
+    #[serde(default = "default_perlin_scale")]
+    pub perlin_scale: f64,
+}
+
+impl Default for MappingSpec {
+    fn default() -> Self {
+        Self {
+            mapping: Mapping::Linear,
+            gravity_radius: DEFAULT_GRAVITY_RADIUS,
+            gravity_depth: DEFAULT_GRAVITY_DEPTH,
+            gravity_swirl: DEFAULT_GRAVITY_SWIRL,
+            sinusoidal_amplitude: DEFAULT_SINUSOIDAL_AMPLITUDE,
+            sinusoidal_scale: DEFAULT_SINUSOIDAL_SCALE,
+            sinusoidal_angle: DEFAULT_SINUSOIDAL_ANGLE,
+            perlin_octaves: DEFAULT_PERLIN_OCTAVES,
+            perlin_amplitude: DEFAULT_PERLIN_AMPLITUDE,
+            perlin_scale: DEFAULT_PERLIN_SCALE,
+        }
+    }
+}
+
+impl MappingSpec {
+    /// A mapping spec with `mapping` and all other parameters at their defaults.
+    pub fn new(mapping: Mapping) -> Self {
+        Self {
+            mapping,
+            ..Self::default()
+        }
+    }
+
+    /// Clamp parameters with hard limits.
+    pub fn clamp(&mut self) {
+        self.sinusoidal_amplitude = self
+            .sinusoidal_amplitude
+            .clamp(MIN_SINUSOIDAL_AMPLITUDE, MAX_SINUSOIDAL_AMPLITUDE);
+        self.perlin_octaves = self
+            .perlin_octaves
+            .clamp(MIN_PERLIN_OCTAVES, MAX_PERLIN_OCTAVES);
+        self.perlin_amplitude = self
+            .perlin_amplitude
+            .clamp(MIN_PERLIN_AMPLITUDE, MAX_PERLIN_AMPLITUDE);
+        self.perlin_scale = self
+            .perlin_scale
+            .clamp(MIN_PERLIN_SCALE, MAX_PERLIN_SCALE);
+    }
+
+    /// Whether this mapping warps the pattern through a sampling LUT.
+    pub fn is_warped(&self) -> bool {
+        self.mapping.is_warped()
+    }
+
+    /// Whether this mapping is one of the sinusoidal variants.
+    pub fn is_sinusoidal(&self) -> bool {
+        matches!(
+            self.mapping,
+            Mapping::Sinusoidal | Mapping::SinusoidalAngle
+        )
+    }
+}
+
+fn default_gravity_radius() -> f64 {
+    DEFAULT_GRAVITY_RADIUS
+}
+fn default_gravity_depth() -> f64 {
+    DEFAULT_GRAVITY_DEPTH
+}
+fn default_gravity_swirl() -> f64 {
+    DEFAULT_GRAVITY_SWIRL
+}
+fn default_sinusoidal_amplitude() -> f64 {
+    DEFAULT_SINUSOIDAL_AMPLITUDE
+}
+fn default_sinusoidal_scale() -> f64 {
+    DEFAULT_SINUSOIDAL_SCALE
+}
+fn default_sinusoidal_angle() -> f64 {
+    DEFAULT_SINUSOIDAL_ANGLE
+}
+fn default_perlin_octaves() -> usize {
+    DEFAULT_PERLIN_OCTAVES
+}
+fn default_perlin_amplitude() -> f64 {
+    DEFAULT_PERLIN_AMPLITUDE
+}
+fn default_perlin_scale() -> f64 {
+    DEFAULT_PERLIN_SCALE
+}
+
+/// Ordered chain of one or more screen mappings.
+///
+/// The list order is the order of visual operations: the first mapping is
+/// applied to the tile source, the second to that output, and so on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MappingChain {
+    entries: [MappingSpec; MAX_MAPPINGS],
+    len: usize,
+}
+
+impl Default for MappingChain {
+    fn default() -> Self {
+        Self::single(MappingSpec::default())
+    }
+}
+
+impl MappingChain {
+    /// A chain containing one mapping.
+    pub fn single(spec: MappingSpec) -> Self {
+        let mut chain = Self {
+            entries: [MappingSpec::default(); MAX_MAPPINGS],
+            len: 1,
+        };
+        chain.entries[0] = spec;
+        chain
+    }
+
+    /// Build a chain from a slice (1..=MAX_MAPPINGS entries).
+    pub fn try_from_slice(specs: &[MappingSpec]) -> Result<Self, String> {
+        if specs.is_empty() {
+            return Err("at least one mapping is required".to_string());
+        }
+        if specs.len() > MAX_MAPPINGS {
+            return Err(format!("at most {MAX_MAPPINGS} mappings are supported"));
+        }
+        let mut chain = Self {
+            entries: [MappingSpec::default(); MAX_MAPPINGS],
+            len: specs.len(),
+        };
+        chain.entries[..specs.len()].copy_from_slice(specs);
+        Ok(chain)
+    }
+
+    pub fn as_slice(&self) -> &[MappingSpec] {
+        &self.entries[..self.len]
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Whether any mapping in the chain needs the warp LUT/shader.
+    pub fn is_warped(&self) -> bool {
+        self.as_slice().iter().any(|s| s.is_warped())
+    }
+
+    /// Whether any mapping in the chain is sinusoidal (uses the wave phase).
+    pub fn has_sinusoidal(&self) -> bool {
+        self.as_slice().iter().any(|s| s.is_sinusoidal())
+    }
+}
+
 /// How the subdivision probability varies across the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubdivisionStrategy {
@@ -131,28 +309,10 @@ pub struct Config {
     /// Bit i excludes `CARLSON_MOTIFS[i]` (and its colour inverse). Defaults
     /// to excluding `+` (bit 9).
     pub excluded: u16,
-    /// Screen mapping of the pattern.
-    pub mapping: Mapping,
+    /// Ordered chain of screen mappings (visual pipeline order).
+    pub mappings: MappingChain,
     /// How the subdivision probability varies across the screen.
     pub subdivision_strategy: SubdivisionStrategy,
-    /// Gravity mapping: throat radius as a fraction of `min(w, h)`.
-    pub gravity_radius: f64,
-    /// Gravity mapping: depth (slope multiplier at the throat).
-    pub gravity_depth: f64,
-    /// Gravity mapping: swirl angle at the well centre (radians).
-    pub gravity_swirl: f64,
-    /// Sinusoidal mapping: amplitude of the coordinate scaling (-0.25..=0.25).
-    pub sinusoidal_amplitude: f64,
-    /// Sinusoidal mapping: angular scale k (radians per largest tile).
-    pub sinusoidal_scale: f64,
-    /// Sinusoidal-angle mapping: direction in degrees (0 = X axis, 90 = Y axis).
-    pub sinusoidal_angle: f64,
-    /// Perlin-displacement mapping: number of noise octaves (1..=8).
-    pub perlin_octaves: usize,
-    /// Perlin-displacement mapping: displacement amplitude in largest-tile widths.
-    pub perlin_amplitude: f64,
-    /// Perlin-displacement mapping: noise scale (noise cells per largest tile).
-    pub perlin_scale: f64,
 }
 
 impl Default for Config {
@@ -165,18 +325,27 @@ impl Default for Config {
             bg: DEFAULT_BG,
             debug_tiles: false,
             excluded: DEFAULT_EXCLUDED,
-            mapping: Mapping::Linear,
+            mappings: MappingChain::default(),
             subdivision_strategy: SubdivisionStrategy::SymmetricOut,
-            gravity_radius: DEFAULT_GRAVITY_RADIUS,
-            gravity_depth: DEFAULT_GRAVITY_DEPTH,
-            gravity_swirl: DEFAULT_GRAVITY_SWIRL,
-            sinusoidal_amplitude: DEFAULT_SINUSOIDAL_AMPLITUDE,
-            sinusoidal_scale: DEFAULT_SINUSOIDAL_SCALE,
-            sinusoidal_angle: DEFAULT_SINUSOIDAL_ANGLE,
-            perlin_octaves: DEFAULT_PERLIN_OCTAVES,
-            perlin_amplitude: DEFAULT_PERLIN_AMPLITUDE,
-            perlin_scale: DEFAULT_PERLIN_SCALE,
         }
+    }
+}
+
+impl Config {
+    /// A config with a single mapping of the given kind and all other values at defaults.
+    pub fn with_mapping(mapping: Mapping) -> Self {
+        Self {
+            mappings: MappingChain::single(MappingSpec::new(mapping)),
+            ..Self::default()
+        }
+    }
+
+    /// A config with an explicit mapping chain and all other values at defaults.
+    pub fn with_mappings(mappings: &[MappingSpec]) -> Result<Self, String> {
+        Ok(Self {
+            mappings: MappingChain::try_from_slice(mappings)?,
+            ..Self::default()
+        })
     }
 }
 

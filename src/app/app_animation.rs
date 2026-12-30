@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use crate::app::frame_budget::AnimationKind;
 use crate::app::App;
-use crate::settings::{Mapping, ScheduleType};
+use crate::settings::ScheduleType;
 use crate::truchet::{Pattern, Rect};
 
 /// Animation rates, timer state and per-tick operations.
@@ -115,12 +115,7 @@ impl AppAnimation for App {
     }
 
     fn wave_active(&self) -> bool {
-        self.wave_rate != 0.0
-            && !self.asleep
-            && matches!(
-                self.cfg.mapping,
-                Mapping::Sinusoidal | Mapping::SinusoidalAngle
-            )
+        self.wave_rate != 0.0 && !self.asleep && self.cfg.mappings.has_sinusoidal()
     }
 
     fn tick_wave(&mut self) {

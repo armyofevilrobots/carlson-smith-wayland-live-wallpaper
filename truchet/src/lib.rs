@@ -65,7 +65,10 @@ pub mod rng;
 pub mod tiles;
 pub mod warp;
 
-pub use config::{Config, Mapping, SubdivisionStrategy, DEFAULT_BG, DEFAULT_FG};
+pub use config::{
+    Config, Mapping, MappingChain, MappingSpec, SubdivisionStrategy, DEFAULT_BG, DEFAULT_FG,
+    MAX_MAPPINGS,
+};
 pub use media::{
     motif_atlas, render_mosaic, render_with, sheet, tile_shm, MosaicTile, MotifAtlas,
     MOTIF_ATLAS_COLS, MOTIF_ATLAS_ROWS,

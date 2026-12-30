@@ -1,4 +1,4 @@
-use crate::config::Config;
+use crate::config::{Config, MappingChain, MappingSpec};
 use crate::warp::{warp_image, GravityProfile, SinusoidalProfile, WarpLut, WarpMips};
 
 #[test]
@@ -54,7 +54,7 @@ fn gravity_swirl_decays_from_the_centre() {
 #[test]
 fn gravity_lut_is_continuous_and_minifies_at_the_well() {
     use crate::Mapping;
-    let cfg = Config { mapping: Mapping::Gravity, ..Config::default() };
+    let cfg = Config::with_mapping(Mapping::Gravity);
     let lut = WarpLut::new(800, 600, (800, 600), cfg);
     // The map is smooth and unwrapped, so neighbouring LUT nodes differ by
     // at most a few source pixels per 8px step (a tear or fold would jump).
@@ -81,19 +81,35 @@ fn gravity_lut_is_continuous_and_minifies_at_the_well() {
 #[test]
 fn gravity_parameters_change_the_warp() {
     use crate::{Config, Mapping};
-    let base = Config { mapping: Mapping::Gravity, ..Config::default() };
+    let spec = MappingSpec::new(Mapping::Gravity);
+    let base = Config {
+        mappings: MappingChain::single(spec),
+        ..Config::default()
+    };
     let a = WarpLut::new(320, 240, (320, 240), base);
     let deeper = WarpLut::new(
         320,
         240,
         (320, 240),
-        Config { gravity_depth: base.gravity_depth + 4.0, ..base },
+        Config {
+            mappings: MappingChain::single(MappingSpec {
+                gravity_depth: spec.gravity_depth + 4.0,
+                ..spec
+            }),
+            ..base
+        },
     );
     let swirled = WarpLut::new(
         320,
         240,
         (320, 240),
-        Config { gravity_swirl: base.gravity_swirl - 1.0, ..base },
+        Config {
+            mappings: MappingChain::single(MappingSpec {
+                gravity_swirl: spec.gravity_swirl - 1.0,
+                ..spec
+            }),
+            ..base
+        },
     );
     // A node a few LUT steps out from the centre, where the well bites.
     let at = (a.rows / 2 + 2) * a.cols + a.cols / 2 + 3;
@@ -182,9 +198,12 @@ fn sinusoidal_mip_level_matches_the_jacobian() {
 fn sinusoidal_lut_is_continuous_and_minifies_in_bands() {
     use crate::Mapping;
     let cfg = Config {
-        mapping: Mapping::Sinusoidal,
-        sinusoidal_amplitude: 0.25,
-        sinusoidal_scale: 1.0,
+        mappings: MappingChain::single(MappingSpec {
+            mapping: Mapping::Sinusoidal,
+            sinusoidal_amplitude: 0.25,
+            sinusoidal_scale: 1.0,
+            ..MappingSpec::default()
+        }),
         ..Config::default()
     };
     let lut = WarpLut::new(800, 600, (800, 600), cfg);
@@ -210,19 +229,35 @@ fn sinusoidal_lut_is_continuous_and_minifies_in_bands() {
 #[test]
 fn sinusoidal_parameters_change_the_warp() {
     use crate::{Config, Mapping};
-    let base = Config { mapping: Mapping::Sinusoidal, ..Config::default() };
+    let spec = MappingSpec::new(Mapping::Sinusoidal);
+    let base = Config {
+        mappings: MappingChain::single(spec),
+        ..Config::default()
+    };
     let a = WarpLut::new(320, 240, (320, 240), base);
     let stronger = WarpLut::new(
         320,
         240,
         (320, 240),
-        Config { sinusoidal_amplitude: 0.1, ..base },
+        Config {
+            mappings: MappingChain::single(MappingSpec {
+                sinusoidal_amplitude: 0.1,
+                ..spec
+            }),
+            ..base
+        },
     );
     let faster = WarpLut::new(
         320,
         240,
         (320, 240),
-        Config { sinusoidal_scale: 2.0, ..base },
+        Config {
+            mappings: MappingChain::single(MappingSpec {
+                sinusoidal_scale: 2.0,
+                ..spec
+            }),
+            ..base
+        },
     );
     // A node a few LUT steps from the centre, where the ripple bites.
     let at = (a.rows / 2 + 2) * a.cols + a.cols / 2 + 3;
@@ -321,11 +356,15 @@ fn sinusoidal_angle_mip_level_matches_the_jacobian() {
 #[test]
 fn sinusoidal_angle_lut_is_continuous_and_parameters_change_the_warp() {
     use crate::Mapping;
-    let base = Config {
+    let spec = MappingSpec {
         mapping: Mapping::SinusoidalAngle,
         sinusoidal_amplitude: 0.25,
         sinusoidal_scale: 1.0,
         sinusoidal_angle: 0.0,
+        ..MappingSpec::default()
+    };
+    let base = Config {
+        mappings: MappingChain::single(spec),
         ..Config::default()
     };
     let a = WarpLut::new(320, 240, (320, 240), base);
@@ -346,7 +385,13 @@ fn sinusoidal_angle_lut_is_continuous_and_parameters_change_the_warp() {
         320,
         240,
         (320, 240),
-        Config { sinusoidal_angle: 90.0, ..base },
+        Config {
+            mappings: MappingChain::single(MappingSpec {
+                sinusoidal_angle: 90.0,
+                ..spec
+            }),
+            ..base
+        },
     );
     let at = (a.rows / 2 + 5) * a.cols + a.cols / 2 + 8;
     assert!(
@@ -365,10 +410,7 @@ fn warp_preserves_colors() {
     let (w, h) = (64, 64);
     let color = 0xFF80_4020u32;
     let src = vec![color; w * h * 4]; // supersampled source
-    let cfg = crate::Config {
-        mapping: crate::Mapping::Hyperbolic,
-        ..crate::Config::default()
-    };
+    let cfg = crate::Config::with_mapping(crate::Mapping::Hyperbolic);
     let lut = WarpLut::new(w, h, (w, h), cfg);
     let mut out = vec![0u32; w * h];
     warp_image(&WarpMips::from_ss(&src, w, h), &lut, &mut out, w, h);
@@ -379,10 +421,7 @@ fn warp_preserves_colors() {
 fn warp_is_sharp_at_the_centre_and_minified_at_the_edges() {
     // Wide canvas: the disk circumscribes the screen, so the left/right
     // edge midpoints approach the ideal points and compress strongly.
-    let cfg = crate::Config {
-        mapping: crate::Mapping::Hyperbolic,
-        ..crate::Config::default()
-    };
+    let cfg = crate::Config::with_mapping(crate::Mapping::Hyperbolic);
     let lut = WarpLut::new(1000, 300, (1000, 300), cfg);
     let center = (lut.rows / 2) * lut.cols + lut.cols / 2;
     assert!(lut.level[center] < 0.2, "centre should be ~1:1, got {}", lut.level[center]);
@@ -461,10 +500,13 @@ fn perlin_fields_have_distinct_seeds_and_share_parameters() {
 fn perlin_lut_is_continuous_and_displaces_coordinates() {
     use crate::Mapping;
     let cfg = Config {
-        mapping: Mapping::PerlinDisplacement,
-        perlin_octaves: 4,
-        perlin_amplitude: 0.5,
-        perlin_scale: 1.0,
+        mappings: MappingChain::single(MappingSpec {
+            mapping: Mapping::PerlinDisplacement,
+            perlin_octaves: 4,
+            perlin_amplitude: 0.5,
+            perlin_scale: 1.0,
+            ..MappingSpec::default()
+        }),
         base: 180,
         ..Config::default()
     };
@@ -496,11 +538,15 @@ fn perlin_lut_is_continuous_and_displaces_coordinates() {
 #[test]
 fn perlin_parameters_change_the_warp() {
     use crate::Mapping;
-    let base = Config {
+    let spec = MappingSpec {
         mapping: Mapping::PerlinDisplacement,
         perlin_octaves: 4,
         perlin_amplitude: 0.5,
         perlin_scale: 1.0,
+        ..MappingSpec::default()
+    };
+    let base = Config {
+        mappings: MappingChain::single(spec),
         ..Config::default()
     };
     let a = WarpLut::new(320, 240, (320, 240), base);
@@ -508,19 +554,37 @@ fn perlin_parameters_change_the_warp() {
         320,
         240,
         (320, 240),
-        Config { perlin_octaves: 8, ..base },
+        Config {
+            mappings: MappingChain::single(MappingSpec {
+                perlin_octaves: 8,
+                ..spec
+            }),
+            ..base
+        },
     );
     let stronger = WarpLut::new(
         320,
         240,
         (320, 240),
-        Config { perlin_amplitude: 1.0, ..base },
+        Config {
+            mappings: MappingChain::single(MappingSpec {
+                perlin_amplitude: 1.0,
+                ..spec
+            }),
+            ..base
+        },
     );
     let finer = WarpLut::new(
         320,
         240,
         (320, 240),
-        Config { perlin_scale: 4.0, ..base },
+        Config {
+            mappings: MappingChain::single(MappingSpec {
+                perlin_scale: 4.0,
+                ..spec
+            }),
+            ..base
+        },
     );
     let at = (a.rows / 2 + 2) * a.cols + a.cols / 2 + 3;
     let differs = |b: &WarpLut| {
@@ -570,9 +634,12 @@ fn sinusoidal_phase_shifts_the_wave() {
 fn sinusoidal_phase_changes_the_lut() {
     use crate::Mapping;
     let cfg = Config {
-        mapping: Mapping::Sinusoidal,
-        sinusoidal_amplitude: 0.25,
-        sinusoidal_scale: 1.0,
+        mappings: MappingChain::single(MappingSpec {
+            mapping: Mapping::Sinusoidal,
+            sinusoidal_amplitude: 0.25,
+            sinusoidal_scale: 1.0,
+            ..MappingSpec::default()
+        }),
         ..Config::default()
     };
     let a = WarpLut::new_with_phase(320, 240, (320, 240), cfg, 0.0);
@@ -582,4 +649,74 @@ fn sinusoidal_phase_changes_the_lut() {
         (a.sx[at] - b.sx[at]).abs() > 0.1 || (a.sy[at] - b.sy[at]).abs() > 0.1,
         "phase did not change the LUT"
     );
+}
+
+#[test]
+fn mapping_chain_composes_in_visual_order() {
+    use crate::config::{MappingChain, MappingSpec};
+    use crate::warp::MappingChainEval;
+    use crate::Mapping;
+    let (w, h) = (800usize, 600usize);
+    let (cx, cy) = (400.0f64, 300.0f64);
+    let period = (800usize, 600usize);
+    let radius = (cx * cx + cy * cy).sqrt();
+    let k = radius / 2.0;
+    let cfg = Config {
+        base: 180,
+        mappings: MappingChain::try_from_slice(&[
+            MappingSpec::new(Mapping::Hyperbolic),
+            MappingSpec {
+                mapping: Mapping::Sinusoidal,
+                sinusoidal_amplitude: 0.2,
+                sinusoidal_scale: 1.0,
+                ..MappingSpec::default()
+            },
+        ])
+        .unwrap(),
+        ..Config::default()
+    };
+    let eval = MappingChainEval::new(w, h, &cfg, 0.0);
+    let (px, py) = (523.0, 271.0);
+    let dx = px - cx;
+    let dy = py - cy;
+    // Visual order [Hyperbolic, Sinusoidal] means the sampling coordinate is
+    // Hyperbolic(Sinusoidal(p)).
+    let s_off = SinusoidalProfile::new(0.2, 1.0, 180).offset(dx, dy);
+    let (hx, hy, _) = crate::warp::hyperbolic_map(s_off.0, s_off.1, radius, k);
+    let (ox, oy) = eval.offset(dx, dy);
+    assert!((ox - hx).abs() < 1e-9 && (oy - hy).abs() < 1e-9);
+    let (sx, sy, _) = eval.source(px, py, cx, cy, period);
+    assert!((sx - (period.0 as f64 / 2.0 + hx)).abs() < 1e-9);
+    assert!((sy - (period.1 as f64 / 2.0 + hy)).abs() < 1e-9);
+
+    // Reversing the list gives a different coordinate.
+    let reversed = Config {
+        mappings: MappingChain::try_from_slice(&[
+            MappingSpec {
+                mapping: Mapping::Sinusoidal,
+                sinusoidal_amplitude: 0.2,
+                sinusoidal_scale: 1.0,
+                ..MappingSpec::default()
+            },
+            MappingSpec::new(Mapping::Hyperbolic),
+        ])
+        .unwrap(),
+        ..cfg
+    };
+    let rev_eval = MappingChainEval::new(w, h, &reversed, 0.0);
+    let (rox, roy) = rev_eval.offset(dx, dy);
+    assert!((ox - rox).abs() > 1e-6 || (oy - roy).abs() > 1e-6);
+
+    // Linear entries are the identity: [Linear, Hyperbolic] == [Hyperbolic].
+    let with_linear = Config {
+        mappings: MappingChain::try_from_slice(&[
+            MappingSpec::new(Mapping::Linear),
+            MappingSpec::new(Mapping::Hyperbolic),
+        ])
+        .unwrap(),
+        ..Config::default()
+    };
+    let lin_eval = MappingChainEval::new(w, h, &with_linear, 0.0);
+    let single = MappingChainEval::new(w, h, &Config::with_mapping(Mapping::Hyperbolic), 0.0);
+    assert_eq!(lin_eval.offset(dx, dy), single.offset(dx, dy));
 }

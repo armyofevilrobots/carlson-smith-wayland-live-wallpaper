@@ -100,9 +100,11 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   `mapping.wgsl` computes the source coordinate for every output pixel for all six `Mapping` variants (linear uses
   `view`; hyperbolic/gravity/sinusoidal/sinusoidal-angle/Perlin mirror `truchet/src/warp.rs`) and samples the
   mipmapped torus texture with `AddressMode::Repeat`, so mip selection is automatic from coordinate derivatives.
-  Uniform block `uniforms::Params` (80 bytes) carries screen size, period, view, base, hyperbolic radius/k, gravity
-  rt/swirl/step, sinusoidal amplitude/scale/angle/phase, the Perlin fields and the mapping discriminant; the
-  4097-sample gravity arc-length table and the 1024-entry Perlin permutation tables are storage buffers.
+  Uniform block `uniforms::Params` (432 bytes) carries screen size, period, view, base, hyperbolic radius/k,
+  sinusoidal phase, `mapping_count`, padding and `specs: [GpuMappingSpec; MAX_MAPPINGS]` (8 entries of 48 bytes:
+  mapping discriminant, gravity rt/swirl/step, sinusoidal amplitude/scale/angle, Perlin octaves/amplitude/scale,
+  padding). The 4097-sample gravity arc-length table is a storage buffer of `MAX_MAPPINGS` blocks (indexed by
+  mapping-spec index), and the 1024-entry Perlin permutation tables are a storage buffer.
   Debug borders (`border.wgsl`) are a separate GPU pass drawing 2-texel red outlines for
   `Pattern::changed_tile_rects()` into mip 0 after tile content and before mip generation.
   `App::add_background_surface` ignores an output that already has a surface, and `OutputHandler::new_output` ignores
@@ -224,6 +226,36 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   offset 0, y table at offset 512). CPU implementation: `PerlinProfile::source`/`perlin2`/`perlin_fbm` in
   `truchet/src/warp.rs`; GPU implementation: `mapping.wgsl` (`perlin2`/`perlin_fbm`, case `5u`). CPU mip level
   uses a finite-difference Jacobian; GPU uses texture-sampling derivatives.
+- Multiple mappings: `Config.mappings: MappingChain` (`MAX_MAPPINGS = 8`) is a fixed-size Copy array of
+  `MappingSpec { mapping, gravity_radius, gravity_depth, gravity_swirl, sinusoidal_amplitude, sinusoidal_scale,
+  sinusoidal_angle, perlin_octaves, perlin_amplitude, perlin_scale }`. The chain order is **visual pipeline order**:
+  the first mapping is applied to the tiles, the second to that output, etc. Because all mappings are pullback
+  screen->source coordinates, sampling composes them from the end of the list to the start:
+  `source = M_0(M_1(...M_n(p)))`; Linear is the identity in centered coordinates (all-linear uses `p + view`).
+  CPU: `MappingChainEval` in `truchet/src/warp.rs`; single non-linear layers use the existing per-profile `source`
+  fast paths, multi-layer chains compose offsets and estimate the mip level from a finite-difference Jacobian.
+  GPU: `mapping.wgsl` loops `mapping_count` specs backwards applying `map_offset`, with `GpuMappingSpec` and
+  per-index gravity tables; implicit derivatives handle mip selection for the whole chain.
+- Settings/TOML: `Settings.mappings: Vec<MappingSpec>` is serialized as `[[mappings]]` tables.
+  `Settings::CURRENT_VERSION = 2`; `Settings::migrate` accepts legacy flat keys (`mapping`, `gravity_*`,
+  `sinusoidal_*`, `perlin_*`, captured in private `legacy_*` fields) and turns them into a single-element
+  `mappings` when none are present. `Settings::clamp_values` clamps every spec; `Settings::to_config` builds
+  `MappingChain::try_from_slice` (1..=8 entries). `sinusoidal_cycle` is still a global setting for all sinusoidal
+  entries. `MappingSpec::default()` is Linear with the captured defaults; `Config::default()` is a one-entry chain.
+- GUI (`src/bin/settings/ui.rs`): inside Appearance each mapping is a sub-accordion built with
+  `CollapsingState::load_with_default_open(...).show_header(...).body(...)`, showing the mapping combo and only
+  that entry's parameters. Header has a painted 6-dot drag handle wrapped in `ui.dnd_drag_source` and a painted
+  trashcan (`trash_button`); each accordion is wrapped in `ui.dnd_drop_zone::<usize, _>` and dropping reorders
+  `settings.mappings`. The last mapping cannot be deleted. "Add another mapping" appends `MappingSpec::default()`
+  (disabled at `MAX_MAPPINGS`). The global Cycle (Hz) slider appears once below the list when any entry is sinusoidal.
+- CLI: mapping flags are repeatable (`Vec`) and `--next-mapping` (`ArgAction::Count`) separates segments.
+  `Args::parse_with_mappings_from` pre-splits raw argv at the literal `--next-mapping`, parses each segment
+  independently (duplicate options within one segment are rejected), builds one `MappingSpec` per segment starting
+  from defaults (Linear if `--mapping` omitted), rejects empty segments and more than `MAX_MAPPINGS`, and only
+  replaces `settings.mappings` when at least one mapping option was passed. Parameter-only flags also build a new
+  chain (per user decision). Global options (including `--sinusoidal-cycle`) are read from the first segment.
+  Example:
+  `--mapping hyperbolic --next-mapping --mapping perlin-displacement --perlin-octaves 5 --next-mapping --mapping sinusoidal --sinusoidal-amplitude 0.2`.
 - Subdivision strategies `symmetric-in`/`symmetric-out` (`SubdivisionStrategy::is_symmetric`): the tile grid is rounded
   up to an even tile count in each direction and centred on the screen (`Pattern::view`), so the mirror axes run
   through the screen centre. Only the top-left quarter is generated; `mirror_quarter` builds the other three quarters
@@ -277,7 +309,8 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   `rotation/resorption/mutation = 5/3/5` all `continuous`, `exclude = ["+"]`, `debug_tiles = false`,
   `follow_dux_theme = false`, `retry_callback_delay = 30.0`, `show_settings_on_bg_click = true`,
   `show_taskbar_icon = true`, `gui.size = [376.0, 852.0]`. `truchet::Config::default()` matches (`base` 180,
-  `probability` 0.9, `subdivision_strategy` SymmetricOut, `excluded` bit for `+`).
+  `probability` 0.9, `subdivision_strategy` SymmetricOut, `excluded` bit for `+`). The default mapping chain is
+  one `MappingSpec::default()` (Linear); `Settings.mappings` (TOML `[[mappings]]`) holds 1..=8 entries.
 - `--subdivision-strategy` (alias `--gradient`), `--probability`, `--tile-size`, `--passes`
 - `--fg`, `--bg`, `--theme` (named palettes, including themes imported from the dux-plugin-registry; explicit `--fg`/`--bg` override theme)
 - `--rotation-rate` / `--rotation-type` (`batch|continuous`)
@@ -289,7 +322,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   Settings GUI `DragValue` ranges are `0..=50`, and `App` clamps again when reading them (values above 50 burn CPU
   without looking better).
 - `--exclude <LIST>`: comma-separated contact-sheet tile names to omit from the shuffled deck (and their inverses); the captured default is `+`; a leading comma is ignored so `--exclude ,-` excludes only `-`
-- `--perlin-octaves` (1-8), `--perlin-amplitude` (-1..=1), `--perlin-scale` (0.01-8)
+- `--mapping` plus `--gravity-*` / `--sinusoidal-amplitude|scale|angle` / `--perlin-*` are repeatable; separate mappings with `--next-mapping` (e.g. `--mapping hyperbolic --next-mapping --mapping perlin-displacement --perlin-octaves 5`). Up to `MAX_MAPPINGS` (8) mappings. `--mapping` defaults to Linear per segment; `--perlin-octaves` (1-8), `--perlin-amplitude` (-1..=1), `--perlin-scale` (0.01-8)
 - `--sinusoidal-amplitude` is limited to ±0.25; `--sinusoidal-cycle` is limited to ±5 Hz (positive outward, negative
   inward); `--perlin-octaves`/`--perlin-amplitude`/`--perlin-scale` are validated by clap, clamped by
   `Settings::clamp_values`/`to_config`, and updated live from the config file. `--sinusoidal-cycle` is handled by

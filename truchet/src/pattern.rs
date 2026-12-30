@@ -1,7 +1,7 @@
 //! The [`Pattern`] engine: tile generation and subdivision, mirrored
 //! layouts, dirty-rect repainting, animation and the periodic torus source.
 
-use crate::config::{subdivision_factor, Config, Mapping};
+use crate::config::{subdivision_factor, Config};
 use crate::motifs::{tile_polygons, CARLSON_MOTIFS};
 use crate::raster::{
     copy_shm_region, downsample_rect_from, expand_clamped, overflow_margin, rects_intersect,
@@ -426,7 +426,7 @@ impl Pattern {
                 h: grid.1 / 2,
             });
         }
-        if cfg.mapping.is_warped() {
+        if cfg.mappings.is_warped() {
             app.init_warp();
         }
         app
@@ -1165,12 +1165,7 @@ impl Pattern {
             return;
         }
         self.sinusoidal_phase = phase;
-        if self.warp.is_some()
-            && matches!(
-                self.cfg.mapping,
-                Mapping::Sinusoidal | Mapping::SinusoidalAngle
-            )
-        {
+        if self.warp.is_some() && self.cfg.mappings.has_sinusoidal() {
             self.warp = Some(WarpLut::new_with_phase(
                 self.w,
                 self.h,

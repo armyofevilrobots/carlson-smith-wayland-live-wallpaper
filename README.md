@@ -16,6 +16,17 @@ Choose with `--mapping` (or the Mapping dropdown in the Settings GUI). The same 
 - **Sinusoidal-angle** — one-dimensional ripple along `--sinusoidal-angle` degrees (0° = X axis, 90° = Y axis; the preview uses 45°), otherwise the same as Sinusoidal (including `--sinusoidal-cycle`).
 - **Perlin-displacement** — smooth wavy displacement by two independent Perlin noise fields (one for x, one for y with different seeds), configured with `--perlin-octaves`, `--perlin-amplitude` and `--perlin-scale`.
 
+Mappings can be chained. In the Settings GUI each mapping is its own accordion inside **Appearance** (drag the grip to reorder, use the trashcan to remove, and "Add another mapping" appends one). On the command line, separate mappings with `--next-mapping`; each segment starts from the defaults, and the list order is the visual pipeline order (the first mapping is applied to the tiles, the second to that output, and so on):
+
+```sh
+carlson-smith-wayland-live-wallpaper \
+  --mapping hyperbolic \
+  --next-mapping --mapping perlin-displacement --perlin-octaves 5 \
+  --next-mapping --mapping sinusoidal --sinusoidal-amplitude 0.2 --sinusoidal-scale 1.5
+```
+
+In `config.toml` the chain is stored as `[[mappings]]` tables; older flat single-mapping keys are migrated automatically.
+
 ## Available Themes
 #### Yes, there are a lot. I'm sorry for your scroll finger. It's a long trip to the install docs.
 
@@ -78,7 +89,7 @@ Options:
           [default: 1080]
 
       --mapping <MAPPING>
-          How the pattern is mapped onto the screen: linear, hyperbolic, gravity, sinusoidal, sinusoidal-angle or perlin-displacement
+          Mapping to apply to the tiles: linear, hyperbolic, gravity, sinusoidal, sinusoidal-angle or perlin-displacement (default: linear). Use `--next-mapping` to start another mapping in the chain
 
           Possible values:
           - linear:              Straight Euclidean tiling (default)
@@ -87,58 +98,41 @@ Options:
           - sinusoidal:          Sinusoidal radial ripple: coordinates are scaled about the screen centre by `1 + amplitude * sin(distance in tiles * scale)`
           - sinusoidal-angle:    One-dimensional sinusoidal ripple: like `Sinusoidal`, but the distance is measured along the direction given by `sinusoidal_angle` (0 degrees = X axis, 90 degrees = Y axis) instead of radially
           - perlin-displacement: Perlin-noise displacement: coordinates are displaced by two independent Perlin noise fields (one for x, one for y) with different seeds
-          
-          [default: linear]
 
-      --gravity-radius <GRAVITY_RADIUS>
-          Gravity mapping: throat radius as a fraction of the shorter screen side
-          
-          [default: 0.2]
+      --gravity-radius <FACTOR>
+          Gravity mapping: throat radius as a fraction of the shorter screen side (default: 0.2)
 
-      --gravity-depth <GRAVITY_DEPTH>
-          Gravity mapping: depth (slope multiplier at the throat)
-          
-          [default: 3]
+      --gravity-depth <DEPTH>
+          Gravity mapping: depth (slope multiplier at the throat) (default: 3.0)
 
-      --gravity-swirl <GRAVITY_SWIRL>
-          Gravity mapping: swirl angle at the well centre, in radians
-          
-          [default: 1.2]
+      --gravity-swirl <RADIANS>
+          Gravity mapping: swirl angle at the well centre, in radians (default: 1.2)
 
-      --sinusoidal-amplitude <SINUSOIDAL_AMPLITUDE>
-          Sinusoidal mapping: amplitude of the coordinate scaling (-0.25 to 0.25)
-          
-          [default: 0.25]
+      --sinusoidal-amplitude <AMPLITUDE>
+          Sinusoidal mapping: amplitude of the coordinate scaling (-0.25 to 0.25, default: 0.25)
 
-      --sinusoidal-scale <SINUSOIDAL_SCALE>
-          Sinusoidal mapping: angular scale k (radians per largest tile)
-          
-          [default: 1]
+      --sinusoidal-scale <K>
+          Sinusoidal mapping: angular scale k in radians per largest tile (default: 1.0)
 
-      --sinusoidal-angle <SINUSOIDAL_ANGLE>
-          Sinusoidal-angle mapping: direction in degrees (0 = X axis, 90 = Y axis)
-          
-          [default: 0]
+      --sinusoidal-angle <DEGREES>
+          Sinusoidal-angle mapping: direction in degrees, 0 = X axis, 90 = Y axis (default: 0)
+
+      --next-mapping...
+          Start another mapping in the chain; mapping options after it belong to that mapping
 
       --sinusoidal-cycle <SINUSOIDAL_CYCLE>
           Sinusoidal mappings: cycles of 2π per second at the display centre (-5.0 to 5.0; 0 = static, positive moves waves outward, negative inward)
           
           [default: 0]
 
-      --perlin-octaves <PERLIN_OCTAVES>
-          Perlin-displacement mapping: number of noise octaves (1-8)
-          
-          [default: 4]
+      --perlin-octaves <N>
+          Perlin-displacement mapping: number of noise octaves (1-8, default: 4)
 
-      --perlin-amplitude <PERLIN_AMPLITUDE>
-          Perlin-displacement mapping: displacement amplitude in largest-tile widths (-1.0 to 1.0)
-          
-          [default: 0.5]
+      --perlin-amplitude <WIDTHS>
+          Perlin-displacement mapping: displacement amplitude in largest-tile widths (-1.0 to 1.0, default: 0.5)
 
-      --perlin-scale <PERLIN_SCALE>
-          Perlin-displacement mapping: noise scale (noise cells per largest tile, 0.01-8.0)
-          
-          [default: 1]
+      --perlin-scale <SCALE>
+          Perlin-displacement mapping: noise scale in noise cells per largest tile (0.01-8.0, default: 1.0)
 
       --subdivision-strategy <SUBDIVISION_STRATEGY>
           Subdivision strategy controlling how the subdivision probability varies across the screen: uniform (none), horizontal (left/right), radial (radius/radius-inv) or mirrored quadrants (symmetric-in/symmetric-out)

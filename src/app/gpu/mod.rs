@@ -25,7 +25,7 @@ use wayland_client::Proxy;
 
 use crate::settings::Config;
 use crate::truchet::warp::{perlin_tables, GravityProfile};
-use crate::truchet::Pattern;
+use crate::truchet::{Pattern, MAX_MAPPINGS};
 
 pub mod uniforms;
 use uniforms::{MappingUniforms, Params};
@@ -227,7 +227,7 @@ impl GpuRenderer {
                             ty: wgpu::BufferBindingType::Storage { read_only: true },
                             has_dynamic_offset: false,
                             min_binding_size: wgpu::BufferSize::new(
-                                (GRAVITY_SAMPLES * 4) as u64,
+                                (GRAVITY_SAMPLES * MAX_MAPPINGS * 4) as u64,
                             ),
                         },
                         count: None,
@@ -753,7 +753,7 @@ impl GpuSurface {
         });
         let gravity_buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("truchet gravity table"),
-            size: (GRAVITY_SAMPLES * 4) as u64,
+            size: (GRAVITY_SAMPLES * MAX_MAPPINGS * 4) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1563,7 +1563,7 @@ fn make_mapping_bind_group(
 mod tests {
     use super::*;
     use crate::settings::{Mapping, SubdivisionStrategy};
-    use crate::truchet::{Pattern, SUPERSAMPLE};
+    use crate::truchet::{MappingChain, MappingSpec, Pattern, SUPERSAMPLE};
 
     fn readback_pixels(
         renderer: &GpuRenderer,
@@ -1676,7 +1676,7 @@ mod tests {
         });
         let gravity_buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("test gravity"),
-            size: (GRAVITY_SAMPLES * 4) as u64,
+            size: (GRAVITY_SAMPLES * MAX_MAPPINGS * 4) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1762,13 +1762,16 @@ mod tests {
                 bg: 0xFF00_0000,
                 debug_tiles: false,
                 excluded: 0,
-                mapping,
-                sinusoidal_amplitude: 0.25,
-                sinusoidal_scale: 1.0,
-                sinusoidal_angle: 45.0,
-                // Two octaves keeps the CPU LUT (8px spacing) an accurate
-                // reference at this small test resolution.
-                perlin_octaves: 2,
+                mappings: MappingChain::single(MappingSpec {
+                    mapping,
+                    sinusoidal_amplitude: 0.25,
+                    sinusoidal_scale: 1.0,
+                    sinusoidal_angle: 45.0,
+                    // Two octaves keeps the CPU LUT (8px spacing) an accurate
+                    // reference at this small test resolution.
+                    perlin_octaves: 2,
+                    ..MappingSpec::default()
+                }),
                 ..Config::default()
             };
             let phase = if matches!(mapping, Mapping::Sinusoidal | Mapping::SinusoidalAngle) {
@@ -1837,16 +1840,14 @@ mod tests {
             subdivision_strategy: SubdivisionStrategy::SymmetricIn,
             fg: 0xFFFF_FFFF,
             bg: 0xFF00_0000,
-            mapping: Mapping::Sinusoidal,
-            sinusoidal_amplitude: 0.25,
+            mappings: MappingChain::single(MappingSpec {
+                mapping: Mapping::Sinusoidal,
+                sinusoidal_amplitude: 0.25,
+                ..MappingSpec::default()
+            }),
             ..Config::default()
         };
-        let source = Pattern::with_seed(
-            w,
-            h,
-            Config { mapping: Mapping::Linear, ..cfg },
-            crate::truchet::rng::stable_seed(w, h),
-        );
+        let source = Pattern::with_seed(w, h, cfg, crate::truchet::rng::stable_seed(w, h));
         let still = gpu_render(&renderer, &source, &cfg, w, h, 0.0);
         let forward = gpu_render(
             &renderer,
@@ -1980,7 +1981,6 @@ mod tests {
             bg: 0xFF00_0000,
             debug_tiles: false,
             excluded: 0,
-            mapping: Mapping::Linear,
             ..Config::default()
         };
         let pattern = Pattern::with_seed(320, 240, cfg, stable_seed(320, 240));
@@ -2032,6 +2032,78 @@ mod tests {
         let _ = renderer.create_mip_pipeline(wgpu::TextureFormat::Rgba8Unorm);
         let _ = renderer.create_border_pipeline(wgpu::TextureFormat::Rgba8Unorm);
         let _ = renderer.create_tile_pipeline(wgpu::TextureFormat::Rgba8Unorm);
+    }
+
+    #[test]
+    fn shader_matches_cpu_for_three_mapping_chain() {
+        let Ok(renderer) = GpuRenderer::new_headless() else {
+            return;
+        };
+        let (w, h) = (320usize, 240usize);
+        let cfg = Config {
+            base: 64,
+            passes: 2,
+            probability: 0.8,
+            subdivision_strategy: SubdivisionStrategy::SymmetricIn,
+            fg: 0xFFFF_FFFF,
+            bg: 0xFF00_0000,
+            debug_tiles: false,
+            excluded: 0,
+            mappings: MappingChain::try_from_slice(&[
+                MappingSpec::new(Mapping::Hyperbolic),
+                MappingSpec {
+                    mapping: Mapping::PerlinDisplacement,
+                    perlin_octaves: 2,
+                    perlin_amplitude: 0.5,
+                    perlin_scale: 1.0,
+                    ..MappingSpec::default()
+                },
+                MappingSpec {
+                    mapping: Mapping::Sinusoidal,
+                    sinusoidal_amplitude: 0.25,
+                    sinusoidal_scale: 1.0,
+                    ..MappingSpec::default()
+                },
+            ])
+            .unwrap(),
+            ..Config::default()
+        };
+        let phase = 0.5f32;
+        let mut cpu_pattern = Pattern::with_seed(
+            w,
+            h,
+            cfg,
+            crate::truchet::rng::stable_seed(w, h),
+        );
+        cpu_pattern.set_sinusoidal_phase(phase as f64);
+        let cpu_shm = cpu_pattern.downsample_full();
+        let cpu: Vec<u8> = cpu_shm
+            .chunks_exact(4)
+            .flat_map(|px| [px[2], px[1], px[0], px[3]])
+            .collect();
+        let gpu = gpu_render(&renderer, &cpu_pattern, &cfg, w, h, phase);
+        assert_eq!(gpu.len(), cpu.len());
+        let mut sum = 0u64;
+        let mut dark = 0usize;
+        let mut bright = 0usize;
+        for (g, c) in gpu.chunks_exact(4).zip(cpu.chunks_exact(4)) {
+            for i in 0..3 {
+                sum += (g[i] as i32 - c[i] as i32).unsigned_abs() as u64;
+            }
+            if g[0] < 64 {
+                dark += 1;
+            }
+            if g[0] > 192 {
+                bright += 1;
+            }
+        }
+        let mean = sum as f64 / (w * h * 3) as f64;
+        eprintln!("3-mapping chain GPU vs CPU mean abs diff = {mean:.3}");
+        assert!(
+            mean < 20.0,
+            "GPU 3-mapping chain differs from CPU (mean {mean})"
+        );
+        assert!(dark > 0 && bright > 0, "GPU 3-mapping chain is flat");
     }
 
     #[test]

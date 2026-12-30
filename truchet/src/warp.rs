@@ -64,38 +64,7 @@ impl WarpLut {
         let rows = h.div_ceil(step) + 1;
         let cx = w as f64 / 2.0;
         let cy = h as f64 / 2.0;
-        // Reach the screen corners so every pixel is inside the disk.
-        let radius = (cx * cx + cy * cy).sqrt();
-        // 1:1 with the output at the centre, where |dz/dw| = 2.
-        let k = radius / 2.0;
-        let gravity = GravityProfile::new(
-            radius,
-            cfg.gravity_radius,
-            cfg.gravity_depth,
-            cfg.gravity_swirl,
-            w.min(h) as f64,
-        );
-        let sinusoidal = match cfg.mapping {
-            Mapping::SinusoidalAngle => SinusoidalProfile::with_angle(
-                cfg.sinusoidal_amplitude,
-                cfg.sinusoidal_scale,
-                cfg.base,
-                cfg.sinusoidal_angle,
-            )
-            .with_phase(phase),
-            _ => SinusoidalProfile::new(
-                cfg.sinusoidal_amplitude,
-                cfg.sinusoidal_scale,
-                cfg.base,
-            )
-            .with_phase(phase),
-        };
-        let perlin = PerlinProfile::new(
-            cfg.perlin_octaves,
-            cfg.perlin_amplitude,
-            cfg.perlin_scale,
-            cfg.base,
-        );
+        let eval = MappingChainEval::new(w, h, &cfg, phase);
 
         let mut sx = Vec::with_capacity(cols * rows);
         let mut sy = Vec::with_capacity(cols * rows);
@@ -104,16 +73,7 @@ impl WarpLut {
             let y = (j * step).min(h - 1) as f64;
             for i in 0..cols {
                 let x = (i * step).min(w - 1) as f64;
-                let (u, v, l) = match cfg.mapping {
-                    Mapping::Hyperbolic => hyperbolic_source(x, y, cx, cy, radius, k, period),
-                    Mapping::Gravity => gravity_source(x, y, cx, cy, radius, period, &gravity),
-                    Mapping::Sinusoidal | Mapping::SinusoidalAngle => {
-                        sinusoidal.source(x, y, cx, cy, period)
-                    }
-                    Mapping::PerlinDisplacement => perlin.source(x, y, cx, cy, period),
-                    // Linear never builds a LUT; keep it the identity.
-                    Mapping::Linear => (x, y, 0.0),
-                };
+                let (u, v, l) = eval.source(x, y, cx, cy, period);
                 sx.push(u as f32);
                 sy.push(v as f32);
                 level.push(l);
@@ -129,9 +89,9 @@ impl WarpLut {
 /// conformal map is `|dz/dw| = 2/|1 - w^2|`; with `k = radius/2` the footprint
 /// in source pixels per output pixel is `1/|1 - w^2|`, which is 1 at the
 /// centre and grows without bound toward the boundary.
-fn hyperbolic_source(x: f64, y: f64, cx: f64, cy: f64, radius: f64, k: f64, period: (usize, usize)) -> (f64, f64, f32) {
-    let mut wx = (x - cx) / radius;
-    let mut wy = (y - cy) / radius;
+pub(crate) fn hyperbolic_map(dx: f64, dy: f64, radius: f64, k: f64) -> (f64, f64, f32) {
+    let mut wx = dx / radius;
+    let mut wy = dy / radius;
     // The corners lie exactly on the boundary, where the map is singular.
     let rr = (wx * wx + wy * wy).sqrt();
     const MAX_R: f64 = 0.999;
@@ -151,7 +111,11 @@ fn hyperbolic_source(x: f64, y: f64, cx: f64, cy: f64, radius: f64, k: f64, peri
     let d = ((1.0 - wx).powi(2) + wy * wy) * ((1.0 + wx).powi(2) + wy * wy);
     let footprint = 1.0 / d.sqrt().max(1e-6);
     let level = footprint.max(1.0).log2() as f32;
+    (a * k, b * k, level)
+}
 
+fn hyperbolic_source(x: f64, y: f64, cx: f64, cy: f64, radius: f64, k: f64, period: (usize, usize)) -> (f64, f64, f32) {
+    let (ox, oy, level) = hyperbolic_map(x - cx, y - cy, radius, k);
     // Coordinates stay *unwrapped* (continuous) here: the LUT is interpolated
     // between nodes, and wrapping now would jump from w-1 to 0 and tear the
     // image along that line. Sampling wraps at the very end instead.
@@ -159,8 +123,8 @@ fn hyperbolic_source(x: f64, y: f64, cx: f64, cy: f64, radius: f64, k: f64, peri
     // `period` is the tile grid (the pattern's true period), not the screen
     // size: wrapping at the screen size would cut tiles mid-shape.
     (
-        a * k + period.0 as f64 / 2.0,
-        b * k + period.1 as f64 / 2.0,
+        ox + period.0 as f64 / 2.0,
+        oy + period.1 as f64 / 2.0,
         level,
     )
 }
@@ -257,6 +221,25 @@ impl GravityProfile {
 /// Returns `(source_x, source_y, mip_level)`: `rho(r)` is the arc length
 /// along the funnel surface and `Omega(r)` winds the pattern around it (an
 /// orbiting body's angular velocity grows toward the centre).
+fn gravity_sample(
+    dx: f64,
+    dy: f64,
+    radius: f64,
+    profile: &GravityProfile,
+) -> (f64, f64, f64, f64, f64, f64) {
+    let r = (dx * dx + dy * dy).sqrt().min(radius);
+    let (rho, drho) = profile.radial(r);
+    let (omega, domega) = profile.angular(r);
+    let theta = dy.atan2(dx) + omega;
+    let (sin, cos) = theta.sin_cos();
+    (rho * cos, rho * sin, r, rho, drho, domega)
+}
+
+fn gravity_offset(dx: f64, dy: f64, radius: f64, profile: &GravityProfile) -> (f64, f64) {
+    let (ox, oy, _, _, _, _) = gravity_sample(dx, dy, radius, profile);
+    (ox, oy)
+}
+
 fn gravity_source(
     x: f64,
     y: f64,
@@ -266,12 +249,7 @@ fn gravity_source(
     period: (usize, usize),
     profile: &GravityProfile,
 ) -> (f64, f64, f32) {
-    let dx = x - cx;
-    let dy = y - cy;
-    let r = (dx * dx + dy * dy).sqrt().min(radius);
-    let (rho, drho) = profile.radial(r);
-    let (omega, domega) = profile.angular(r);
-    let theta = dy.atan2(dx) + omega;
+    let (ox, oy, r, rho, drho, domega) = gravity_sample(x - cx, y - cy, radius, profile);
 
     // Polar Jacobian in an orthonormal screen basis, columns (radial,
     // tangential): [[drho, 0], [rho*domega, rho/r]]. Its largest singular
@@ -285,10 +263,9 @@ fn gravity_source(
     // Coordinates stay *unwrapped* (see `hyperbolic_source`); sampling wraps.
     // The half-period shift puts the well at the pattern's centre, away from
     // the wrap line.
-    let (sin, cos) = theta.sin_cos();
     (
-        period.0 as f64 / 2.0 + rho * cos,
-        period.1 as f64 / 2.0 + rho * sin,
+        period.0 as f64 / 2.0 + ox,
+        period.1 as f64 / 2.0 + oy,
         level,
     )
 }
@@ -393,6 +370,19 @@ impl SinusoidalProfile {
                 (u.abs(), sign * cos, sign * sin)
             }
         }
+    }
+
+    /// Apply the sinusoidal scaling to an offset from the screen centre.
+    pub(crate) fn offset(&self, dx: f64, dy: f64) -> (f64, f64) {
+        let d = match self.angle {
+            None => (dx * dx + dy * dy).sqrt(),
+            Some(angle) => {
+                let (sin, cos) = angle.sin_cos();
+                (dx * cos + dy * sin).abs()
+            }
+        };
+        let f = self.factor_at(d);
+        (dx * f, dy * f)
     }
 
     /// Map an output pixel to source coordinates.
@@ -606,6 +596,12 @@ impl PerlinProfile {
         (dx * amp, dy * amp)
     }
 
+    /// Apply the Perlin displacement to an offset from the screen centre.
+    pub(crate) fn offset(&self, dx: f64, dy: f64) -> (f64, f64) {
+        let (ox, oy) = self.displacement(dx, dy, 0.0, 0.0);
+        (dx + ox, dy + oy)
+    }
+
     /// Map an output pixel to source coordinates.
     ///
     /// Returns `(source_x, source_y, mip_level)`. The mip level comes from the
@@ -637,6 +633,124 @@ impl PerlinProfile {
         (
             period.0 as f64 / 2.0 + dx + ox,
             period.1 as f64 / 2.0 + dy + oy,
+            level,
+        )
+    }
+}
+
+/// One prepared layer of the CPU mapping chain.
+enum Layer {
+    Hyperbolic,
+    Gravity(GravityProfile),
+    Sinusoidal(SinusoidalProfile),
+    Perlin(PerlinProfile),
+}
+
+/// Prepared mapping chain for the CPU warp LUT.
+///
+/// Layers are stored in sampling order: the visual pipeline applies the first
+/// listed mapping to the tile source, the second to that output, etc., so the
+/// sampling coordinate composes them in reverse
+/// (`source = M_1(M_2(...M_n(p)))`). Linear entries are the identity in
+/// centered coordinates and are omitted.
+pub(crate) struct MappingChainEval {
+    layers: Vec<Layer>,
+    radius: f64,
+    k: f64,
+}
+
+impl MappingChainEval {
+    pub(crate) fn new(w: usize, h: usize, cfg: &Config, phase: f64) -> Self {
+        let cx = w as f64 / 2.0;
+        let cy = h as f64 / 2.0;
+        let radius = (cx * cx + cy * cy).sqrt();
+        let k = radius / 2.0;
+        let base = cfg.base.max(1);
+        let mut layers = Vec::new();
+        for spec in cfg.mappings.as_slice().iter().rev() {
+            match spec.mapping {
+                Mapping::Linear => {}
+                Mapping::Hyperbolic => layers.push(Layer::Hyperbolic),
+                Mapping::Gravity => layers.push(Layer::Gravity(GravityProfile::new(
+                    radius,
+                    spec.gravity_radius,
+                    spec.gravity_depth,
+                    spec.gravity_swirl,
+                    w.min(h) as f64,
+                ))),
+                Mapping::Sinusoidal => layers.push(Layer::Sinusoidal(
+                    SinusoidalProfile::new(spec.sinusoidal_amplitude, spec.sinusoidal_scale, base)
+                        .with_phase(phase),
+                )),
+                Mapping::SinusoidalAngle => layers.push(Layer::Sinusoidal(
+                    SinusoidalProfile::with_angle(
+                        spec.sinusoidal_amplitude,
+                        spec.sinusoidal_scale,
+                        base,
+                        spec.sinusoidal_angle,
+                    )
+                    .with_phase(phase),
+                )),
+                Mapping::PerlinDisplacement => layers.push(Layer::Perlin(PerlinProfile::new(
+                    spec.perlin_octaves,
+                    spec.perlin_amplitude,
+                    spec.perlin_scale,
+                    base,
+                ))),
+            }
+        }
+        Self { layers, radius, k }
+    }
+
+    pub(crate) fn offset(&self, dx: f64, dy: f64) -> (f64, f64) {
+        let mut x = dx;
+        let mut y = dy;
+        for layer in &self.layers {
+            let (nx, ny) = match layer {
+                Layer::Hyperbolic => {
+                    let (ox, oy, _) = hyperbolic_map(x, y, self.radius, self.k);
+                    (ox, oy)
+                }
+                Layer::Gravity(profile) => gravity_offset(x, y, self.radius, profile),
+                Layer::Sinusoidal(profile) => profile.offset(x, y),
+                Layer::Perlin(profile) => profile.offset(x, y),
+            };
+            x = nx;
+            y = ny;
+        }
+        (x, y)
+    }
+
+    pub(crate) fn source(&self, x: f64, y: f64, cx: f64, cy: f64, period: (usize, usize)) -> (f64, f64, f32) {
+        if self.layers.is_empty() {
+            return (x, y, 0.0);
+        }
+        if self.layers.len() == 1 {
+            return match &self.layers[0] {
+                Layer::Hyperbolic => hyperbolic_source(x, y, cx, cy, self.radius, self.k, period),
+                Layer::Gravity(profile) => gravity_source(x, y, cx, cy, self.radius, period, profile),
+                Layer::Sinusoidal(profile) => profile.source(x, y, cx, cy, period),
+                Layer::Perlin(profile) => profile.source(x, y, cx, cy, period),
+            };
+        }
+        let dx = x - cx;
+        let dy = y - cy;
+        let (ox, oy) = self.offset(dx, dy);
+        let h = 1.0;
+        let (oxx, oyx) = self.offset(dx + h, dy);
+        let (oxy, oyy) = self.offset(dx, dy + h);
+        let a = (oxx - ox) / h;
+        let b = (oxy - ox) / h;
+        let c = (oyx - oy) / h;
+        let d = (oyy - oy) / h;
+        let trace = a * a + b * b + c * c + d * d;
+        let det = a * d - b * c;
+        let disc = (trace * trace - 4.0 * det * det).max(0.0);
+        let lambda = 0.5 * (trace + disc.sqrt());
+        let level = lambda.max(1.0).sqrt().log2() as f32;
+        (
+            period.0 as f64 / 2.0 + ox,
+            period.1 as f64 / 2.0 + oy,
             level,
         )
     }

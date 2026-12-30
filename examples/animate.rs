@@ -30,7 +30,6 @@ fn main() {
         fg,
         bg,
         debug_tiles: false,
-        mapping: carlson_wallpaper::settings::Mapping::Linear,
         ..Config::default()
     };
     let mut pattern = Pattern::with_seed(w, h, cfg, stable_seed(w, h));

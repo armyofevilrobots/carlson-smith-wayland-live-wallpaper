@@ -44,7 +44,10 @@ pub const MIN_SINUSOIDAL_CYCLE: f64 = -MAX_SINUSOIDAL_CYCLE;
 
 // Re-exported from the `truchet` library crate so `carlson_wallpaper::settings`
 // stays the shared contract for both the daemon and the Settings GUI.
-pub use truchet::config::{Config, Mapping, SubdivisionStrategy, DEFAULT_BG, DEFAULT_FG};
+pub use truchet::config::{
+    Config, Mapping, MappingChain, MappingSpec, SubdivisionStrategy, DEFAULT_BG, DEFAULT_FG,
+    MAX_MAPPINGS,
+};
 pub use truchet::motifs::{
     motif_display_order, motif_index, ALL_MOTIFS_MASK, BLANK_MOTIF_BIT, BLANK_MOTIF_INDEX,
     BLANK_MOTIF_NAME, CARLSON_MOTIF_GROUPS, CARLSON_MOTIF_NAMES, CARLSON_MOTIFS,
@@ -135,39 +138,10 @@ pub struct Settings {
     /// the old `gradient` key is still accepted.
     #[serde(default = "default_subdivision_strategy", alias = "gradient")]
     pub subdivision_strategy: String,
-    #[serde(default)]
-    pub mapping: Mapping,
-    /// Gravity mapping: throat radius as a fraction of `min(w, h)`.
-    #[serde(default = "default_gravity_radius")]
-    pub gravity_radius: f64,
-    /// Gravity mapping: depth (slope multiplier at the throat).
-    #[serde(default = "default_gravity_depth")]
-    pub gravity_depth: f64,
-    /// Gravity mapping: swirl angle at the well centre (radians).
-    #[serde(default = "default_gravity_swirl")]
-    pub gravity_swirl: f64,
-    /// Sinusoidal mapping: amplitude of the coordinate scaling (-0.25..=0.25).
-    #[serde(default = "default_sinusoidal_amplitude")]
-    pub sinusoidal_amplitude: f64,
-    /// Sinusoidal mapping: angular scale k (radians per largest tile).
-    #[serde(default = "default_sinusoidal_scale")]
-    pub sinusoidal_scale: f64,
-    /// Sinusoidal-angle mapping: direction in degrees (0 = X axis, 90 = Y axis).
-    #[serde(default = "default_sinusoidal_angle")]
-    pub sinusoidal_angle: f64,
     /// Sinusoidal mappings: cycles of 2π per second at the screen centre
     /// (-5.0..=5.0; 0 = static, positive = waves move outward, negative = inward).
     #[serde(default = "default_sinusoidal_cycle")]
     pub sinusoidal_cycle: f64,
-    /// Perlin-displacement mapping: number of noise octaves (1..=8).
-    #[serde(default = "default_perlin_octaves")]
-    pub perlin_octaves: usize,
-    /// Perlin-displacement mapping: displacement amplitude in largest-tile widths.
-    #[serde(default = "default_perlin_amplitude")]
-    pub perlin_amplitude: f64,
-    /// Perlin-displacement mapping: noise scale (noise cells per largest tile).
-    #[serde(default = "default_perlin_scale")]
-    pub perlin_scale: f64,
     #[serde(default = "default_probability")]
     pub probability: f64,
     #[serde(default = "default_tile_size")]
@@ -219,6 +193,32 @@ pub struct Settings {
     /// `Settings::migrate`).
     #[serde(default)]
     pub config_version: u32,
+    /// Ordered screen mappings (visual pipeline order). The first mapping is
+    /// applied to the tiles, the next to that output, etc.
+    #[serde(default)]
+    pub mappings: Vec<MappingSpec>,
+    // Legacy single-mapping keys, accepted when `mappings` is absent and
+    // rewritten as `[[mappings]]` on the next save.
+    #[serde(default, rename = "mapping", skip_serializing)]
+    legacy_mapping: Option<Mapping>,
+    #[serde(default, rename = "gravity_radius", skip_serializing)]
+    legacy_gravity_radius: Option<f64>,
+    #[serde(default, rename = "gravity_depth", skip_serializing)]
+    legacy_gravity_depth: Option<f64>,
+    #[serde(default, rename = "gravity_swirl", skip_serializing)]
+    legacy_gravity_swirl: Option<f64>,
+    #[serde(default, rename = "sinusoidal_amplitude", skip_serializing)]
+    legacy_sinusoidal_amplitude: Option<f64>,
+    #[serde(default, rename = "sinusoidal_scale", skip_serializing)]
+    legacy_sinusoidal_scale: Option<f64>,
+    #[serde(default, rename = "sinusoidal_angle", skip_serializing)]
+    legacy_sinusoidal_angle: Option<f64>,
+    #[serde(default, rename = "perlin_octaves", skip_serializing)]
+    legacy_perlin_octaves: Option<usize>,
+    #[serde(default, rename = "perlin_amplitude", skip_serializing)]
+    legacy_perlin_amplitude: Option<f64>,
+    #[serde(default, rename = "perlin_scale", skip_serializing)]
+    legacy_perlin_scale: Option<f64>,
 }
 
 fn default_theme() -> Option<String> {
@@ -260,35 +260,8 @@ fn default_retry_callback_delay() -> f64 {
 fn default_true() -> bool {
     true
 }
-fn default_gravity_radius() -> f64 {
-    truchet::config::DEFAULT_GRAVITY_RADIUS
-}
-fn default_gravity_depth() -> f64 {
-    truchet::config::DEFAULT_GRAVITY_DEPTH
-}
-fn default_gravity_swirl() -> f64 {
-    truchet::config::DEFAULT_GRAVITY_SWIRL
-}
-fn default_sinusoidal_amplitude() -> f64 {
-    truchet::config::DEFAULT_SINUSOIDAL_AMPLITUDE
-}
-fn default_sinusoidal_scale() -> f64 {
-    truchet::config::DEFAULT_SINUSOIDAL_SCALE
-}
-fn default_sinusoidal_angle() -> f64 {
-    truchet::config::DEFAULT_SINUSOIDAL_ANGLE
-}
 fn default_sinusoidal_cycle() -> f64 {
     DEFAULT_SINUSOIDAL_CYCLE
-}
-fn default_perlin_octaves() -> usize {
-    truchet::config::DEFAULT_PERLIN_OCTAVES
-}
-fn default_perlin_amplitude() -> f64 {
-    truchet::config::DEFAULT_PERLIN_AMPLITUDE
-}
-fn default_perlin_scale() -> f64 {
-    truchet::config::DEFAULT_PERLIN_SCALE
 }
 
 /// Parse a duration like `30s`, `500ms`, `2m` (or a bare number of seconds)
@@ -320,17 +293,7 @@ impl Default for Settings {
             fg: None,
             bg: None,
             subdivision_strategy: default_subdivision_strategy(),
-            mapping: Mapping::default(),
-            gravity_radius: default_gravity_radius(),
-            gravity_depth: default_gravity_depth(),
-            gravity_swirl: default_gravity_swirl(),
-            sinusoidal_amplitude: default_sinusoidal_amplitude(),
-            sinusoidal_scale: default_sinusoidal_scale(),
-            sinusoidal_angle: default_sinusoidal_angle(),
             sinusoidal_cycle: default_sinusoidal_cycle(),
-            perlin_octaves: default_perlin_octaves(),
-            perlin_amplitude: default_perlin_amplitude(),
-            perlin_scale: default_perlin_scale(),
             probability: default_probability(),
             tile_size: default_tile_size(),
             passes: default_passes(),
@@ -349,6 +312,17 @@ impl Default for Settings {
             gui: GuiSettings::default(),
             accordions: HashMap::new(),
             config_version: Settings::CURRENT_VERSION,
+            mappings: vec![MappingSpec::default()],
+            legacy_mapping: None,
+            legacy_gravity_radius: None,
+            legacy_gravity_depth: None,
+            legacy_gravity_swirl: None,
+            legacy_sinusoidal_amplitude: None,
+            legacy_sinusoidal_scale: None,
+            legacy_sinusoidal_angle: None,
+            legacy_perlin_octaves: None,
+            legacy_perlin_amplitude: None,
+            legacy_perlin_scale: None,
         }
     }
 }
@@ -365,21 +339,74 @@ pub fn config_path() -> Option<PathBuf> {
 
 impl Settings {
     /// Current config schema version (see `Settings::migrate`).
-    pub const CURRENT_VERSION: u32 = 1;
+    pub const CURRENT_VERSION: u32 = 2;
 
     /// Upgrade a deserialized config in memory. Version 1 added the blank
     /// `0` motif, which is opt-in: older configs get it added to `exclude` so
-    /// it stays disabled until the user enables it. Animation rates are
+    /// it stays disabled until the user enables it. Version 2 replaced the
+    /// flat single-mapping keys with `mappings: Vec<MappingSpec>`; older
+    /// flat keys are migrated into a one-element chain. Animation rates are
     /// always clamped to [`MAX_ANIMATION_RATE`].
     fn migrate(mut self) -> Self {
         if self.config_version < 1 {
             if !self.exclude.iter().any(|e| e == BLANK_MOTIF_NAME) {
                 self.exclude.push(BLANK_MOTIF_NAME.to_string());
             }
-            self.config_version = 1;
+        }
+        if self.mappings.is_empty() {
+            self.mappings.push(self.legacy_mapping_spec());
+        }
+        self.legacy_mapping = None;
+        self.legacy_gravity_radius = None;
+        self.legacy_gravity_depth = None;
+        self.legacy_gravity_swirl = None;
+        self.legacy_sinusoidal_amplitude = None;
+        self.legacy_sinusoidal_scale = None;
+        self.legacy_sinusoidal_angle = None;
+        self.legacy_perlin_octaves = None;
+        self.legacy_perlin_amplitude = None;
+        self.legacy_perlin_scale = None;
+        if self.config_version < Self::CURRENT_VERSION {
+            self.config_version = Self::CURRENT_VERSION;
         }
         self.clamp_values();
         self
+    }
+
+    /// Build a mapping spec from the legacy flat config keys.
+    fn legacy_mapping_spec(&self) -> MappingSpec {
+        let mut spec = MappingSpec::default();
+        if let Some(v) = self.legacy_mapping {
+            spec.mapping = v;
+        }
+        if let Some(v) = self.legacy_gravity_radius {
+            spec.gravity_radius = v;
+        }
+        if let Some(v) = self.legacy_gravity_depth {
+            spec.gravity_depth = v;
+        }
+        if let Some(v) = self.legacy_gravity_swirl {
+            spec.gravity_swirl = v;
+        }
+        if let Some(v) = self.legacy_sinusoidal_amplitude {
+            spec.sinusoidal_amplitude = v;
+        }
+        if let Some(v) = self.legacy_sinusoidal_scale {
+            spec.sinusoidal_scale = v;
+        }
+        if let Some(v) = self.legacy_sinusoidal_angle {
+            spec.sinusoidal_angle = v;
+        }
+        if let Some(v) = self.legacy_perlin_octaves {
+            spec.perlin_octaves = v;
+        }
+        if let Some(v) = self.legacy_perlin_amplitude {
+            spec.perlin_amplitude = v;
+        }
+        if let Some(v) = self.legacy_perlin_scale {
+            spec.perlin_scale = v;
+        }
+        spec
     }
 
     /// Clamp the rotation, resorption and mutation rates to
@@ -390,15 +417,14 @@ impl Settings {
         self.mutation_rate = self.mutation_rate.min(MAX_ANIMATION_RATE);
     }
 
-    /// Clamp all values with hard limits: animation rates, the sinusoidal
-    /// amplitude (limited to `MIN/MAX_SINUSOIDAL_AMPLITUDE`, i.e. ±0.25) and
-    /// the sinusoidal wave cycle rate (limited to ±5 Hz).
+    /// Clamp all values with hard limits: animation rates, each mapping's
+    /// parameters (sinusoidal amplitude ±0.25, Perlin ranges) and the
+    /// sinusoidal wave cycle rate (limited to ±5 Hz).
     pub fn clamp_values(&mut self) {
         self.clamp_rates();
-        self.sinusoidal_amplitude = self.sinusoidal_amplitude.clamp(
-            truchet::config::MIN_SINUSOIDAL_AMPLITUDE,
-            truchet::config::MAX_SINUSOIDAL_AMPLITUDE,
-        );
+        for spec in &mut self.mappings {
+            spec.clamp();
+        }
         self.sinusoidal_cycle = self
             .sinusoidal_cycle
             .clamp(MIN_SINUSOIDAL_CYCLE, MAX_SINUSOIDAL_CYCLE);
@@ -505,6 +531,10 @@ impl Settings {
     /// Build the render config used by the pattern engine.
     pub fn to_config(&self) -> Result<Config, String> {
         let (fg, bg) = self.resolve_colors()?;
+        let mut specs = self.mappings.clone();
+        for spec in &mut specs {
+            spec.clamp();
+        }
         Ok(Config {
             base: self.tile_size.max(1),
             passes: self.passes,
@@ -514,32 +544,7 @@ impl Settings {
             bg,
             debug_tiles: self.debug_tiles,
             excluded: self.exclude_mask()?,
-            mapping: self.mapping,
-            gravity_radius: self.gravity_radius,
-            gravity_depth: self.gravity_depth,
-            gravity_swirl: self.gravity_swirl,
-            sinusoidal_amplitude: self.sinusoidal_amplitude.clamp(
-                truchet::config::MIN_SINUSOIDAL_AMPLITUDE,
-                truchet::config::MAX_SINUSOIDAL_AMPLITUDE,
-            ),
-            sinusoidal_scale: self.sinusoidal_scale,
-            sinusoidal_angle: self.sinusoidal_angle,
-            perlin_octaves: self.perlin_octaves.clamp(
-                truchet::config::MIN_PERLIN_OCTAVES,
-                truchet::config::MAX_PERLIN_OCTAVES,
-            ),
-            perlin_amplitude: self
-                .perlin_amplitude
-                .clamp(
-                    truchet::config::MIN_PERLIN_AMPLITUDE,
-                    truchet::config::MAX_PERLIN_AMPLITUDE,
-                ),
-            perlin_scale: self
-                .perlin_scale
-                .clamp(
-                    truchet::config::MIN_PERLIN_SCALE,
-                    truchet::config::MAX_PERLIN_SCALE,
-                ),
+            mappings: MappingChain::try_from_slice(&specs)?,
         })
     }
 }

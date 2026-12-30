@@ -1,4 +1,4 @@
-use crate::config::Config;
+use crate::config::{Config, MappingChain, MappingSpec};
 use crate::motifs::CARLSON_MOTIFS;
 use crate::pattern::Pattern;
 use crate::raster::{overflow_margin, Clip};
@@ -137,7 +137,7 @@ fn live_pattern_uses_all_allowed_motifs() {
 /// for the plain, radial and mirrored (symmetric) subdivision strategies.
 #[test]
 fn incremental_repaints_match_a_full_redraw() {
-    use crate::{Mapping, SubdivisionStrategy};
+    use crate::SubdivisionStrategy;
     for strategy in [
         SubdivisionStrategy::RadiusInv,
         SubdivisionStrategy::SymmetricIn,
@@ -154,7 +154,6 @@ fn incremental_repaints_match_a_full_redraw() {
             bg: 0xFF3B4252,
             debug_tiles: false,
             excluded: 1 << 9,
-            mapping: Mapping::Linear,
             ..Config::default()
         };
         let (w, h) = (1024, 768);
@@ -216,7 +215,8 @@ fn profile_warp(mapping: crate::Mapping) {
         base: 128, passes: 2, probability: 0.96,
         subdivision_strategy: crate::SubdivisionStrategy::RadiusInv,
         fg: 0xFF2E3440, bg: 0xFF3B4252, debug_tiles: false,
-        excluded: 1 << 9, mapping,
+        excluded: 1 << 9,
+        mappings: MappingChain::single(MappingSpec::new(mapping)),
         ..Config::default()
     };
     eprintln!("[prof] mapping: {mapping:?}");
@@ -300,7 +300,7 @@ fn periodic_source_matches_a_naive_torus_render() {
 #[test]
 fn hyperbolic_warp_fills_the_screen() {
     use crate::Mapping;
-    let cfg = Config { mapping: Mapping::Hyperbolic, ..Config::default() };
+    let cfg = Config::with_mapping(Mapping::Hyperbolic);
     let pattern = test_pattern(320, 240, cfg);
     let out = pattern.downsample_full();
     assert_eq!(out.len(), 320 * 240 * 4);
@@ -315,7 +315,7 @@ fn hyperbolic_warp_fills_the_screen() {
 #[test]
 fn gravity_warp_fills_the_screen() {
     use crate::Mapping;
-    let cfg = Config { mapping: Mapping::Gravity, ..Config::default() };
+    let cfg = Config::with_mapping(Mapping::Gravity);
     let pattern = test_pattern(320, 240, cfg);
     let out = pattern.downsample_full();
     assert_eq!(out.len(), 320 * 240 * 4);
@@ -332,7 +332,7 @@ fn sinusoidal_warp_fills_the_screen() {
     use crate::{Mapping, SubdivisionStrategy};
     for strategy in [SubdivisionStrategy::None, SubdivisionStrategy::SymmetricIn] {
         let cfg = Config {
-            mapping: Mapping::Sinusoidal,
+            mappings: MappingChain::single(MappingSpec::new(Mapping::Sinusoidal)),
             subdivision_strategy: strategy,
             ..Config::default()
         };
@@ -353,8 +353,11 @@ fn sinusoidal_angle_warp_fills_the_screen() {
     use crate::Mapping;
     for angle in [0.0, 45.0, 90.0, 180.0, 270.0] {
         let cfg = Config {
-            mapping: Mapping::SinusoidalAngle,
-            sinusoidal_angle: angle,
+            mappings: MappingChain::single(MappingSpec {
+                mapping: Mapping::SinusoidalAngle,
+                sinusoidal_angle: angle,
+                ..MappingSpec::default()
+            }),
             ..Config::default()
         };
         let pattern = test_pattern(320, 240, cfg);
@@ -372,7 +375,7 @@ fn perlin_warp_fills_the_screen() {
     use crate::{Mapping, SubdivisionStrategy};
     for strategy in [SubdivisionStrategy::None, SubdivisionStrategy::SymmetricIn] {
         let cfg = Config {
-            mapping: Mapping::PerlinDisplacement,
+            mappings: MappingChain::single(MappingSpec::new(Mapping::PerlinDisplacement)),
             subdivision_strategy: strategy,
             ..Config::default()
         };
@@ -390,7 +393,7 @@ fn perlin_warp_fills_the_screen() {
 fn sinusoidal_warp_refreshes_after_animation() {
     use crate::Mapping;
     let cfg = Config {
-        mapping: Mapping::Sinusoidal,
+        mappings: MappingChain::single(MappingSpec::new(Mapping::Sinusoidal)),
         base: 64,
         passes: 2,
         probability: 0.9,
@@ -528,7 +531,7 @@ fn gravity_profile_public_accessors() {
 fn refresh_warp_now_ignores_the_throttle() {
     use crate::Mapping;
     let cfg = Config {
-        mapping: Mapping::Hyperbolic,
+        mappings: MappingChain::single(MappingSpec::new(Mapping::Hyperbolic)),
         base: 64,
         passes: 2,
         probability: 0.9,
@@ -723,7 +726,7 @@ fn symmetric_warps_fill_the_screen() {
             SubdivisionStrategy::SymmetricOut,
         ] {
             let cfg = Config {
-                mapping,
+                mappings: MappingChain::single(MappingSpec::new(mapping)),
                 subdivision_strategy: strategy,
                 ..Config::default()
             };
@@ -742,14 +745,13 @@ fn is_red_shm(shm: &[u8], x: usize, y: usize, w: usize) -> bool {
 
 #[test]
 fn debug_tile_borders_are_drawn_for_rotated_tiles() {
-    use crate::{Mapping, SubdivisionStrategy};
+    use crate::SubdivisionStrategy;
     let cfg = Config {
         base: 64,
         passes: 1,
         probability: 0.0,
         subdivision_strategy: SubdivisionStrategy::None,
         debug_tiles: true,
-        mapping: Mapping::Linear,
         ..Config::default()
     };
     let (w, h) = (256, 192);
@@ -787,14 +789,13 @@ fn debug_tile_borders_are_drawn_for_rotated_tiles() {
 
 #[test]
 fn debug_tile_borders_follow_the_mirror() {
-    use crate::{Mapping, SubdivisionStrategy};
+    use crate::SubdivisionStrategy;
     let cfg = Config {
         base: 64,
         passes: 1,
         probability: 0.0,
         subdivision_strategy: SubdivisionStrategy::SymmetricIn,
         debug_tiles: true,
-        mapping: Mapping::Linear,
         ..Config::default()
     };
     let (w, h) = (512, 256);
@@ -821,14 +822,13 @@ fn debug_tile_borders_follow_the_mirror() {
 
 #[test]
 fn torus_source_includes_debug_tile_borders() {
-    use crate::{Mapping, SubdivisionStrategy};
+    use crate::SubdivisionStrategy;
     let cfg = Config {
         base: 64,
         passes: 1,
         probability: 0.0,
         subdivision_strategy: SubdivisionStrategy::SymmetricIn,
         debug_tiles: true,
-        mapping: Mapping::Linear,
         ..Config::default()
     };
     let (w, h) = (512, 256);
@@ -909,14 +909,13 @@ fn assert_debug_border(out: &[u8], x: usize, y: usize, size: usize, screen_w: us
 
 #[test]
 fn debug_tile_borders_are_drawn_for_mutation() {
-    use crate::{Mapping, SubdivisionStrategy};
+    use crate::SubdivisionStrategy;
     let cfg = Config {
         base: 64,
         passes: 1,
         probability: 0.0,
         subdivision_strategy: SubdivisionStrategy::None,
         debug_tiles: true,
-        mapping: Mapping::Linear,
         ..Config::default()
     };
     let (w, h) = (256, 192);
@@ -931,14 +930,13 @@ fn debug_tile_borders_are_drawn_for_mutation() {
 
 #[test]
 fn debug_tile_borders_are_drawn_for_resorption() {
-    use crate::{Mapping, SubdivisionStrategy};
+    use crate::SubdivisionStrategy;
     let cfg = Config {
         base: 64,
         passes: 2,
         probability: 0.5,
         subdivision_strategy: SubdivisionStrategy::None,
         debug_tiles: true,
-        mapping: Mapping::Linear,
         ..Config::default()
     };
     let (w, h) = (512, 384);
@@ -960,9 +958,12 @@ fn debug_tile_borders_are_drawn_for_resorption() {
 fn pattern_sinusoidal_phase_updates_the_cpu_render() {
     use crate::Mapping;
     let cfg = Config {
-        mapping: Mapping::Sinusoidal,
-        sinusoidal_amplitude: 0.25,
-        sinusoidal_scale: 1.0,
+        mappings: MappingChain::single(MappingSpec {
+            mapping: Mapping::Sinusoidal,
+            sinusoidal_amplitude: 0.25,
+            sinusoidal_scale: 1.0,
+            ..MappingSpec::default()
+        }),
         base: 128,
         passes: 2,
         probability: 0.8,
@@ -973,7 +974,12 @@ fn pattern_sinusoidal_phase_updates_the_cpu_render() {
             320,
             240,
             Config {
-                mapping,
+                mappings: MappingChain::single(MappingSpec {
+                    mapping,
+                    sinusoidal_amplitude: 0.25,
+                    sinusoidal_scale: 1.0,
+                    ..MappingSpec::default()
+                }),
                 ..cfg
             },
         );
@@ -1115,13 +1121,12 @@ fn torus_bgra_matches_rgba_with_swapped_channels() {
 
 #[test]
 fn changed_tile_rects_track_animation_and_mirrors() {
-    use crate::{Mapping, Rect, SubdivisionStrategy};
+    use crate::{Rect, SubdivisionStrategy};
     let cfg = Config {
         base: 64,
         passes: 2,
         probability: 0.0,
         subdivision_strategy: SubdivisionStrategy::SymmetricIn,
-        mapping: Mapping::Linear,
         ..Config::default()
     };
     let mut p = test_pattern(512, 256, cfg);
@@ -1168,13 +1173,12 @@ fn changed_tile_rects_track_animation_and_mirrors() {
 
 #[test]
 fn gpu_source_pattern_skips_the_cpu_buffer_but_keeps_tile_state() {
-    use crate::{Mapping, SubdivisionStrategy};
+    use crate::SubdivisionStrategy;
     let cfg = Config {
         base: 64,
         passes: 2,
         probability: 0.8,
         subdivision_strategy: SubdivisionStrategy::SymmetricIn,
-        mapping: Mapping::Linear,
         ..Config::default()
     };
     let mut p = Pattern::new_gpu_source(320, 240, cfg);

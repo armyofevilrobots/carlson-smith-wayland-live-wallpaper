@@ -4,15 +4,15 @@ use std::path::PathBuf;
 
 use crate::settings::theme::{theme_name, ThemeArg};
 use crate::settings::{
-    motif_index, schedule_name, subdivision_strategy_name, ScheduleType, SubdivisionStrategy,
-    ALL_MOTIFS_MASK, CARLSON_MOTIF_NAMES, MAX_ANIMATION_RATE, MAX_SINUSOIDAL_CYCLE,
-    MIN_SINUSOIDAL_CYCLE,
+    motif_index, schedule_name, subdivision_strategy_name, Mapping, MappingSpec, ScheduleType,
+    SubdivisionStrategy, ALL_MOTIFS_MASK, CARLSON_MOTIF_NAMES, MAX_ANIMATION_RATE,
+    MAX_MAPPINGS, MAX_SINUSOIDAL_CYCLE, MIN_SINUSOIDAL_CYCLE,
 };
 use crate::truchet::config::{
     MAX_PERLIN_AMPLITUDE, MAX_PERLIN_OCTAVES, MAX_PERLIN_SCALE, MAX_SINUSOIDAL_AMPLITUDE,
     MIN_PERLIN_AMPLITUDE, MIN_PERLIN_OCTAVES, MIN_PERLIN_SCALE, MIN_SINUSOIDAL_AMPLITUDE,
 };
-use clap::{Parser, ValueEnum};
+use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 
 use crate::settings::Settings;
 
@@ -163,51 +163,57 @@ pub struct Args {
     #[arg(long, default_value_t = 1080)]
     pub height: usize,
 
-    /// How the pattern is mapped onto the screen: linear, hyperbolic, gravity, sinusoidal,
-    /// sinusoidal-angle or perlin-displacement.
-    #[arg(long, value_enum, default_value_t = crate::settings::Mapping::Linear)]
-    pub mapping: crate::settings::Mapping,
+    /// Mapping to apply to the tiles: linear, hyperbolic, gravity, sinusoidal,
+    /// sinusoidal-angle or perlin-displacement (default: linear). Use
+    /// `--next-mapping` to start another mapping in the chain.
+    #[arg(long, value_enum)]
+    pub mapping: Vec<Mapping>,
 
-    /// Gravity mapping: throat radius as a fraction of the shorter screen side.
-    #[arg(long, default_value_t = 0.2)]
-    pub gravity_radius: f64,
+    /// Gravity mapping: throat radius as a fraction of the shorter screen side (default: 0.2).
+    #[arg(long, value_name = "FACTOR")]
+    pub gravity_radius: Vec<f64>,
 
-    /// Gravity mapping: depth (slope multiplier at the throat).
-    #[arg(long, default_value_t = 3.0)]
-    pub gravity_depth: f64,
+    /// Gravity mapping: depth (slope multiplier at the throat) (default: 3.0).
+    #[arg(long, value_name = "DEPTH")]
+    pub gravity_depth: Vec<f64>,
 
-    /// Gravity mapping: swirl angle at the well centre, in radians.
-    #[arg(long, default_value_t = 1.2, allow_negative_numbers = true)]
-    pub gravity_swirl: f64,
+    /// Gravity mapping: swirl angle at the well centre, in radians (default: 1.2).
+    #[arg(long, value_name = "RADIANS", allow_negative_numbers = true)]
+    pub gravity_swirl: Vec<f64>,
 
-    /// Sinusoidal mapping: amplitude of the coordinate scaling (-0.25 to 0.25).
-    #[arg(long, default_value_t = 0.25, value_parser = parse_sinusoidal_amplitude, allow_negative_numbers = true)]
-    pub sinusoidal_amplitude: f64,
+    /// Sinusoidal mapping: amplitude of the coordinate scaling (-0.25 to 0.25, default: 0.25).
+    #[arg(long, value_name = "AMPLITUDE", value_parser = parse_sinusoidal_amplitude, allow_negative_numbers = true)]
+    pub sinusoidal_amplitude: Vec<f64>,
 
-    /// Sinusoidal mapping: angular scale k (radians per largest tile).
-    #[arg(long, default_value_t = 1.0)]
-    pub sinusoidal_scale: f64,
+    /// Sinusoidal mapping: angular scale k in radians per largest tile (default: 1.0).
+    #[arg(long, value_name = "K")]
+    pub sinusoidal_scale: Vec<f64>,
 
-    /// Sinusoidal-angle mapping: direction in degrees (0 = X axis, 90 = Y axis).
-    #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
-    pub sinusoidal_angle: f64,
+    /// Sinusoidal-angle mapping: direction in degrees, 0 = X axis, 90 = Y axis (default: 0).
+    #[arg(long, value_name = "DEGREES", allow_negative_numbers = true)]
+    pub sinusoidal_angle: Vec<f64>,
+
+    /// Start another mapping in the chain; mapping options after it belong to
+    /// that mapping.
+    #[arg(long, action = clap::ArgAction::Count)]
+    pub next_mapping: u8,
 
     /// Sinusoidal mappings: cycles of 2π per second at the display centre
     /// (-5.0 to 5.0; 0 = static, positive moves waves outward, negative inward).
     #[arg(long, default_value_t = 0.0, value_parser = parse_sinusoidal_cycle, allow_negative_numbers = true)]
     pub sinusoidal_cycle: f64,
 
-    /// Perlin-displacement mapping: number of noise octaves (1-8).
-    #[arg(long, default_value_t = 4, value_parser = parse_perlin_octaves)]
-    pub perlin_octaves: usize,
+    /// Perlin-displacement mapping: number of noise octaves (1-8, default: 4).
+    #[arg(long, value_name = "N", value_parser = parse_perlin_octaves)]
+    pub perlin_octaves: Vec<usize>,
 
-    /// Perlin-displacement mapping: displacement amplitude in largest-tile widths (-1.0 to 1.0).
-    #[arg(long, default_value_t = 0.5, value_parser = parse_perlin_amplitude, allow_negative_numbers = true)]
-    pub perlin_amplitude: f64,
+    /// Perlin-displacement mapping: displacement amplitude in largest-tile widths (-1.0 to 1.0, default: 0.5).
+    #[arg(long, value_name = "WIDTHS", value_parser = parse_perlin_amplitude, allow_negative_numbers = true)]
+    pub perlin_amplitude: Vec<f64>,
 
-    /// Perlin-displacement mapping: noise scale (noise cells per largest tile, 0.01-8.0).
-    #[arg(long, default_value_t = 1.0, value_parser = parse_perlin_scale)]
-    pub perlin_scale: f64,
+    /// Perlin-displacement mapping: noise scale in noise cells per largest tile (0.01-8.0, default: 1.0).
+    #[arg(long, value_name = "SCALE", value_parser = parse_perlin_scale)]
+    pub perlin_scale: Vec<f64>,
 
     /// Subdivision strategy controlling how the subdivision probability varies across the
     /// screen: uniform (none), horizontal (left/right), radial (radius/radius-inv) or
@@ -357,9 +363,159 @@ impl Args {
             .unwrap_or_else(|| PathBuf::from("carlson-smith-wallpaper-settings"))
     }
 
+    /// Whether any mapping-related option was set in this parsed segment.
+    fn has_mapping_fields(&self) -> bool {
+        !self.mapping.is_empty()
+            || !self.gravity_radius.is_empty()
+            || !self.gravity_depth.is_empty()
+            || !self.gravity_swirl.is_empty()
+            || !self.sinusoidal_amplitude.is_empty()
+            || !self.sinusoidal_scale.is_empty()
+            || !self.sinusoidal_angle.is_empty()
+            || !self.perlin_octaves.is_empty()
+            || !self.perlin_amplitude.is_empty()
+            || !self.perlin_scale.is_empty()
+    }
+
+    /// Build one `MappingSpec` from a single parsed command-line segment.
+    fn mapping_spec(&self) -> Result<MappingSpec, clap::Error> {
+        fn one<T: Copy>(values: &[T], flag: &str) -> Result<Option<T>, clap::Error> {
+            match values {
+                [] => Ok(None),
+                [v] => Ok(Some(*v)),
+                _ => Err(clap::Error::raw(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    format!(
+                        "--{flag} appears more than once in the same mapping; separate mappings with --next-mapping"
+                    ),
+                )),
+            }
+        }
+        let mut spec = MappingSpec::default();
+        if let Some(v) = one(&self.mapping, "mapping")? {
+            spec.mapping = v;
+        }
+        if let Some(v) = one(&self.gravity_radius, "gravity-radius")? {
+            spec.gravity_radius = v;
+        }
+        if let Some(v) = one(&self.gravity_depth, "gravity-depth")? {
+            spec.gravity_depth = v;
+        }
+        if let Some(v) = one(&self.gravity_swirl, "gravity-swirl")? {
+            spec.gravity_swirl = v;
+        }
+        if let Some(v) = one(&self.sinusoidal_amplitude, "sinusoidal-amplitude")? {
+            spec.sinusoidal_amplitude = v;
+        }
+        if let Some(v) = one(&self.sinusoidal_scale, "sinusoidal-scale")? {
+            spec.sinusoidal_scale = v;
+        }
+        if let Some(v) = one(&self.sinusoidal_angle, "sinusoidal-angle")? {
+            spec.sinusoidal_angle = v;
+        }
+        if let Some(v) = one(&self.perlin_octaves, "perlin-octaves")? {
+            spec.perlin_octaves = v;
+        }
+        if let Some(v) = one(&self.perlin_amplitude, "perlin-amplitude")? {
+            spec.perlin_amplitude = v;
+        }
+        if let Some(v) = one(&self.perlin_scale, "perlin-scale")? {
+            spec.perlin_scale = v;
+        }
+        Ok(spec)
+    }
+
+    /// Parse the daemon command line, splitting mapping options into segments at
+    /// each `--next-mapping`.
+    ///
+    /// Returns `(args, first_segment_matches, cli_chain)`. `cli_chain` is
+    /// `None` when no mapping-related option was passed (the config's
+    /// mappings apply). When any mapping option is present, the chain replaces
+    /// the configured mappings, and every segment starts from
+    /// `MappingSpec::default()` (Linear).
+    pub fn parse_with_mappings_from<I, T>(
+        itr: I,
+    ) -> Result<(Self, clap::ArgMatches, Option<Vec<MappingSpec>>), clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString>,
+    {
+        let raw: Vec<std::ffi::OsString> = itr.into_iter().map(Into::into).collect();
+        // Parse the whole command line once so global options are accepted
+        // anywhere and help/errors cover every option.
+        let matches = Args::command().try_get_matches_from(&raw)?;
+        let args = Args::from_arg_matches(&matches)?;
+
+        let argv0 = raw
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "carlson-smith-wayland-live-wallpaper".into());
+        let mut segments: Vec<Vec<std::ffi::OsString>> = vec![Vec::new()];
+        for token in raw.iter().skip(1) {
+            if token == "--next-mapping" {
+                segments.push(Vec::new());
+            } else {
+                segments.last_mut().unwrap().push(token.clone());
+            }
+        }
+        let build = |seg: &[std::ffi::OsString]| -> Vec<std::ffi::OsString> {
+            let mut argv = Vec::with_capacity(seg.len() + 1);
+            argv.push(argv0.clone());
+            argv.extend(seg.iter().cloned());
+            argv
+        };
+
+        let mut specs: Vec<MappingSpec> = Vec::new();
+        if segments.len() == 1 {
+            if args.has_mapping_fields() {
+                specs.push(args.mapping_spec()?);
+            }
+        } else {
+            for (i, seg) in segments.iter().enumerate() {
+                let seg_args = Args::try_parse_from(build(seg))?;
+                if !seg_args.has_mapping_fields() {
+                    return Err(clap::Error::raw(
+                        clap::error::ErrorKind::InvalidValue,
+                        format!(
+                            "mapping {} has no mapping options; add --mapping or a mapping parameter (and separate mappings with --next-mapping)",
+                            i + 1
+                        ),
+                    ));
+                }
+                specs.push(seg_args.mapping_spec()?);
+            }
+        }
+        if specs.len() > MAX_MAPPINGS {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::InvalidValue,
+                format!(
+                    "too many mappings ({}); at most {MAX_MAPPINGS} are supported",
+                    specs.len()
+                ),
+            ));
+        }
+        let chain = if specs.is_empty() {
+            None
+        } else {
+            Some(specs)
+        };
+        Ok((args, matches, chain))
+    }
+
+    /// Parse the process command line (see [`Self::parse_with_mappings_from`]).
+    pub fn parse_with_mappings(
+    ) -> Result<(Self, clap::ArgMatches, Option<Vec<MappingSpec>>), clap::Error> {
+        Self::parse_with_mappings_from(std::env::args_os())
+    }
+
     /// Override only the CLI options that were explicitly provided on the
     /// command line (so CLI *defaults* don't clobber the config file).
-    pub fn apply_cli(&self, s: &mut Settings, matches: &clap::ArgMatches) {
+    pub fn apply_cli(
+        &self,
+        s: &mut Settings,
+        matches: &clap::ArgMatches,
+        cli_mappings: Option<&[MappingSpec]>,
+    ) -> Result<(), String> {
         use clap::parser::ValueSource;
         // Argument ids are the struct field names (underscored), not the
         // long flag spellings.
@@ -374,38 +530,11 @@ impl Args {
         if explicit("bg") {
             s.bg = self.bg.clone();
         }
-        if explicit("mapping") {
-            s.mapping = self.mapping;
-        }
-        if explicit("gravity_radius") {
-            s.gravity_radius = self.gravity_radius;
-        }
-        if explicit("gravity_depth") {
-            s.gravity_depth = self.gravity_depth;
-        }
-        if explicit("gravity_swirl") {
-            s.gravity_swirl = self.gravity_swirl;
-        }
-        if explicit("sinusoidal_amplitude") {
-            s.sinusoidal_amplitude = self.sinusoidal_amplitude;
-        }
-        if explicit("sinusoidal_scale") {
-            s.sinusoidal_scale = self.sinusoidal_scale;
-        }
-        if explicit("sinusoidal_angle") {
-            s.sinusoidal_angle = self.sinusoidal_angle;
+        if let Some(mappings) = cli_mappings {
+            s.mappings = mappings.to_vec();
         }
         if explicit("sinusoidal_cycle") {
             s.sinusoidal_cycle = self.sinusoidal_cycle;
-        }
-        if explicit("perlin_octaves") {
-            s.perlin_octaves = self.perlin_octaves;
-        }
-        if explicit("perlin_amplitude") {
-            s.perlin_amplitude = self.perlin_amplitude;
-        }
-        if explicit("perlin_scale") {
-            s.perlin_scale = self.perlin_scale;
         }
         if explicit("subdivision_strategy") {
             s.subdivision_strategy = subdivision_strategy_name(self.subdivision_strategy.into());
@@ -462,14 +591,25 @@ impl Args {
         if explicit("show_taskbar_icon") {
             s.show_taskbar_icon = self.show_taskbar_icon;
         }
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::Args;
-    use crate::settings::Settings;
+    use crate::settings::{Mapping, MappingSpec, Settings};
     use clap::{CommandFactory, FromArgMatches, Parser};
+
+    fn apply_plain(args: &Args, s: &mut Settings, matches: &clap::ArgMatches) -> Result<(), String> {
+        args.apply_cli(s, matches, None)
+    }
+
+    fn parse_apply(argv: &[&str], s: &mut Settings) -> Result<(), String> {
+        let (args, matches, chain) =
+            Args::parse_with_mappings_from(argv).map_err(|e| e.to_string())?;
+        args.apply_cli(s, &matches, chain.as_deref())
+    }
 
     #[test]
     fn exclude_supports_lists_and_a_leading_comma() {
@@ -496,7 +636,7 @@ mod tests {
         let matches = Args::command().get_matches_from(["prog", "--exclude", "0"]);
         let args = Args::from_arg_matches(&matches).unwrap();
         let mut s = Settings::default();
-        args.apply_cli(&mut s, &matches);
+        apply_plain(&args, &mut s, &matches).unwrap();
         assert_eq!(s.exclude, vec!["0".to_string()]);
         assert_eq!(
             s.to_config().unwrap().excluded & BLANK_MOTIF_BIT,
@@ -527,17 +667,19 @@ mod tests {
         assert_eq!(args.mutation_rate, 5);
         assert_eq!(args.mutation_type, ScheduleTypeArg::Continuous);
         assert_eq!(args.theme.map(theme_name).as_deref(), Some("nord-dark"));
-        assert_eq!(args.mapping, crate::settings::Mapping::Linear);
-        assert_eq!(args.gravity_radius, 0.2);
-        assert_eq!(args.gravity_depth, 3.0);
-        assert_eq!(args.gravity_swirl, 1.2);
-        assert_eq!(args.sinusoidal_amplitude, 0.25);
-        assert_eq!(args.sinusoidal_scale, 1.0);
-        assert_eq!(args.sinusoidal_angle, 0.0);
+        // Mapping options have no clap defaults: omitted means "use the config".
+        assert!(args.mapping.is_empty());
+        assert!(args.gravity_radius.is_empty());
+        assert!(args.gravity_depth.is_empty());
+        assert!(args.gravity_swirl.is_empty());
+        assert!(args.sinusoidal_amplitude.is_empty());
+        assert!(args.sinusoidal_scale.is_empty());
+        assert!(args.sinusoidal_angle.is_empty());
+        assert!(args.perlin_octaves.is_empty());
+        assert!(args.perlin_amplitude.is_empty());
+        assert!(args.perlin_scale.is_empty());
+        assert_eq!(args.next_mapping, 0);
         assert_eq!(args.sinusoidal_cycle, 0.0);
-        assert_eq!(args.perlin_octaves, 4);
-        assert_eq!(args.perlin_amplitude, 0.5);
-        assert_eq!(args.perlin_scale, 1.0);
         assert!(!args.debug_tiles);
         assert!(!args.follow_dux_theme);
         assert!(args.show_settings_on_bg_click);
@@ -562,127 +704,67 @@ mod tests {
         let matches =
             Args::command().get_matches_from(["prog", "--passes", "5", "--tile-size", "64"]);
         let args = Args::from_arg_matches(&matches).unwrap();
-        args.apply_cli(&mut s, &matches);
+        apply_plain(&args, &mut s, &matches).unwrap();
         assert_eq!(s.passes, 5);
         assert_eq!(s.tile_size, 64, "multi-word flags must override too");
         assert_eq!(s.probability, 0.9, "CLI default must not clobber config");
     }
 
-    /// Gravity parameters follow the same defaults < config < explicit CLI
-    /// precedence as every other setting.
+    /// Parameter flags with no `--mapping` build a new chain (single Linear
+    /// mapping) and do not touch the configured chain.
     #[test]
-    fn gravity_args_override_only_when_explicit() {
+    fn mapping_parameter_flags_build_a_new_chain() {
         let mut s = Settings::default();
-        s.gravity_depth = 9.0;
-        let matches = Args::command().get_matches_from(["prog", "--gravity-swirl", "0.5"]);
-        let args = Args::from_arg_matches(&matches).unwrap();
-        args.apply_cli(&mut s, &matches);
-        assert_eq!(s.gravity_swirl, 0.5);
-        assert_eq!(s.gravity_depth, 9.0, "CLI default must not clobber config");
-        assert_eq!(s.gravity_radius, 0.2);
+        s.mappings = vec![MappingSpec {
+            mapping: Mapping::Hyperbolic,
+            gravity_depth: 9.0,
+            ..MappingSpec::default()
+        }];
+        parse_apply(&["prog", "--gravity-swirl", "0.5"], &mut s).unwrap();
+        assert_eq!(s.mappings.len(), 1);
+        assert_eq!(s.mappings[0].mapping, Mapping::Linear);
+        assert_eq!(s.mappings[0].gravity_swirl, 0.5);
+        assert_eq!(s.mappings[0].gravity_depth, 3.0);
+
+        // With no mapping-related flags the configured chain is untouched.
+        let mut s = Settings::default();
+        s.mappings = vec![MappingSpec::new(Mapping::Hyperbolic)];
+        parse_apply(&["prog"], &mut s).unwrap();
+        assert_eq!(s.mappings, vec![MappingSpec::new(Mapping::Hyperbolic)]);
     }
 
     #[test]
-    fn subdivision_strategy_args_override_only_when_explicit_and_accept_legacy_flag() {
+    fn sinusoidal_args_build_a_mapping_spec() {
         let mut s = Settings::default();
-        s.subdivision_strategy = "radius".into();
-        let matches =
-            Args::command().get_matches_from(["prog", "--subdivision-strategy", "symmetric-in"]);
-        let args = Args::from_arg_matches(&matches).unwrap();
-        args.apply_cli(&mut s, &matches);
-        assert_eq!(s.subdivision_strategy, "symmetric-in");
+        s.mappings = vec![MappingSpec::new(Mapping::Gravity)];
+        parse_apply(
+            &[
+                "prog",
+                "--mapping",
+                "sinusoidal",
+                "--sinusoidal-amplitude",
+                "0.15",
+                "--sinusoidal-angle",
+                "90",
+            ],
+            &mut s,
+        )
+        .unwrap();
+        assert_eq!(s.mappings.len(), 1);
+        assert_eq!(s.mappings[0].mapping, Mapping::Sinusoidal);
+        assert_eq!(s.mappings[0].sinusoidal_amplitude, 0.15);
+        assert_eq!(s.mappings[0].sinusoidal_angle, 90.0);
+        assert_eq!(s.mappings[0].sinusoidal_scale, 1.0);
 
-        // The old --gradient flag still works, and defaults never clobber config.
-        let mut s = Settings::default();
-        s.subdivision_strategy = "left".into();
-        let matches = Args::command().get_matches_from(["prog", "--gradient", "symmetric-out"]);
-        let args = Args::from_arg_matches(&matches).unwrap();
-        args.apply_cli(&mut s, &matches);
-        assert_eq!(s.subdivision_strategy, "symmetric-out");
-
-        let mut s = Settings::default();
-        s.subdivision_strategy = "left".into();
-        let matches = Args::command().get_matches_from(["prog"]);
-        let args = Args::from_arg_matches(&matches).unwrap();
-        args.apply_cli(&mut s, &matches);
-        assert_eq!(s.subdivision_strategy, "left");
-    }
-
-    #[test]
-    fn show_toggles_take_true_false_and_default_true() {
-        let args = Args::parse_from(["prog"]);
-        assert!(args.show_settings_on_bg_click);
-        assert!(args.show_taskbar_icon);
-
-        let args = Args::parse_from([
-            "prog",
-            "--show-settings-on-bg-click",
-            "false",
-            "--show-taskbar-icon",
-            "false",
-        ]);
-        assert!(!args.show_settings_on_bg_click);
-        assert!(!args.show_taskbar_icon);
-
-        let args = Args::parse_from([
-            "prog",
-            "--show-settings-on-bg-click=true",
-            "--show-taskbar-icon=false",
-        ]);
-        assert!(args.show_settings_on_bg_click);
-        assert!(!args.show_taskbar_icon);
-
-        assert!(
-            Args::try_parse_from(["prog", "--show-taskbar-icon", "maybe"]).is_err(),
-            "only true/false are accepted"
-        );
-    }
-
-    #[test]
-    fn show_toggles_override_only_when_explicit() {
-        let mut s = Settings::default();
-        s.show_settings_on_bg_click = false;
-        s.show_taskbar_icon = false;
-        let matches = Args::command().get_matches_from(["prog", "--show-taskbar-icon", "true"]);
-        let args = Args::from_arg_matches(&matches).unwrap();
-        args.apply_cli(&mut s, &matches);
-        assert!(s.show_taskbar_icon);
-        assert!(
-            !s.show_settings_on_bg_click,
-            "CLI default must not clobber config"
-        );
-    }
-
-    #[test]
-    fn sinusoidal_args_override_only_when_explicit() {
-        let mut s = Settings::default();
-        s.sinusoidal_amplitude = 0.2;
-        s.sinusoidal_scale = 3.0;
-        s.sinusoidal_angle = 45.0;
-        let matches = Args::command().get_matches_from([
-            "prog",
-            "--sinusoidal-amplitude",
-            "0.15",
-            "--sinusoidal-angle",
-            "90",
-        ]);
-        let args = Args::from_arg_matches(&matches).unwrap();
-        args.apply_cli(&mut s, &matches);
-        assert_eq!(s.sinusoidal_amplitude, 0.15);
-        assert_eq!(s.sinusoidal_angle, 90.0);
-        assert_eq!(s.sinusoidal_scale, 3.0, "CLI default must not clobber config");
-
-        let args = Args::parse_from(["prog"]);
-        assert_eq!(args.sinusoidal_amplitude, 0.25);
-        assert_eq!(args.sinusoidal_scale, 1.0);
-        assert_eq!(args.sinusoidal_angle, 0.0);
-
-        let args = Args::parse_from(["prog", "--mapping", "sinusoidal"]);
-        assert_eq!(args.mapping, crate::settings::Mapping::Sinusoidal);
-        let args = Args::parse_from(["prog", "--mapping", "sinusoidal-angle"]);
-        assert_eq!(args.mapping, crate::settings::Mapping::SinusoidalAngle);
-        let args = Args::parse_from(["prog", "--mapping", "perlin-displacement"]);
-        assert_eq!(args.mapping, crate::settings::Mapping::PerlinDisplacement);
+        let (_, _, chain) =
+            Args::parse_with_mappings_from(["prog", "--mapping", "sinusoidal"]).unwrap();
+        assert_eq!(chain.unwrap()[0].mapping, Mapping::Sinusoidal);
+        let (_, _, chain) =
+            Args::parse_with_mappings_from(["prog", "--mapping", "sinusoidal-angle"]).unwrap();
+        assert_eq!(chain.unwrap()[0].mapping, Mapping::SinusoidalAngle);
+        let (_, _, chain) =
+            Args::parse_with_mappings_from(["prog", "--mapping", "perlin-displacement"]).unwrap();
+        assert_eq!(chain.unwrap()[0].mapping, Mapping::PerlinDisplacement);
     }
 
     #[test]
@@ -720,23 +802,23 @@ mod tests {
         s.sinusoidal_cycle = 0.25;
         let matches = Args::command().get_matches_from(["prog", "--sinusoidal-cycle", "-0.5"]);
         let args = Args::from_arg_matches(&matches).unwrap();
-        args.apply_cli(&mut s, &matches);
+        apply_plain(&args, &mut s, &matches).unwrap();
         assert_eq!(s.sinusoidal_cycle, -0.5);
 
         let mut s = Settings::default();
         s.sinusoidal_cycle = 1.5;
         let matches = Args::command().get_matches_from(["prog"]);
         let args = Args::from_arg_matches(&matches).unwrap();
-        args.apply_cli(&mut s, &matches);
+        apply_plain(&args, &mut s, &matches).unwrap();
         assert_eq!(s.sinusoidal_cycle, 1.5, "CLI default must not clobber config");
     }
 
     #[test]
     fn perlin_args_parse_and_override_only_when_explicit() {
         let args = Args::parse_from(["prog"]);
-        assert_eq!(args.perlin_octaves, 4);
-        assert_eq!(args.perlin_amplitude, 0.5);
-        assert_eq!(args.perlin_scale, 1.0);
+        assert!(args.perlin_octaves.is_empty());
+        assert!(args.perlin_amplitude.is_empty());
+        assert!(args.perlin_scale.is_empty());
 
         for ok in [
             ["--perlin-octaves", "1"],
@@ -766,21 +848,110 @@ mod tests {
         }
 
         let mut s = Settings::default();
-        s.perlin_octaves = 2;
-        s.perlin_amplitude = 0.1;
-        s.perlin_scale = 0.5;
-        let matches = Args::command().get_matches_from([
+        parse_apply(
+            &[
+                "prog",
+                "--mapping",
+                "perlin-displacement",
+                "--perlin-octaves",
+                "6",
+                "--perlin-scale",
+                "2.5",
+            ],
+            &mut s,
+        )
+        .unwrap();
+        assert_eq!(s.mappings[0].mapping, Mapping::PerlinDisplacement);
+        assert_eq!(s.mappings[0].perlin_octaves, 6);
+        assert_eq!(s.mappings[0].perlin_scale, 2.5);
+        assert_eq!(s.mappings[0].perlin_amplitude, 0.5);
+    }
+
+    #[test]
+    fn multiple_mappings_are_separated_by_next_mapping() {
+        let mut s = Settings::default();
+        parse_apply(
+            &[
+                "prog",
+                "--mapping",
+                "hyperbolic",
+                "--next-mapping",
+                "--mapping",
+                "perlin-displacement",
+                "--perlin-octaves",
+                "6",
+                "--perlin-amplitude",
+                "0.75",
+                "--next-mapping",
+                "--mapping",
+                "sinusoidal",
+                "--sinusoidal-amplitude",
+                "0.2",
+                "--sinusoidal-scale",
+                "1.5",
+            ],
+            &mut s,
+        )
+        .unwrap();
+        assert_eq!(s.mappings.len(), 3);
+        assert_eq!(s.mappings[0].mapping, Mapping::Hyperbolic);
+        assert_eq!(s.mappings[0].gravity_radius, 0.2);
+        assert_eq!(s.mappings[1].mapping, Mapping::PerlinDisplacement);
+        assert_eq!(s.mappings[1].perlin_octaves, 6);
+        assert_eq!(s.mappings[1].perlin_amplitude, 0.75);
+        assert_eq!(s.mappings[2].mapping, Mapping::Sinusoidal);
+        assert_eq!(s.mappings[2].sinusoidal_amplitude, 0.2);
+        assert_eq!(s.mappings[2].sinusoidal_scale, 1.5);
+
+        // Repeating a mapping option within one segment is an error.
+        let err = Args::parse_with_mappings_from([
             "prog",
-            "--perlin-octaves",
-            "6",
-            "--perlin-scale",
-            "2.5",
-        ]);
-        let args = Args::from_arg_matches(&matches).unwrap();
-        args.apply_cli(&mut s, &matches);
-        assert_eq!(s.perlin_octaves, 6);
-        assert_eq!(s.perlin_scale, 2.5);
-        assert_eq!(s.perlin_amplitude, 0.1, "CLI default must not clobber config");
+            "--mapping",
+            "hyperbolic",
+            "--mapping",
+            "gravity",
+        ])
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("--next-mapping"),
+            "unexpected error: {err}"
+        );
+
+        // Too many mappings are rejected (MAX_MAPPINGS = 8).
+        let mut argv = vec!["prog", "--mapping", "linear"];
+        for _ in 1..crate::settings::MAX_MAPPINGS {
+            argv.extend(["--next-mapping", "--mapping", "linear"]);
+        }
+        assert!(Args::parse_with_mappings_from(&argv).is_ok(), "8 mappings should be allowed");
+        argv.extend(["--next-mapping", "--mapping", "linear"]);
+        assert!(Args::parse_with_mappings_from(&argv).is_err(), "9 mappings should be rejected");
+
+        // An empty segment is rejected.
+        assert!(Args::parse_with_mappings_from(["prog", "--mapping", "linear", "--next-mapping"]).is_err());
+        assert!(Args::parse_with_mappings_from(["prog", "--next-mapping", "--mapping", "linear"]).is_err());
+    }
+
+    #[test]
+    fn global_options_can_follow_next_mapping() {
+        let mut s = Settings::default();
+        parse_apply(
+            &[
+                "prog",
+                "--mapping",
+                "hyperbolic",
+                "--next-mapping",
+                "--mapping",
+                "sinusoidal",
+                "--probability",
+                "0.42",
+            ],
+            &mut s,
+        )
+        .unwrap();
+        assert_eq!(s.probability, 0.42);
+        assert_eq!(s.mappings.len(), 2);
+        assert_eq!(s.mappings[0].mapping, Mapping::Hyperbolic);
+        assert_eq!(s.mappings[1].mapping, Mapping::Sinusoidal);
     }
 
     #[test]

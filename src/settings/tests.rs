@@ -42,6 +42,9 @@ fn missing_fields_fall_back_to_defaults() {
     assert_eq!(s.rotation_type, "continuous");
     assert_eq!(s.exclude, vec!["+".to_string()]);
     assert_eq!(s.gui.size, Some([376.0, 852.0]));
+    assert!(s.mappings.is_empty(), "serde defaults wait for migrate to add the default mapping");
+    let migrated = Settings::from_toml_str("probability = 0.2\n").unwrap();
+    assert_eq!(migrated.mappings, vec![MappingSpec::default()]);
 }
 
 /// The captured starting configuration: every user-adjustable option has the
@@ -54,17 +57,19 @@ fn defaults_capture_the_desired_configuration() {
     assert_eq!(s.fg, None);
     assert_eq!(s.bg, None);
     assert_eq!(s.subdivision_strategy, "symmetric-out");
-    assert_eq!(s.mapping, Mapping::Linear);
-    assert_eq!(s.gravity_radius, 0.2);
-    assert_eq!(s.gravity_depth, 3.0);
-    assert_eq!(s.gravity_swirl, 1.2);
-    assert_eq!(s.sinusoidal_amplitude, 0.25);
-    assert_eq!(s.sinusoidal_scale, 1.0);
-    assert_eq!(s.sinusoidal_angle, 0.0);
+    assert_eq!(s.mappings, vec![MappingSpec::default()]);
+    let spec = s.mappings[0];
+    assert_eq!(spec.mapping, Mapping::Linear);
+    assert_eq!(spec.gravity_radius, 0.2);
+    assert_eq!(spec.gravity_depth, 3.0);
+    assert_eq!(spec.gravity_swirl, 1.2);
+    assert_eq!(spec.sinusoidal_amplitude, 0.25);
+    assert_eq!(spec.sinusoidal_scale, 1.0);
+    assert_eq!(spec.sinusoidal_angle, 0.0);
+    assert_eq!(spec.perlin_octaves, 4);
+    assert_eq!(spec.perlin_amplitude, 0.5);
+    assert_eq!(spec.perlin_scale, 1.0);
     assert_eq!(s.sinusoidal_cycle, 0.0);
-    assert_eq!(s.perlin_octaves, 4);
-    assert_eq!(s.perlin_amplitude, 0.5);
-    assert_eq!(s.perlin_scale, 1.0);
     assert_eq!(s.probability, 0.9);
     assert_eq!(s.tile_size, 180);
     assert_eq!(s.passes, 3);
@@ -84,24 +89,23 @@ fn defaults_capture_the_desired_configuration() {
     assert_eq!(s.config_version, Settings::CURRENT_VERSION);
 
     // Serde defaults for a config with every key missing agree.
-    let s: Settings = toml::from_str("").unwrap();
-    assert_eq!(s.theme.as_deref(), Some("nord-dark"));
-    assert_eq!(s.subdivision_strategy, "symmetric-out");
-    assert_eq!(s.probability, 0.9);
-    assert_eq!(s.tile_size, 180);
-    assert_eq!(s.passes, 3);
-    assert_eq!(s.rotation_rate, 5);
-    assert_eq!(s.rotation_type, "continuous");
-    assert_eq!(s.resorption_rate, 3);
-    assert_eq!(s.resorption_type, "continuous");
-    assert_eq!(s.mutation_rate, 5);
-    assert_eq!(s.mutation_type, "continuous");
-    assert_eq!(s.exclude, vec!["+".to_string()]);
-    assert_eq!(s.sinusoidal_amplitude, 0.25);
-    assert_eq!(s.perlin_octaves, 4);
-    assert_eq!(s.perlin_amplitude, 0.5);
-    assert_eq!(s.perlin_scale, 1.0);
-    assert_eq!(s.gui.size, Some([376.0, 852.0]));
+    let serde_defaults: Settings = toml::from_str("").unwrap();
+    assert_eq!(serde_defaults.theme.as_deref(), Some("nord-dark"));
+    assert_eq!(serde_defaults.subdivision_strategy, "symmetric-out");
+    assert_eq!(serde_defaults.probability, 0.9);
+    assert_eq!(serde_defaults.tile_size, 180);
+    assert_eq!(serde_defaults.passes, 3);
+    assert_eq!(serde_defaults.rotation_rate, 5);
+    assert_eq!(serde_defaults.rotation_type, "continuous");
+    assert_eq!(serde_defaults.resorption_rate, 3);
+    assert_eq!(serde_defaults.resorption_type, "continuous");
+    assert_eq!(serde_defaults.mutation_rate, 5);
+    assert_eq!(serde_defaults.mutation_type, "continuous");
+    assert_eq!(serde_defaults.exclude, vec!["+".to_string()]);
+    assert_eq!(serde_defaults.gui.size, Some([376.0, 852.0]));
+    // Migration turns an empty/legacy config into one default mapping.
+    let migrated = Settings::from_toml_str("").unwrap();
+    assert_eq!(migrated.mappings, vec![MappingSpec::default()]);
 
     // The resolved render Config matches too.
     let cfg = s.to_config().unwrap();
@@ -109,7 +113,7 @@ fn defaults_capture_the_desired_configuration() {
     assert_eq!(cfg.passes, 3);
     assert_eq!(cfg.probability, 0.9);
     assert_eq!(cfg.subdivision_strategy, SubdivisionStrategy::SymmetricOut);
-    assert_eq!(cfg.mapping, Mapping::Linear);
+    assert_eq!(cfg.mappings.as_slice(), &[MappingSpec::default()]);
     assert_eq!(cfg.excluded, 1u16 << 9); // "+"
     assert_eq!((cfg.fg, cfg.bg), (0xFF2E3440, 0xFF3B4252));
 
@@ -118,6 +122,7 @@ fn defaults_capture_the_desired_configuration() {
     assert_eq!(direct.probability, 0.9);
     assert_eq!(direct.subdivision_strategy, SubdivisionStrategy::SymmetricOut);
     assert_eq!(direct.excluded, 1u16 << 9);
+    assert_eq!(direct.mappings.as_slice(), &[MappingSpec::default()]);
 }
 
 /// `subdivision_strategy` round-trips, and the old `gradient` key is still
@@ -148,20 +153,26 @@ fn symmetric_subdivision_strategies_parse() {
 
 #[test]
 fn gravity_parameters_round_trip_and_default() {
-    let s: Settings = toml::from_str("mapping = \"gravity\"\n").unwrap();
-    assert_eq!(s.mapping, Mapping::Gravity);
-    assert_eq!(s.gravity_radius, 0.2);
-    assert_eq!(s.gravity_depth, 3.0);
-    assert_eq!(s.gravity_swirl, 1.2);
+    let s = Settings::from_toml_str("mapping = \"gravity\"\n").unwrap();
+    assert_eq!(s.mappings.len(), 1);
+    assert_eq!(s.mappings[0].mapping, Mapping::Gravity);
+    assert_eq!(s.mappings[0].gravity_radius, 0.2);
+    assert_eq!(s.mappings[0].gravity_depth, 3.0);
+    assert_eq!(s.mappings[0].gravity_swirl, 1.2);
 
     let mut s = Settings::default();
-    s.gravity_radius = 0.35;
-    s.gravity_depth = 5.5;
-    s.gravity_swirl = -0.8;
+    s.mappings[0].mapping = Mapping::Gravity;
+    s.mappings[0].gravity_radius = 0.35;
+    s.mappings[0].gravity_depth = 5.5;
+    s.mappings[0].gravity_swirl = -0.8;
     let text = toml::to_string_pretty(&s).unwrap();
     let back: Settings = toml::from_str(&text).unwrap();
     assert_eq!(
-        (back.gravity_radius, back.gravity_depth, back.gravity_swirl),
+        (
+            back.mappings[0].gravity_radius,
+            back.mappings[0].gravity_depth,
+            back.mappings[0].gravity_swirl
+        ),
         (0.35, 5.5, -0.8)
     );
 }
@@ -191,27 +202,31 @@ fn show_settings_on_bg_click_and_show_taskbar_icon_default_true_and_round_trip()
 
 #[test]
 fn sinusoidal_parameters_round_trip_and_default() {
-    let s: Settings = toml::from_str("mapping = \"sinusoidal\"\n").unwrap();
-    assert_eq!(s.mapping, Mapping::Sinusoidal);
-    assert_eq!(s.sinusoidal_amplitude, 0.25);
-    assert_eq!(s.sinusoidal_scale, 1.0);
-    assert_eq!(s.sinusoidal_angle, 0.0);
+    let s = Settings::from_toml_str("mapping = \"sinusoidal\"\n").unwrap();
+    assert_eq!(s.mappings[0].mapping, Mapping::Sinusoidal);
+    assert_eq!(s.mappings[0].sinusoidal_amplitude, 0.25);
+    assert_eq!(s.mappings[0].sinusoidal_scale, 1.0);
+    assert_eq!(s.mappings[0].sinusoidal_angle, 0.0);
 
-    let s: Settings = toml::from_str("mapping = \"sinusoidal-angle\"\n").unwrap();
-    assert_eq!(s.mapping, Mapping::SinusoidalAngle);
-    assert_eq!(s.sinusoidal_angle, 0.0);
+    let s = Settings::from_toml_str("mapping = \"sinusoidal-angle\"\n").unwrap();
+    assert_eq!(s.mappings[0].mapping, Mapping::SinusoidalAngle);
+    assert_eq!(s.mappings[0].sinusoidal_angle, 0.0);
 
     let mut s = Settings::default();
-    s.sinusoidal_amplitude = -0.2;
-    s.sinusoidal_scale = 2.5;
-    s.sinusoidal_angle = 135.0;
+    s.mappings[0] = MappingSpec {
+        mapping: Mapping::Sinusoidal,
+        sinusoidal_amplitude: -0.2,
+        sinusoidal_scale: 2.5,
+        sinusoidal_angle: 135.0,
+        ..MappingSpec::default()
+    };
     let text = toml::to_string_pretty(&s).unwrap();
     let back: Settings = toml::from_str(&text).unwrap();
     assert_eq!(
         (
-            back.sinusoidal_amplitude,
-            back.sinusoidal_scale,
-            back.sinusoidal_angle
+            back.mappings[0].sinusoidal_amplitude,
+            back.mappings[0].sinusoidal_scale,
+            back.mappings[0].sinusoidal_angle
         ),
         (-0.2, 2.5, 135.0)
     );
@@ -219,17 +234,23 @@ fn sinusoidal_parameters_round_trip_and_default() {
 
 #[test]
 fn sinusoidal_amplitude_is_limited_to_a_quarter() {
-    // Loading clamps the sinusoidal amplitude to ±0.25.
+    // Loading (legacy or new config) clamps the sinusoidal amplitude to ±0.25.
     let s = Settings::from_toml_str("sinusoidal_amplitude = 0.5\n").unwrap();
-    assert_eq!(s.sinusoidal_amplitude, 0.25);
+    assert_eq!(s.mappings[0].sinusoidal_amplitude, 0.25);
     let s = Settings::from_toml_str("sinusoidal_amplitude = -0.9\n").unwrap();
-    assert_eq!(s.sinusoidal_amplitude, -0.25);
+    assert_eq!(s.mappings[0].sinusoidal_amplitude, -0.25);
     // to_config clamps as well.
     let mut s = Settings::default();
-    s.sinusoidal_amplitude = 0.9;
-    assert_eq!(s.to_config().unwrap().sinusoidal_amplitude, 0.25);
-    s.sinusoidal_amplitude = -0.9;
-    assert_eq!(s.to_config().unwrap().sinusoidal_amplitude, -0.25);
+    s.mappings[0].sinusoidal_amplitude = 0.9;
+    assert_eq!(
+        s.to_config().unwrap().mappings.as_slice()[0].sinusoidal_amplitude,
+        0.25
+    );
+    s.mappings[0].sinusoidal_amplitude = -0.9;
+    assert_eq!(
+        s.to_config().unwrap().mappings.as_slice()[0].sinusoidal_amplitude,
+        -0.25
+    );
 }
 
 #[test]
@@ -254,28 +275,117 @@ fn sinusoidal_cycle_defaults_to_zero_and_is_limited() {
 
 #[test]
 fn perlin_parameters_round_trip_and_default() {
-    let s: Settings = toml::from_str("mapping = \"perlin-displacement\"\n").unwrap();
-    assert_eq!(s.mapping, Mapping::PerlinDisplacement);
-    assert_eq!(s.perlin_octaves, 4);
-    assert_eq!(s.perlin_amplitude, 0.5);
-    assert_eq!(s.perlin_scale, 1.0);
+    let s = Settings::from_toml_str("mapping = \"perlin-displacement\"\n").unwrap();
+    assert_eq!(s.mappings[0].mapping, Mapping::PerlinDisplacement);
+    assert_eq!(s.mappings[0].perlin_octaves, 4);
+    assert_eq!(s.mappings[0].perlin_amplitude, 0.5);
+    assert_eq!(s.mappings[0].perlin_scale, 1.0);
 
     let mut s = Settings::default();
-    s.mapping = Mapping::PerlinDisplacement;
-    s.perlin_octaves = 6;
-    s.perlin_amplitude = -0.4;
-    s.perlin_scale = 3.5;
+    s.mappings[0] = MappingSpec {
+        mapping: Mapping::PerlinDisplacement,
+        perlin_octaves: 6,
+        perlin_amplitude: -0.4,
+        perlin_scale: 3.5,
+        ..MappingSpec::default()
+    };
     let text = toml::to_string_pretty(&s).unwrap();
     let back: Settings = toml::from_str(&text).unwrap();
-    assert_eq!(back.mapping, Mapping::PerlinDisplacement);
+    assert_eq!(back.mappings[0].mapping, Mapping::PerlinDisplacement);
     assert_eq!(
         (
-            back.perlin_octaves,
-            back.perlin_amplitude,
-            back.perlin_scale
+            back.mappings[0].perlin_octaves,
+            back.mappings[0].perlin_amplitude,
+            back.mappings[0].perlin_scale
         ),
         (6, -0.4, 3.5)
     );
+}
+
+#[test]
+fn multiple_mappings_round_trip_in_order() {
+    let text = r#"
+[[mappings]]
+mapping = "hyperbolic"
+gravity_radius = 0.35
+
+[[mappings]]
+mapping = "perlin-displacement"
+perlin_octaves = 6
+perlin_amplitude = 0.4
+perlin_scale = 2.0
+
+[[mappings]]
+mapping = "sinusoidal"
+sinusoidal_amplitude = 0.2
+sinusoidal_scale = 1.5
+"#;
+    let s = Settings::from_toml_str(text).unwrap();
+    assert_eq!(s.mappings.len(), 3);
+    assert_eq!(s.mappings[0].mapping, Mapping::Hyperbolic);
+    assert_eq!(s.mappings[0].gravity_radius, 0.35);
+    assert_eq!(s.mappings[1].mapping, Mapping::PerlinDisplacement);
+    assert_eq!(s.mappings[1].perlin_octaves, 6);
+    assert_eq!(s.mappings[1].perlin_amplitude, 0.4);
+    assert_eq!(s.mappings[1].perlin_scale, 2.0);
+    assert_eq!(s.mappings[2].mapping, Mapping::Sinusoidal);
+    assert_eq!(s.mappings[2].sinusoidal_amplitude, 0.2);
+    assert_eq!(s.mappings[2].sinusoidal_scale, 1.5);
+
+    let serialized = s.to_toml_string().unwrap();
+    assert!(serialized.contains("[[mappings]]"), "expected array of tables:\n{serialized}");
+    let back = Settings::from_toml_str(&serialized).unwrap();
+    assert_eq!(back.mappings, s.mappings);
+    let cfg = back.to_config().unwrap();
+    assert_eq!(cfg.mappings.len(), 3);
+    assert_eq!(cfg.mappings.as_slice(), s.mappings.as_slice());
+}
+
+#[test]
+fn legacy_flat_mapping_keys_migrate_to_one_mapping() {
+    let text = r#"
+theme = "nord-dark"
+mapping = "gravity"
+gravity_radius = 0.35
+gravity_depth = 5.5
+gravity_swirl = -0.8
+sinusoidal_amplitude = 0.2
+sinusoidal_scale = 2.5
+sinusoidal_angle = 135.0
+perlin_octaves = 6
+perlin_amplitude = -0.4
+perlin_scale = 3.5
+config_version = 1
+"#;
+    let s = Settings::from_toml_str(text).unwrap();
+    assert_eq!(s.config_version, Settings::CURRENT_VERSION);
+    assert_eq!(s.mappings.len(), 1);
+    let spec = s.mappings[0];
+    assert_eq!(spec.mapping, Mapping::Gravity);
+    assert_eq!(spec.gravity_radius, 0.35);
+    assert_eq!(spec.gravity_depth, 5.5);
+    assert_eq!(spec.gravity_swirl, -0.8);
+    assert_eq!(spec.sinusoidal_amplitude, 0.2);
+    assert_eq!(spec.sinusoidal_scale, 2.5);
+    assert_eq!(spec.sinusoidal_angle, 135.0);
+    assert_eq!(spec.perlin_octaves, 6);
+    assert_eq!(spec.perlin_amplitude, -0.4);
+    assert_eq!(spec.perlin_scale, 3.5);
+
+    let serialized = s.to_toml_string().unwrap();
+    assert!(serialized.contains("[[mappings]]"), "{serialized}");
+    // The legacy keys are only written inside the [[mappings]] table.
+    assert_eq!(serialized.matches("gravity_radius = 0.35").count(), 1, "{serialized}");
+    let back = Settings::from_toml_str(&serialized).unwrap();
+    assert_eq!(back.mappings, s.mappings);
+}
+
+#[test]
+fn too_many_mappings_are_rejected_by_to_config() {
+    let mut s = Settings::default();
+    s.mappings = vec![MappingSpec::default(); MAX_MAPPINGS + 1];
+    let err = s.to_config().unwrap_err();
+    assert!(err.contains("at most"), "unexpected error: {err}");
 }
 
 #[test]

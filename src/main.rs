@@ -11,7 +11,6 @@
 //! `--gui-show` / `--gui-hide` talk to a running instance over D-Bus and exit
 //! without initializing any graphical code.
 
-use clap::{CommandFactory, FromArgMatches};
 use smithay_client_toolkit::{
     compositor::CompositorState,
     output::OutputState,
@@ -73,8 +72,10 @@ fn drain_eventfd(fd: &std::os::unix::io::OwnedFd) {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let matches = Args::command().get_matches();
-    let args = Args::from_arg_matches(&matches)?;
+    let (args, matches, cli_mappings) = match Args::parse_with_mappings() {
+        Ok(parsed) => parsed,
+        Err(e) => e.exit(),
+    };
 
     // D-Bus client mode: talk to a running instance and exit without any
     // graphical initialization.
@@ -93,7 +94,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Config file provides defaults; explicit CLI args override them.
     let mut settings = Settings::load();
-    args.apply_cli(&mut settings, &matches);
+    if let Err(e) = args.apply_cli(&mut settings, &matches, cli_mappings.as_deref()) {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
 
     if let Some(path) = args.sheet.as_deref() {
         let (w, h, rgba) = truchet::sheet();
