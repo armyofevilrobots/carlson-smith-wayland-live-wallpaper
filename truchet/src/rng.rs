@@ -38,7 +38,7 @@ impl MotifPicker {
         let allowed: Vec<u8> = (0..CARLSON_MOTIFS.len() as u8)
             .filter(|&i| excluded & (1u16 << i) == 0)
             .collect();
-        assert!(!allowed.is_empty(), "all Carlson motifs were excluded");
+        assert!(!allowed.is_empty(), "all tile motifs were excluded");
         Self {
             allowed,
             deck: Vec::new(),

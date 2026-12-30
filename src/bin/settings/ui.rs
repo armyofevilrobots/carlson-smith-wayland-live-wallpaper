@@ -438,8 +438,8 @@ mod tests {
     use carlson_wallpaper::settings::Settings;
 
     /// The exclusion thumbnails must be laid out one tile family per row:
-    /// four frowns, four T-junctions, slash/backslash, bar pairs, then the
-    /// remaining three.
+    /// four frowns, four T-junctions, slash/backslash, bar pairs, the
+    /// remaining three, then the blank tile.
     #[test]
     fn exclusion_tiles_are_grouped_by_family_rows() {
         let ctx = egui::Context::default();
@@ -475,6 +475,6 @@ mod tests {
             }
             row_counts = rows.values().copied().collect();
         }
-        assert_eq!(row_counts, vec![4, 4, 2, 2, 3], "one row per tile family");
+        assert_eq!(row_counts, vec![4, 4, 2, 2, 3, 1], "one row per tile family");
     }
 }

@@ -32,7 +32,8 @@ pub enum ScheduleType {
 // stays the shared contract for both the daemon and the Settings GUI.
 pub use truchet::config::{Config, Mapping, SubdivisionStrategy, DEFAULT_BG, DEFAULT_FG};
 pub use truchet::motifs::{
-    motif_display_order, motif_index, CARLSON_MOTIF_GROUPS, CARLSON_MOTIF_NAMES, CARLSON_MOTIFS,
+    motif_display_order, motif_index, ALL_MOTIFS_MASK, BLANK_MOTIF_BIT, BLANK_MOTIF_INDEX,
+    BLANK_MOTIF_NAME, CARLSON_MOTIF_GROUPS, CARLSON_MOTIF_NAMES, CARLSON_MOTIFS,
 };
 
 pub fn parse_color(s: &str) -> Result<u32, String> {
@@ -148,7 +149,9 @@ pub struct Settings {
     pub mutation_rate: usize,
     #[serde(default = "default_schedule")]
     pub mutation_type: String,
-    #[serde(default)]
+    /// Motifs excluded from the background. Defaults to the blank `0` motif
+    /// (carlson_wallpaper::settings::BLANK_MOTIF_NAME), which is opt-in.
+    #[serde(default = "default_exclude")]
     pub exclude: Vec<String>,
     #[serde(default)]
     pub debug_tiles: bool,
@@ -173,6 +176,10 @@ pub struct Settings {
     /// `[accordions]` table.
     #[serde(default)]
     pub accordions: HashMap<String, bool>,
+    /// Config schema version, used to migrate older config files (see
+    /// [`Settings::migrate`]).
+    #[serde(default)]
+    pub config_version: u32,
 }
 
 fn default_subdivision_strategy() -> String {
@@ -195,6 +202,9 @@ fn default_retry_callback_delay() -> f64 {
 }
 fn default_true() -> bool {
     true
+}
+fn default_exclude() -> Vec<String> {
+    vec![BLANK_MOTIF_NAME.to_string()]
 }
 fn default_gravity_radius() -> f64 {
     truchet::config::DEFAULT_GRAVITY_RADIUS
@@ -260,7 +270,7 @@ impl Default for Settings {
             resorption_type: default_schedule(),
             mutation_rate: 0,
             mutation_type: default_schedule(),
-            exclude: Vec::new(),
+            exclude: default_exclude(),
             debug_tiles: false,
             follow_dux_theme: false,
             retry_callback_delay: default_retry_callback_delay(),
@@ -268,6 +278,7 @@ impl Default for Settings {
             show_taskbar_icon: true,
             gui: GuiSettings::default(),
             accordions: HashMap::new(),
+            config_version: Settings::CURRENT_VERSION,
         }
     }
 }
@@ -283,6 +294,22 @@ pub fn config_path() -> Option<PathBuf> {
 }
 
 impl Settings {
+    /// Current config schema version (see [`Settings::migrate`]).
+    pub const CURRENT_VERSION: u32 = 1;
+
+    /// Upgrade a deserialized config in memory. Version 1 added the blank
+    /// `0` motif, which is opt-in: older configs get it added to `exclude` so
+    /// it stays disabled until the user enables it.
+    fn migrate(mut self) -> Self {
+        if self.config_version < 1 {
+            if !self.exclude.iter().any(|e| e == BLANK_MOTIF_NAME) {
+                self.exclude.push(BLANK_MOTIF_NAME.to_string());
+            }
+            self.config_version = 1;
+        }
+        self
+    }
+
     /// Load from disk, falling back to defaults if missing or unreadable.
     pub fn load() -> Self {
         let Some(path) = config_path() else {
@@ -290,7 +317,7 @@ impl Settings {
         };
         match std::fs::read_to_string(&path) {
             Ok(text) => match toml::from_str::<Settings>(&text) {
-                Ok(s) => s,
+                Ok(s) => s.migrate(),
                 Err(e) => {
                     eprintln!(
                         "warning: could not parse {}: {e}; using defaults",
@@ -329,7 +356,9 @@ impl Settings {
 
     /// Parse from TOML (inverse of [`Self::to_toml_string`]).
     pub fn from_toml_str(text: &str) -> Result<Self, String> {
-        toml::from_str(text).map_err(|e| e.to_string())
+        toml::from_str::<Self>(text)
+            .map(Settings::migrate)
+            .map_err(|e| e.to_string())
     }
 
     pub fn rotation_schedule(&self) -> ScheduleType {
@@ -368,7 +397,7 @@ impl Settings {
             })?;
             mask |= 1u16 << index;
         }
-        let all = (1u16 << CARLSON_MOTIF_NAMES.len()) - 1;
+        let all = ALL_MOTIFS_MASK;
         if mask == all {
             return Err("cannot exclude all tile motifs".to_string());
         }

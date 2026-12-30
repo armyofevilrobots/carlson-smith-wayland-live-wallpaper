@@ -1,4 +1,6 @@
-use crate::motifs::{CARLSON_MOTIF_NAMES, CARLSON_MOTIFS};
+use crate::motifs::{
+    BLANK_MOTIF_INDEX, BLANK_MOTIF_NAME, CARLSON_MOTIF_NAMES, CARLSON_MOTIFS,
+};
 use crate::rng::{MotifPicker, Rng};
 
 fn canonical(m: &[(usize, usize)]) -> Vec<(usize, usize)> {
@@ -35,11 +37,18 @@ fn motif_picker_omits_excluded_tiles() {
 }
 
 #[test]
-fn carlson_motifs_are_exactly_fifteen_and_closed_under_rotation() {
-    assert_eq!(CARLSON_MOTIFS.len(), 15);
-    let set: Vec<_> = CARLSON_MOTIFS.iter().map(|m| canonical(m)).collect();
+fn motifs_are_the_fifteen_carlson_tiles_plus_blank() {
+    assert_eq!(CARLSON_MOTIFS.len(), 16);
+    assert_eq!(CARLSON_MOTIF_NAMES.len(), 16);
+    assert_eq!(CARLSON_MOTIF_NAMES[BLANK_MOTIF_INDEX], BLANK_MOTIF_NAME);
+    assert_eq!(BLANK_MOTIF_NAME, "0");
+    assert!(CARLSON_MOTIFS[BLANK_MOTIF_INDEX].is_empty());
+
+    // The fifteen Carlson motifs are closed under rotation.
+    let carlson = &CARLSON_MOTIFS[..BLANK_MOTIF_INDEX];
+    let set: Vec<_> = carlson.iter().map(|m| canonical(m)).collect();
     let mut seen = std::collections::HashSet::new();
-    for m in CARLSON_MOTIFS {
+    for m in carlson {
         for turns in 0..4 {
             assert!(
                 set.contains(&rotate(m, turns)),
@@ -48,4 +57,6 @@ fn carlson_motifs_are_exactly_fifteen_and_closed_under_rotation() {
         }
         assert!(seen.insert(canonical(m)), "duplicate Carlson motif");
     }
+    // The blank motif is its own rotation and has no connections.
+    assert_eq!(canonical(CARLSON_MOTIFS[BLANK_MOTIF_INDEX]), Vec::new());
 }

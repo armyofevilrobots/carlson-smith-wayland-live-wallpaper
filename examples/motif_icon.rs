@@ -8,7 +8,7 @@
 //!
 //! Selection is seeded, so the same icon is reproduced every run.
 
-use carlson_wallpaper::settings::{parse_color, CARLSON_MOTIFS};
+use carlson_wallpaper::settings::{parse_color, BLANK_MOTIF_INDEX, CARLSON_MOTIFS};
 use carlson_wallpaper::truchet::{render_mosaic, MosaicTile};
 use carlson_wallpaper::png;
 
@@ -40,7 +40,8 @@ fn main() {
     // Shuffled deck: the three outer tiles and four sub-tiles are all distinct.
     let seed = args.get(5).and_then(|v| v.parse().ok()).unwrap_or(SEED);
     let mut rng = Rng(seed);
-    let mut deck: Vec<usize> = (0..CARLSON_MOTIFS.len()).collect();
+    // The blank `0` motif is opt-in and not part of the app icon.
+    let mut deck: Vec<usize> = (0..BLANK_MOTIF_INDEX.min(CARLSON_MOTIFS.len())).collect();
     for i in (1..deck.len()).rev() {
         let j = (rng.next_u64() as usize) % (i + 1);
         deck.swap(i, j);

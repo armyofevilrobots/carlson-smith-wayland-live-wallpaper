@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::settings::theme::{theme_name, ThemeArg};
 use crate::settings::{
     motif_index, schedule_name, subdivision_strategy_name, ScheduleType, SubdivisionStrategy,
-    CARLSON_MOTIF_NAMES,
+    ALL_MOTIFS_MASK, CARLSON_MOTIF_NAMES,
 };
 use clap::{Parser, ValueEnum};
 
@@ -61,7 +61,7 @@ fn parse_retry_delay(s: &str) -> Result<f64, String> {
 #[command(name = "carlson-smith-wayland-live-wallpaper")]
 #[command(about = "Wayland layer-shell background with a Carlson multi-scale Truchet pattern")]
 pub struct Args {
-    /// Write a debug contact sheet of Carlson's 15 tile motifs to this PNG and exit.
+    /// Write a debug contact sheet of the tile motifs (the 15 Carlson motifs plus the blank `0`) to this PNG and exit.
     #[arg(long)]
     pub sheet: Option<String>,
 
@@ -233,7 +233,7 @@ impl Args {
             })?;
             mask |= 1u16 << index;
         }
-        let all = (1u16 << CARLSON_MOTIF_NAMES.len()) - 1;
+        let all = ALL_MOTIFS_MASK;
         if mask == all {
             return Err("cannot exclude all tile motifs".to_string());
         }
@@ -367,6 +367,31 @@ mod tests {
 
         let args = Args::parse_from(["prog", "--exclude", "fnw,,fse,"]);
         assert_eq!(args.resolve_excluded().unwrap(), (1u16 << 1) | (1u16 << 5));
+    }
+
+    #[test]
+    fn blank_motif_is_excluded_by_default_and_can_be_enabled() {
+        use crate::settings::{BLANK_MOTIF_BIT, BLANK_MOTIF_NAME};
+        assert_eq!(BLANK_MOTIF_NAME, "0");
+        let s = Settings::default();
+        assert!(s.exclude.iter().any(|e| e == BLANK_MOTIF_NAME));
+        assert_eq!(
+            s.to_config().unwrap().excluded & BLANK_MOTIF_BIT,
+            BLANK_MOTIF_BIT
+        );
+
+        // Explicit --exclude replaces the default list, so `--exclude +`
+        // enables the blank motif.
+        let matches = Args::command().get_matches_from(["prog", "--exclude", "+"]);
+        let args = Args::from_arg_matches(&matches).unwrap();
+        let mut s = Settings::default();
+        args.apply_cli(&mut s, &matches);
+        assert_eq!(s.exclude, vec!["+".to_string()]);
+        assert_eq!(s.to_config().unwrap().excluded & BLANK_MOTIF_BIT, 0);
+
+        // Excluding "0" explicitly works too (leading comma form).
+        let args = Args::parse_from(["prog", "--exclude", ",0"]);
+        assert_eq!(args.resolve_excluded().unwrap(), BLANK_MOTIF_BIT);
     }
 
     #[test]

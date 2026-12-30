@@ -82,16 +82,33 @@ fn live_pattern_honors_exclusions() {
 }
 
 #[test]
-fn live_pattern_uses_all_carlson_motifs() {
+fn live_pattern_uses_all_carlson_motifs_and_blank_is_opt_in() {
+    use crate::motifs::BLANK_MOTIF_INDEX;
+    // Default: the blank motif is excluded; all 15 Carlson motifs appear.
     let mut pattern = Pattern::new(1920, 1080, Config::default());
     let used: std::collections::HashSet<u8> = pattern.tiles.iter().map(|t| t.motif).collect();
-    assert_eq!(used.len(), CARLSON_MOTIFS.len());
+    assert_eq!(used.len(), CARLSON_MOTIFS.len() - 1);
+    assert!(!used.contains(&(BLANK_MOTIF_INDEX as u8)));
     assert!(used.iter().all(|&m| (m as usize) < CARLSON_MOTIFS.len()));
 
-    // Animation keeps dealing from the same shuffled deck.
+    // Animation keeps dealing from the same shuffled deck (still no blank).
     pattern.resorb(200);
     let used: std::collections::HashSet<u8> = pattern.tiles.iter().map(|t| t.motif).collect();
+    assert_eq!(used.len(), CARLSON_MOTIFS.len() - 1);
+    assert!(!used.contains(&(BLANK_MOTIF_INDEX as u8)));
+
+    // Explicitly enabling it (excluded = 0) deals the blank motif too.
+    let pattern = Pattern::new(
+        1920,
+        1080,
+        Config {
+            excluded: 0,
+            ..Config::default()
+        },
+    );
+    let used: std::collections::HashSet<u8> = pattern.tiles.iter().map(|t| t.motif).collect();
     assert_eq!(used.len(), CARLSON_MOTIFS.len());
+    assert!(used.contains(&(BLANK_MOTIF_INDEX as u8)));
 }
 
 /// Incremental dirty-rect repaints must reproduce a full redraw exactly;

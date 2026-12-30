@@ -1,11 +1,12 @@
-//! Carlson's fifteen Figure 7 motifs: the matching table, their names and
-//! display groups, and the arc geometry of one tile.
+//! Carlson's fifteen Figure 7 motifs plus the blank motif: the matching table,
+//! their names and display groups, and the arc geometry of one tile.
 
 use crate::Pt;
 
 /// Carlson's fifteen winged tile motifs (Figure 7 of the Bridges 2018 paper),
-/// in the package's `SquareTileNameMapping` order. Every other perfect matching
-/// is deliberately excluded; colour inverses are produced at render time by
+/// in the package's `SquareTileNameMapping` order, followed by the blank motif
+/// (`0`, an empty matching that draws no ink). Every other perfect matching is
+/// deliberately excluded; colour inverses are produced at render time by
 /// parity, not by extra motifs.
 pub const CARLSON_MOTIFS: &[&[(usize, usize)]] = &[
     &[(1, 2), (3, 4), (5, 6), (7, 8)], // +.
@@ -23,11 +24,21 @@ pub const CARLSON_MOTIFS: &[&[(usize, usize)]] = &[
     &[(1, 8), (2, 5), (3, 4), (6, 7)], // tw
     &[(1, 8), (2, 7), (3, 4), (5, 6)], // fsw
     &[(1, 8), (2, 7), (3, 6), (4, 5)], // \
+    &[],                                // 0 (blank: no ink)
 ];
 
+/// Name of the blank motif (no ink), disabled by default.
+pub const BLANK_MOTIF_NAME: &str = "0";
+/// Index of the blank motif in [`CARLSON_MOTIFS`].
+pub const BLANK_MOTIF_INDEX: usize = 15;
+/// Bitmask bit for the blank motif (for `Config::excluded` / `--exclude 0`).
+pub const BLANK_MOTIF_BIT: u16 = 1u16 << BLANK_MOTIF_INDEX;
+/// Bitmask with every motif bit set.
+pub const ALL_MOTIFS_MASK: u16 = ((1u32 << CARLSON_MOTIF_NAMES.len()) - 1) as u16;
+
 /// The contact-sheet names, in the same order as `CARLSON_MOTIFS`.
-pub const CARLSON_MOTIF_NAMES: [&str; 15] = [
-    "+.", "fnw", "fne", "tn", "-", "fse", "/", "te", "|", "+", "x.", "ts", "tw", "fsw", "\\",
+pub const CARLSON_MOTIF_NAMES: [&str; 16] = [
+    "+.", "fnw", "fne", "tn", "-", "fse", "/", "te", "|", "+", "x.", "ts", "tw", "fsw", "\\", "0",
 ];
 
 /// Index of a motif by its contact-sheet name.
@@ -37,13 +48,15 @@ pub fn motif_index(name: &str) -> Option<usize> {
 
 /// Motif indices grouped by tile family for display, one group per row:
 /// the four `fn*` frowns, the four `t*` T-junctions, `/` and `\`, `-` and `|`,
-/// then the remaining `+.`, `+` and `x.`. Covers every motif exactly once.
-pub const CARLSON_MOTIF_GROUPS: [&[usize]; 5] = [
+/// the remaining `+.`, `+` and `x.`, then the blank `0`. Covers every motif
+/// exactly once.
+pub const CARLSON_MOTIF_GROUPS: [&[usize]; 6] = [
     &[1, 2, 5, 13],  // fnw, fne, fse, fsw
     &[3, 7, 11, 12], // tn, te, ts, tw
     &[6, 14],        // /, \
     &[4, 8],         // -, |
     &[0, 9, 10],     // +., +, x.
+    &[15],           // 0 (blank)
 ];
 
 /// Motif indices in display order (groups flattened).
@@ -175,7 +188,15 @@ fn circuit_polygon(circuit: &[usize]) -> Vec<Pt> {
 
 /// Tile polygons: (ink?, polygon), background-coloured polygons first so
 /// ink polygons paint over them (reference package draw order).
+///
+/// The blank motif (`0`, an empty matching) is completely transparent: it has
+/// no polygons at all, so nothing is drawn for it and whatever is underneath
+/// (the background, or a parent tile at a shallower subdivision depth) shows
+/// through.
 pub(crate) fn tile_polygons(motif: &[(usize, usize)]) -> Vec<(bool, Vec<Pt>)> {
+    if motif.is_empty() {
+        return Vec::new();
+    }
     let mut polys: Vec<(bool, Vec<Pt>)> = circuits(motif)
         .into_iter()
         .map(|(ink, c)| (ink, circuit_polygon(&c)))

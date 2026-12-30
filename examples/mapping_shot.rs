@@ -13,7 +13,9 @@
 //! ping-pong GIF.
 
 use carlson_wallpaper::settings::theme::ThemeArg;
-use carlson_wallpaper::settings::{motif_index, parse_color, Config, Mapping, SubdivisionStrategy};
+use carlson_wallpaper::settings::{
+    motif_index, parse_color, Config, Mapping, SubdivisionStrategy, BLANK_MOTIF_BIT,
+};
 use carlson_wallpaper::{png, truchet::Pattern};
 use clap::ValueEnum;
 
@@ -55,7 +57,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         fg,
         bg,
         debug_tiles: false,
-        excluded: 1u16 << motif_index("+").unwrap(),
+        excluded: BLANK_MOTIF_BIT | (1u16 << motif_index("+").unwrap()),
         mapping,
         sinusoidal_amplitude: 0.5,
         sinusoidal_scale: 1.0,

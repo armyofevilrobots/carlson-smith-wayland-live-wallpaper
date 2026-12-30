@@ -175,10 +175,38 @@ fn motif_groups_cover_every_motif_once() {
                 || names.iter().all(|n| n.starts_with('t'))
                 || names.iter().all(|n| *n == "/" || *n == "\\")
                 || names.iter().all(|n| *n == "-" || *n == "|")
-                || names.iter().all(|n| ["+.", "+", "x."].contains(n)),
+                || names.iter().all(|n| ["+.", "+", "x."].contains(n))
+                || names.iter().all(|n| *n == BLANK_MOTIF_NAME),
             "mixed family in group {names:?}"
         );
     }
+}
+
+#[test]
+fn blank_motif_is_excluded_by_default_and_migrated_into_old_configs() {
+    // Defaults: only the blank `0` motif is excluded, and Config agrees.
+    let s = Settings::default();
+    assert_eq!(s.exclude, vec![BLANK_MOTIF_NAME.to_string()]);
+    assert_eq!(s.to_config().unwrap().excluded, BLANK_MOTIF_BIT);
+    assert_eq!(Config::default().excluded, BLANK_MOTIF_BIT);
+
+    // An old config file (no config_version) that didn't know about "0" gets
+    // it excluded so the new motif stays disabled.
+    let s = Settings::from_toml_str("exclude = [\"+\"]\n").unwrap();
+    assert_eq!(s.config_version, Settings::CURRENT_VERSION);
+    assert_eq!(
+        s.exclude,
+        vec!["+".to_string(), BLANK_MOTIF_NAME.to_string()]
+    );
+    assert_eq!(
+        s.to_config().unwrap().excluded,
+        (1u16 << 9) | BLANK_MOTIF_BIT
+    );
+
+    // A versioned config that deliberately omits "0" enables it.
+    let s = Settings::from_toml_str("config_version = 1\nexclude = [\"+\"]\n").unwrap();
+    assert_eq!(s.exclude, vec!["+".to_string()]);
+    assert_eq!(s.to_config().unwrap().excluded, 1u16 << 9);
 }
 
 #[test]

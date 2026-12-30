@@ -2,7 +2,7 @@
 Looks great with DMS/DUX+niri, but will work on hyprland/sway/etc.
 
 ## TL;DR:
-Animated wallpaper for Wayland/Niri/etc. Displays Carlson-Smith truchets with a variety of scales and themes. Includes a GUI for configuration. Can intelligently match the closest theme to Dux's theme settings. Also includes freedesktop application files and icons for easy use.
+Animated wallpaper for Wayland/Niri/etc. Displays Carlson-Smith truchets with a variety of scales and themes. Includes a GUI for configuration. Can intelligently match the closest theme to Dux's theme settings. Also includes freedesktop application files and icons for easy use. Rendering is done via WGPU to improve performance, and keep CPU utilization low (uses about 0.3% CPU on my system).
 
 ## Mappings
 Choose with `--mapping` (or the Mapping dropdown in the Settings GUI). The same pattern under each screen mapping:
@@ -61,7 +61,7 @@ Usage: carlson-smith-wayland-live-wallpaper [OPTIONS]
 
 Options:
       --sheet <SHEET>
-          Write a debug contact sheet of Carlson's 15 tile motifs to this PNG and exit
+          Write a debug contact sheet of the tile motifs (the 15 Carlson motifs plus the blank `0`) to this PNG and exit
 
       --dump <DUMP>
           Render a single static frame to this PNG and exit (uses --width/--height)
@@ -272,9 +272,11 @@ Based on Christopher Carlson's [Multi-Scale Truchet Patterns](https://christophe
 
 ## Tile motifs
 
-The 15 motifs used by the wallpaper, labeled with Carlson's ASCII short names (generated with `--sheet`). These are the names accepted by `--exclude`:
+The 15 Carlson motifs used by the wallpaper by default, labeled with Carlson's ASCII short names (generated with `--sheet`). These are the names accepted by `--exclude`:
 
 ![Carlson's 15 tile motifs with names](media/contact-sheet.png)
+
+There is also a blank motif named `0` (draws nothing at all — a completely transparent tile). It is excluded by default; remove `0` from the exclude list (in the Settings GUI's "Exclude motifs" accordion, or by passing an explicit `--exclude` list without `0`) to enable it.
 
 ## License
 

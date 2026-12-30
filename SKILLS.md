@@ -10,6 +10,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - Motif = perfect matching of 8 edge connection points (2 per edge, at 1/3 and 2/3). Compute closed circuits by alternating internal/external connections; a circuit starting at an even-numbered point is ink, odd is background.
 - Render circuits as arc polygons (circular arcs tangent to edge normals), filled with a **nonzero-winding** scanline rule (matches Mathematica `Polygon`; even-odd "xors" self-overlapping circuits and mangles tiles). 2x supersample then box-downsample for AA.
 - Quarter-turn rotation is safe: connection points are invariant as a set under 0/90/180/270°, and arcs meet edges perpendicularly, so rotated tiles still join neighbors.
+- The motif list is Carlson's 15 motifs plus a blank motif named `0` at index 15 (`BLANK_MOTIF_INDEX`, `BLANK_MOTIF_BIT`). `tile_polygons(&[])` returns no polygons, so the blank tile is completely transparent: nothing is drawn for it and whatever is underneath (the background at depth 0, or the parent tile when it is a subdivision child) shows through, for both normal and inverted tiles. It is disabled by default: `Config::default().excluded = BLANK_MOTIF_BIT`, `Settings::default().exclude = ["0"]`, and `Settings::migrate` (config_version 1) appends "0" to the exclude list of older config files. Use `1 << 15` / `BLANK_MOTIF_BIT` for the bit.
 
 ## Wayland (wlroots/niri) layer-shell background
 - Stack: `wayland-client` 0.31 + `smithay-client-toolkit` 0.21 (`zwlr_layer_shell_v1`, `wl_shm`).
@@ -29,7 +30,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - Scheduling: `batch` = 1s interval, apply `rate` ops per tick. `continuous` = interval `1/rate` seconds, apply 1 op per tick (coalesce catch-up expirations to avoid storms).
 
 ## Rendering/state design
-- Keep retained render state (`Pattern`): config, tile list, RNG, a shuffled deck of all 15 motif indices, polygon sets for all 15 motifs, and the supersampled pixel buffer. Don’t regenerate the whole pattern per tick. Each tile stores its own motif index; rotation keeps it, subdivision deals new ones.
+- Keep retained render state (`Pattern`): config, tile list, RNG, a shuffled deck of all allowed motif indices, polygon sets for all motifs (15 Carlson + blank `0`), and the supersampled pixel buffer. Don’t regenerate the whole pattern per tick. Each tile stores its own motif index; rotation keeps it, subdivision deals new ones.
 - Initial generation is deterministic (seeded splitmix64, mixed with size) so a given size/config is stable.
 - Rotation/resorption/shape-mutation operate on the live tile vec and RNG; resorption may restructure the tile list (keep it depth-sorted, largest first). Shape mutation only rewrites a tile’s motif.
 
@@ -47,7 +48,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - Shape mutation: like rotation (pure random picks, no probability roll), but the picked tile gets `motif_picker.random_other(rng, current)` — a random *different* allowed motif; position/size/rotation untouched.
 
 ## Debugging / verification
-- Offline modes: `--dump` (render WxH to PNG) and `--sheet` (contact sheet of Carlson's 15 Figure 7 motifs only; no other matchings). PNG output uses the `image` crate's PNG codec (`app/png.rs`).
+- Offline modes: `--dump` (render WxH to PNG) and `--sheet` (contact sheet of the 15 Carlson Figure 7 motifs plus the blank `0`; no other matchings). PNG output uses the `image` crate's PNG codec (`app/png.rs`).
 - Sheet layout: tile size 80px, gap equal to one tile, outer margin of `ceil(tile/3)+1` for arc overhang; each motif clipped to its own padded cell so neighbours cannot repaint each other.
 - Verify animation on a real output with `WAYLAND_DEBUG=1` for protocol flow; screenshot an empty workspace (`niri msg action focus-workspace ...`, `grim`) before/after and diff pixels to confirm updates.
 - `--debug-tiles` draws a 1px red border on tiles that have been rotated (helps visualize updates).
@@ -62,7 +63,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   (`app/png.rs` over the `image` crate, also re-exported as `carlson_wallpaper::png`) so examples can render media.
 - Pattern engine lives in the `truchet` library crate (`truchet/`, a workspace member; root depends on it by path).
   Modules: `config` (`Config`, `Mapping`, `SubdivisionStrategy`, defaults, `subdivision_factor`), `motifs` (the 15
-  Figure 7 matchings, names/groups, arc geometry and `tile_polygons`), `rng` (`Rng`, `MotifPicker`),
+  Figure 7 matchings plus the blank `0`, names/groups, arc geometry and `tile_polygons`), `rng` (`Rng`, `MotifPicker`),
   `raster` (`Rect`, `Clip`, scanline `fill`, downsampling, shm conversion), `tiles` (`TileState`, mirror flags,
   `draw_tile*`), `warp` (`WarpLut`, hyperbolic/gravity/sinusoidal maps, `WarpMips`, `warp_image`), `pattern` (`Pattern`),
   `media` (`render_with`, `tile_shm`, `render_mosaic`, `sheet`) and `tests/` grouped by module.

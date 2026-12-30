@@ -97,7 +97,8 @@ pub struct Config {
     pub fg: u32,
     pub bg: u32,
     pub debug_tiles: bool,
-    /// Bit i excludes `CARLSON_MOTIFS[i]` (and its colour inverse).
+    /// Bit i excludes `CARLSON_MOTIFS[i]` (and its colour inverse). The
+    /// blank `0` motif is excluded by default.
     pub excluded: u16,
     /// Screen mapping of the pattern.
     pub mapping: Mapping,
@@ -126,7 +127,7 @@ impl Default for Config {
             fg: DEFAULT_FG,
             bg: DEFAULT_BG,
             debug_tiles: false,
-            excluded: 0,
+            excluded: crate::motifs::BLANK_MOTIF_BIT,
             mapping: Mapping::Linear,
             subdivision_strategy: SubdivisionStrategy::None,
             gravity_radius: DEFAULT_GRAVITY_RADIUS,
