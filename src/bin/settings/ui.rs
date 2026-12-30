@@ -3,6 +3,10 @@
 use carlson_wallpaper::settings::{
     Mapping, Settings, CARLSON_MOTIF_GROUPS, CARLSON_MOTIF_NAMES, MAX_ANIMATION_RATE,
 };
+use carlson_wallpaper::truchet::config::{
+    MAX_PERLIN_AMPLITUDE, MAX_PERLIN_OCTAVES, MAX_PERLIN_SCALE, MAX_SINUSOIDAL_AMPLITUDE,
+    MIN_PERLIN_AMPLITUDE, MIN_PERLIN_OCTAVES, MIN_PERLIN_SCALE, MIN_SINUSOIDAL_AMPLITUDE,
+};
 use eframe::egui;
 
 /// Build the settings UI inside the root viewport's `ui`.
@@ -76,6 +80,7 @@ pub fn show(
                             Mapping::Gravity => "Gravity",
                             Mapping::Sinusoidal => "Sinusoidal",
                             Mapping::SinusoidalAngle => "Sinusoidal-angle",
+                            Mapping::PerlinDisplacement => "Perlin-displacement",
                         })
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut sel, Mapping::Linear, "Linear");
@@ -86,6 +91,11 @@ pub fn show(
                                 &mut sel,
                                 Mapping::SinusoidalAngle,
                                 "Sinusoidal-angle",
+                            );
+                            ui.selectable_value(
+                                &mut sel,
+                                Mapping::PerlinDisplacement,
+                                "Perlin-displacement",
                             );
                         });
                     if sel != settings.mapping {
@@ -136,10 +146,13 @@ pub fn show(
                 if sinusoidal {
                     if ui
                         .add(
-                            egui::Slider::new(&mut settings.sinusoidal_amplitude, -1.0..=1.0)
-                                .text("Amplitude"),
+                            egui::Slider::new(
+                                &mut settings.sinusoidal_amplitude,
+                                MIN_SINUSOIDAL_AMPLITUDE..=MAX_SINUSOIDAL_AMPLITUDE,
+                            )
+                            .text("Amplitude"),
                         )
-                        .on_hover_text("Amplitude of the coordinate scaling: 1 + amplitude * sin(distance in tiles * scale)")
+                        .on_hover_text("Amplitude of the coordinate scaling (-0.25 to 0.25): 1 + amplitude * sin(distance in tiles * scale)")
                         .changed()
                     {
                         changed = true;
@@ -163,6 +176,49 @@ pub fn show(
                                 .suffix("°"),
                         )
                         .on_hover_text("Direction of the 1-D distance: 0° = X axis, 90° = Y axis")
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                }
+
+                // Perlin displacement parameters ------------------------------
+                if settings.mapping == Mapping::PerlinDisplacement {
+                    if ui
+                        .add(
+                            egui::Slider::new(
+                                &mut settings.perlin_octaves,
+                                MIN_PERLIN_OCTAVES..=MAX_PERLIN_OCTAVES,
+                            )
+                            .text("Octaves"),
+                        )
+                        .on_hover_text("Number of octaves of Perlin noise used for the displacement")
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Slider::new(
+                                &mut settings.perlin_amplitude,
+                                MIN_PERLIN_AMPLITUDE..=MAX_PERLIN_AMPLITUDE,
+                            )
+                            .text("Amplitude"),
+                        )
+                        .on_hover_text("How much displacement is added, in largest-tile widths")
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Slider::new(
+                                &mut settings.perlin_scale,
+                                MIN_PERLIN_SCALE..=MAX_PERLIN_SCALE,
+                            )
+                            .text("Scale"),
+                        )
+                        .on_hover_text("Prescale of the position before sampling the noise (noise cells per tile)")
                         .changed()
                     {
                         changed = true;

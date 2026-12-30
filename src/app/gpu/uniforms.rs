@@ -2,6 +2,10 @@
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::truchet::config::{
+    MAX_PERLIN_AMPLITUDE, MAX_PERLIN_OCTAVES, MAX_PERLIN_SCALE, MAX_SINUSOIDAL_AMPLITUDE,
+    MIN_PERLIN_AMPLITUDE, MIN_PERLIN_OCTAVES, MIN_PERLIN_SCALE, MIN_SINUSOIDAL_AMPLITUDE,
+};
 use crate::truchet::warp::GravityProfile;
 use crate::truchet::{Config, Mapping};
 
@@ -11,9 +15,10 @@ pub const MAPPING_HYPERBOLIC: u32 = 1;
 pub const MAPPING_GRAVITY: u32 = 2;
 pub const MAPPING_SINUSOIDAL: u32 = 3;
 pub const MAPPING_SINUSOIDAL_ANGLE: u32 = 4;
+pub const MAPPING_PERLIN_DISPLACEMENT: u32 = 5;
 
 /// Uniform block matching `Params` in `mapping.wgsl`. Field order and types
-/// must match the WGSL struct exactly (64 bytes, no padding).
+/// must match the WGSL struct exactly (80 bytes including WGSL alignment).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct Params {
@@ -30,6 +35,10 @@ pub struct Params {
     pub sinusoidal_scale: f32,
     pub sinusoidal_angle: f32,
     pub mapping: u32,
+    pub perlin_octaves: u32,
+    pub perlin_amplitude: f32,
+    pub perlin_scale: f32,
+    pub _padding: f32,
 }
 
 /// The uniform block plus the gravity arc-length table for one surface.
@@ -68,7 +77,9 @@ impl MappingUniforms {
             gravity_rt: gravity.throat_radius() as f32,
             gravity_swirl: gravity.swirl() as f32,
             gravity_step: gravity.step() as f32,
-            sinusoidal_amplitude: cfg.sinusoidal_amplitude.clamp(-1.0, 1.0) as f32,
+            sinusoidal_amplitude: cfg
+                .sinusoidal_amplitude
+                .clamp(MIN_SINUSOIDAL_AMPLITUDE, MAX_SINUSOIDAL_AMPLITUDE) as f32,
             sinusoidal_scale: cfg.sinusoidal_scale.clamp(0.0, 100.0) as f32,
             sinusoidal_angle: cfg.sinusoidal_angle.to_radians() as f32,
             mapping: match cfg.mapping {
@@ -77,7 +88,16 @@ impl MappingUniforms {
                 Mapping::Gravity => MAPPING_GRAVITY,
                 Mapping::Sinusoidal => MAPPING_SINUSOIDAL,
                 Mapping::SinusoidalAngle => MAPPING_SINUSOIDAL_ANGLE,
+                Mapping::PerlinDisplacement => MAPPING_PERLIN_DISPLACEMENT,
             },
+            perlin_octaves: cfg
+                .perlin_octaves
+                .clamp(MIN_PERLIN_OCTAVES, MAX_PERLIN_OCTAVES) as u32,
+            perlin_amplitude: cfg
+                .perlin_amplitude
+                .clamp(MIN_PERLIN_AMPLITUDE, MAX_PERLIN_AMPLITUDE) as f32,
+            perlin_scale: cfg.perlin_scale.clamp(MIN_PERLIN_SCALE, MAX_PERLIN_SCALE) as f32,
+            _padding: 0.0,
         };
         let samples: Vec<f32> = gravity.table().iter().map(|&v| v as f32).collect();
         let mut table = vec![0.0f32; GravityProfile::SAMPLES + 1];
@@ -95,7 +115,7 @@ mod tests {
 
     #[test]
     fn params_layout_matches_the_shader() {
-        assert_eq!(std::mem::size_of::<Params>(), 64);
+        assert_eq!(std::mem::size_of::<Params>(), 80);
     }
 
     #[test]
@@ -106,6 +126,10 @@ mod tests {
         assert_eq!(u.params.screen_size, [1920.0, 1080.0]);
         assert_eq!(u.params.period, [1920.0, 1152.0]);
         assert_eq!(u.params.base, 180.0);
+        assert_eq!(u.params.sinusoidal_amplitude, 0.25);
+        assert_eq!(u.params.perlin_octaves, 4);
+        assert_eq!(u.params.perlin_amplitude, 0.5);
+        assert_eq!(u.params.perlin_scale, 1.0);
         assert_eq!(u.gravity.len(), GravityProfile::SAMPLES + 1);
         assert_eq!(u.gravity[0], 0.0);
         for (mapping, code) in [
@@ -113,6 +137,7 @@ mod tests {
             (Mapping::Gravity, MAPPING_GRAVITY),
             (Mapping::Sinusoidal, MAPPING_SINUSOIDAL),
             (Mapping::SinusoidalAngle, MAPPING_SINUSOIDAL_ANGLE),
+            (Mapping::PerlinDisplacement, MAPPING_PERLIN_DISPLACEMENT),
         ] {
             let cfg = Config { mapping, ..Config::default() };
             let u = MappingUniforms::new(640, 480, (640, 480), (0, 0), &cfg);

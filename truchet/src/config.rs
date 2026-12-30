@@ -8,11 +8,34 @@ pub const DEFAULT_GRAVITY_DEPTH: f64 = 3.0;
 /// Default gravity-well swirl at the well centre (radians).
 pub const DEFAULT_GRAVITY_SWIRL: f64 = 1.2;
 /// Default sinusoidal-mapping amplitude of the coordinate scaling.
-pub const DEFAULT_SINUSOIDAL_AMPLITUDE: f64 = 0.5;
+pub const DEFAULT_SINUSOIDAL_AMPLITUDE: f64 = MAX_SINUSOIDAL_AMPLITUDE;
+/// Minimum sinusoidal-mapping amplitude.
+pub const MIN_SINUSOIDAL_AMPLITUDE: f64 = -0.25;
+/// Maximum sinusoidal-mapping amplitude.
+pub const MAX_SINUSOIDAL_AMPLITUDE: f64 = 0.25;
 /// Default sinusoidal-mapping angular scale (radians per largest tile).
 pub const DEFAULT_SINUSOIDAL_SCALE: f64 = 1.0;
 /// Default sinusoidal-angle mapping direction, in degrees (0 = X axis).
 pub const DEFAULT_SINUSOIDAL_ANGLE: f64 = 0.0;
+
+/// Default Perlin-displacement octave count.
+pub const DEFAULT_PERLIN_OCTAVES: usize = 4;
+/// Minimum Perlin-displacement octave count.
+pub const MIN_PERLIN_OCTAVES: usize = 1;
+/// Maximum Perlin-displacement octave count.
+pub const MAX_PERLIN_OCTAVES: usize = 8;
+/// Default Perlin-displacement amplitude (in largest-tile widths).
+pub const DEFAULT_PERLIN_AMPLITUDE: f64 = 0.5;
+/// Minimum Perlin-displacement amplitude.
+pub const MIN_PERLIN_AMPLITUDE: f64 = -1.0;
+/// Maximum Perlin-displacement amplitude.
+pub const MAX_PERLIN_AMPLITUDE: f64 = 1.0;
+/// Default Perlin-displacement noise scale (noise cells per largest tile).
+pub const DEFAULT_PERLIN_SCALE: f64 = 1.0;
+/// Minimum Perlin-displacement noise scale.
+pub const MIN_PERLIN_SCALE: f64 = 0.01;
+/// Maximum Perlin-displacement noise scale.
+pub const MAX_PERLIN_SCALE: f64 = 8.0;
 
 /// How the planar pattern is mapped onto the screen.
 #[derive(
@@ -37,6 +60,9 @@ pub enum Mapping {
     /// is measured along the direction given by `sinusoidal_angle` (0 degrees
     /// = X axis, 90 degrees = Y axis) instead of radially.
     SinusoidalAngle,
+    /// Perlin-noise displacement: coordinates are displaced by two independent
+    /// Perlin noise fields (one for x, one for y) with different seeds.
+    PerlinDisplacement,
 }
 
 impl Mapping {
@@ -48,6 +74,7 @@ impl Mapping {
                 | Mapping::Gravity
                 | Mapping::Sinusoidal
                 | Mapping::SinusoidalAngle
+                | Mapping::PerlinDisplacement
         )
     }
 }
@@ -114,12 +141,18 @@ pub struct Config {
     pub gravity_depth: f64,
     /// Gravity mapping: swirl angle at the well centre (radians).
     pub gravity_swirl: f64,
-    /// Sinusoidal mapping: amplitude of the coordinate scaling (-1..=1).
+    /// Sinusoidal mapping: amplitude of the coordinate scaling (-0.25..=0.25).
     pub sinusoidal_amplitude: f64,
     /// Sinusoidal mapping: angular scale k (radians per largest tile).
     pub sinusoidal_scale: f64,
     /// Sinusoidal-angle mapping: direction in degrees (0 = X axis, 90 = Y axis).
     pub sinusoidal_angle: f64,
+    /// Perlin-displacement mapping: number of noise octaves (1..=8).
+    pub perlin_octaves: usize,
+    /// Perlin-displacement mapping: displacement amplitude in largest-tile widths.
+    pub perlin_amplitude: f64,
+    /// Perlin-displacement mapping: noise scale (noise cells per largest tile).
+    pub perlin_scale: f64,
 }
 
 impl Default for Config {
@@ -140,6 +173,9 @@ impl Default for Config {
             sinusoidal_amplitude: DEFAULT_SINUSOIDAL_AMPLITUDE,
             sinusoidal_scale: DEFAULT_SINUSOIDAL_SCALE,
             sinusoidal_angle: DEFAULT_SINUSOIDAL_ANGLE,
+            perlin_octaves: DEFAULT_PERLIN_OCTAVES,
+            perlin_amplitude: DEFAULT_PERLIN_AMPLITUDE,
+            perlin_scale: DEFAULT_PERLIN_SCALE,
         }
     }
 }

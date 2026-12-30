@@ -7,6 +7,10 @@ use crate::settings::{
     motif_index, schedule_name, subdivision_strategy_name, ScheduleType, SubdivisionStrategy,
     ALL_MOTIFS_MASK, CARLSON_MOTIF_NAMES, MAX_ANIMATION_RATE,
 };
+use crate::truchet::config::{
+    MAX_PERLIN_AMPLITUDE, MAX_PERLIN_OCTAVES, MAX_PERLIN_SCALE, MAX_SINUSOIDAL_AMPLITUDE,
+    MIN_PERLIN_AMPLITUDE, MIN_PERLIN_OCTAVES, MIN_PERLIN_SCALE, MIN_SINUSOIDAL_AMPLITUDE,
+};
 use clap::{Parser, ValueEnum};
 
 use crate::settings::Settings;
@@ -71,6 +75,60 @@ fn parse_rate(s: &str) -> Result<usize, String> {
     Ok(value)
 }
 
+/// Parse the sinusoidal amplitude, limited to ±0.25.
+fn parse_sinusoidal_amplitude(s: &str) -> Result<f64, String> {
+    let value: f64 = s
+        .parse()
+        .map_err(|_| format!("invalid amplitude '{s}' (expected a number)"))?;
+    if !(MIN_SINUSOIDAL_AMPLITUDE..=MAX_SINUSOIDAL_AMPLITUDE).contains(&value) {
+        return Err(format!(
+            "amplitude {value} must be between {MIN_SINUSOIDAL_AMPLITUDE} and {MAX_SINUSOIDAL_AMPLITUDE}"
+        ));
+    }
+    Ok(value)
+}
+
+/// Parse the Perlin octave count, limited to [`MIN_PERLIN_OCTAVES`]..=[`MAX_PERLIN_OCTAVES`].
+fn parse_perlin_octaves(s: &str) -> Result<usize, String> {
+    let value: usize = s.parse().map_err(|_| {
+        format!(
+            "invalid octave count '{s}' (expected an integer {MIN_PERLIN_OCTAVES}..={MAX_PERLIN_OCTAVES})"
+        )
+    })?;
+    if !(MIN_PERLIN_OCTAVES..=MAX_PERLIN_OCTAVES).contains(&value) {
+        return Err(format!(
+            "octaves {value} must be between {MIN_PERLIN_OCTAVES} and {MAX_PERLIN_OCTAVES}"
+        ));
+    }
+    Ok(value)
+}
+
+/// Parse the Perlin displacement amplitude in largest-tile widths.
+fn parse_perlin_amplitude(s: &str) -> Result<f64, String> {
+    let value: f64 = s
+        .parse()
+        .map_err(|_| format!("invalid amplitude '{s}' (expected a number)"))?;
+    if !(MIN_PERLIN_AMPLITUDE..=MAX_PERLIN_AMPLITUDE).contains(&value) {
+        return Err(format!(
+            "amplitude {value} must be between {MIN_PERLIN_AMPLITUDE} and {MAX_PERLIN_AMPLITUDE}"
+        ));
+    }
+    Ok(value)
+}
+
+/// Parse the Perlin noise scale (noise cells per largest tile).
+fn parse_perlin_scale(s: &str) -> Result<f64, String> {
+    let value: f64 = s
+        .parse()
+        .map_err(|_| format!("invalid scale '{s}' (expected a number)"))?;
+    if !(MIN_PERLIN_SCALE..=MAX_PERLIN_SCALE).contains(&value) {
+        return Err(format!(
+            "scale {value} must be between {MIN_PERLIN_SCALE} and {MAX_PERLIN_SCALE}"
+        ));
+    }
+    Ok(value)
+}
+
 #[derive(Parser, Debug)]
 #[command(name = "carlson-smith-wayland-live-wallpaper")]
 #[command(about = "Wayland layer-shell background with a Carlson multi-scale Truchet pattern")]
@@ -91,8 +149,8 @@ pub struct Args {
     #[arg(long, default_value_t = 1080)]
     pub height: usize,
 
-    /// How the pattern is mapped onto the screen: linear, hyperbolic, gravity, sinusoidal or
-    /// sinusoidal-angle.
+    /// How the pattern is mapped onto the screen: linear, hyperbolic, gravity, sinusoidal,
+    /// sinusoidal-angle or perlin-displacement.
     #[arg(long, value_enum, default_value_t = crate::settings::Mapping::Linear)]
     pub mapping: crate::settings::Mapping,
 
@@ -105,11 +163,11 @@ pub struct Args {
     pub gravity_depth: f64,
 
     /// Gravity mapping: swirl angle at the well centre, in radians.
-    #[arg(long, default_value_t = 1.2)]
+    #[arg(long, default_value_t = 1.2, allow_negative_numbers = true)]
     pub gravity_swirl: f64,
 
-    /// Sinusoidal mapping: amplitude of the coordinate scaling (-1.0 to 1.0).
-    #[arg(long, default_value_t = 0.5)]
+    /// Sinusoidal mapping: amplitude of the coordinate scaling (-0.25 to 0.25).
+    #[arg(long, default_value_t = 0.25, value_parser = parse_sinusoidal_amplitude, allow_negative_numbers = true)]
     pub sinusoidal_amplitude: f64,
 
     /// Sinusoidal mapping: angular scale k (radians per largest tile).
@@ -117,8 +175,20 @@ pub struct Args {
     pub sinusoidal_scale: f64,
 
     /// Sinusoidal-angle mapping: direction in degrees (0 = X axis, 90 = Y axis).
-    #[arg(long, default_value_t = 0.0)]
+    #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
     pub sinusoidal_angle: f64,
+
+    /// Perlin-displacement mapping: number of noise octaves (1-8).
+    #[arg(long, default_value_t = 4, value_parser = parse_perlin_octaves)]
+    pub perlin_octaves: usize,
+
+    /// Perlin-displacement mapping: displacement amplitude in largest-tile widths (-1.0 to 1.0).
+    #[arg(long, default_value_t = 0.5, value_parser = parse_perlin_amplitude, allow_negative_numbers = true)]
+    pub perlin_amplitude: f64,
+
+    /// Perlin-displacement mapping: noise scale (noise cells per largest tile, 0.01-8.0).
+    #[arg(long, default_value_t = 1.0, value_parser = parse_perlin_scale)]
+    pub perlin_scale: f64,
 
     /// Subdivision strategy controlling how the subdivision probability varies across the
     /// screen: uniform (none), horizontal (left/right), radial (radius/radius-inv) or
@@ -306,6 +376,15 @@ impl Args {
         if explicit("sinusoidal_angle") {
             s.sinusoidal_angle = self.sinusoidal_angle;
         }
+        if explicit("perlin_octaves") {
+            s.perlin_octaves = self.perlin_octaves;
+        }
+        if explicit("perlin_amplitude") {
+            s.perlin_amplitude = self.perlin_amplitude;
+        }
+        if explicit("perlin_scale") {
+            s.perlin_scale = self.perlin_scale;
+        }
         if explicit("subdivision_strategy") {
             s.subdivision_strategy = subdivision_strategy_name(self.subdivision_strategy.into());
         }
@@ -430,9 +509,12 @@ mod tests {
         assert_eq!(args.gravity_radius, 0.2);
         assert_eq!(args.gravity_depth, 3.0);
         assert_eq!(args.gravity_swirl, 1.2);
-        assert_eq!(args.sinusoidal_amplitude, 0.5);
+        assert_eq!(args.sinusoidal_amplitude, 0.25);
         assert_eq!(args.sinusoidal_scale, 1.0);
         assert_eq!(args.sinusoidal_angle, 0.0);
+        assert_eq!(args.perlin_octaves, 4);
+        assert_eq!(args.perlin_amplitude, 0.5);
+        assert_eq!(args.perlin_scale, 1.0);
         assert!(!args.debug_tiles);
         assert!(!args.follow_dux_theme);
         assert!(args.show_settings_on_bg_click);
@@ -551,24 +633,24 @@ mod tests {
     #[test]
     fn sinusoidal_args_override_only_when_explicit() {
         let mut s = Settings::default();
-        s.sinusoidal_amplitude = 0.25;
+        s.sinusoidal_amplitude = 0.2;
         s.sinusoidal_scale = 3.0;
         s.sinusoidal_angle = 45.0;
         let matches = Args::command().get_matches_from([
             "prog",
             "--sinusoidal-amplitude",
-            "0.75",
+            "0.15",
             "--sinusoidal-angle",
             "90",
         ]);
         let args = Args::from_arg_matches(&matches).unwrap();
         args.apply_cli(&mut s, &matches);
-        assert_eq!(s.sinusoidal_amplitude, 0.75);
+        assert_eq!(s.sinusoidal_amplitude, 0.15);
         assert_eq!(s.sinusoidal_angle, 90.0);
         assert_eq!(s.sinusoidal_scale, 3.0, "CLI default must not clobber config");
 
         let args = Args::parse_from(["prog"]);
-        assert_eq!(args.sinusoidal_amplitude, 0.5);
+        assert_eq!(args.sinusoidal_amplitude, 0.25);
         assert_eq!(args.sinusoidal_scale, 1.0);
         assert_eq!(args.sinusoidal_angle, 0.0);
 
@@ -576,6 +658,76 @@ mod tests {
         assert_eq!(args.mapping, crate::settings::Mapping::Sinusoidal);
         let args = Args::parse_from(["prog", "--mapping", "sinusoidal-angle"]);
         assert_eq!(args.mapping, crate::settings::Mapping::SinusoidalAngle);
+        let args = Args::parse_from(["prog", "--mapping", "perlin-displacement"]);
+        assert_eq!(args.mapping, crate::settings::Mapping::PerlinDisplacement);
+    }
+
+    #[test]
+    fn sinusoidal_amplitude_is_limited_to_a_quarter() {
+        for ok in ["0.25", "-0.25", "0", "0.1"] {
+            assert!(
+                Args::try_parse_from(["prog", "--sinusoidal-amplitude", ok]).is_ok(),
+                "amplitude {ok} should be accepted"
+            );
+        }
+        for bad in ["0.5", "-0.5", "1.0", "-1.0", "abc"] {
+            assert!(
+                Args::try_parse_from(["prog", "--sinusoidal-amplitude", bad]).is_err(),
+                "amplitude {bad} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn perlin_args_parse_and_override_only_when_explicit() {
+        let args = Args::parse_from(["prog"]);
+        assert_eq!(args.perlin_octaves, 4);
+        assert_eq!(args.perlin_amplitude, 0.5);
+        assert_eq!(args.perlin_scale, 1.0);
+
+        for ok in [
+            ["--perlin-octaves", "1"],
+            ["--perlin-octaves", "8"],
+            ["--perlin-amplitude", "-1.0"],
+            ["--perlin-amplitude", "1.0"],
+            ["--perlin-scale", "0.01"],
+            ["--perlin-scale", "8.0"],
+        ] {
+            assert!(
+                Args::try_parse_from(["prog", ok[0], ok[1]]).is_ok(),
+                "{ok:?} should be accepted"
+            );
+        }
+        for bad in [
+            ["--perlin-octaves", "0"],
+            ["--perlin-octaves", "9"],
+            ["--perlin-amplitude", "1.1"],
+            ["--perlin-amplitude", "-1.1"],
+            ["--perlin-scale", "0"],
+            ["--perlin-scale", "9"],
+        ] {
+            assert!(
+                Args::try_parse_from(["prog", bad[0], bad[1]]).is_err(),
+                "{bad:?} should be rejected"
+            );
+        }
+
+        let mut s = Settings::default();
+        s.perlin_octaves = 2;
+        s.perlin_amplitude = 0.1;
+        s.perlin_scale = 0.5;
+        let matches = Args::command().get_matches_from([
+            "prog",
+            "--perlin-octaves",
+            "6",
+            "--perlin-scale",
+            "2.5",
+        ]);
+        let args = Args::from_arg_matches(&matches).unwrap();
+        args.apply_cli(&mut s, &matches);
+        assert_eq!(s.perlin_octaves, 6);
+        assert_eq!(s.perlin_scale, 2.5);
+        assert_eq!(s.perlin_amplitude, 0.1, "CLI default must not clobber config");
     }
 
     #[test]

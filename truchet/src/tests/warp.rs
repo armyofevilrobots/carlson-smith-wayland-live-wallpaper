@@ -109,21 +109,22 @@ fn gravity_parameters_change_the_warp() {
 
 #[test]
 fn sinusoidal_factor_and_source_follow_the_formula() {
-    // Example: 250px tiles, amplitude 0.5, scale k = 1.0.
-    let p = SinusoidalProfile::new(0.5, 1.0, 250);
+    // Example: 250px tiles, amplitude 0.25 (the maximum), scale k = 1.0.
+    let amp = 0.25;
+    let p = SinusoidalProfile::new(amp, 1.0, 250);
     assert!((p.factor_at(0.0) - 1.0).abs() < 1e-12);
     // With the screen centre on a tile boundary, the second tile's centre is
     // 1.5 tiles out and the outside edge of the third is 3 tiles out.
-    assert!((p.factor_at(1.5 * 250.0) - 1.4987).abs() < 1e-3);
-    assert!((p.factor_at(3.0 * 250.0) - 1.0706).abs() < 1e-3);
+    assert!((p.factor_at(1.5 * 250.0) - 1.2494).abs() < 1e-3);
+    assert!((p.factor_at(3.0 * 250.0) - 1.0353).abs() < 1e-3);
     for r in [0.0f64, 37.0, 125.0, 250.0, 375.0, 500.0, 750.0, 1000.0, 2500.0] {
-        let expect = 1.0 + 0.5 * ((r / 250.0) * 1.0).sin();
+        let expect = 1.0 + amp * ((r / 250.0) * 1.0).sin();
         assert!((p.factor_at(r) - expect).abs() < 1e-12, "r={r}");
     }
 
     // Negative amplitude swaps the magnified and compressed rings.
-    let neg = SinusoidalProfile::new(-0.5, 1.0, 250);
-    assert!((neg.factor_at(125.0) - (1.0 - 0.5 * 0.5_f64.sin())).abs() < 1e-12);
+    let neg = SinusoidalProfile::new(-amp, 1.0, 250);
+    assert!((neg.factor_at(125.0) - (1.0 - amp * 0.5_f64.sin())).abs() < 1e-12);
 
     // Source coordinates: the screen centre maps to the torus centre, and
     // offsets from it are scaled by f(r).
@@ -160,20 +161,21 @@ fn sinusoidal_factor_and_source_follow_the_formula() {
 
 #[test]
 fn sinusoidal_mip_level_matches_the_jacobian() {
-    let p = SinusoidalProfile::new(0.5, 1.0, 250);
+    let p = SinusoidalProfile::new(0.25, 1.0, 250);
+    let amp = p.amplitude;
     let period = (1000, 800);
     let (cx, cy) = (500.0, 400.0);
     for r in [0.0, 10.0, 125.0, 250.0, 375.0, 500.0, 750.0, 1000.0] {
         let (_, _, level) = p.source(cx + r, cy, cx, cy, period);
-        let f = 1.0 + 0.5 * (r / 250.0).sin();
-        let df = 0.5 * (r / 250.0).cos() / 250.0;
+        let f = 1.0 + amp * (r / 250.0).sin();
+        let df = amp * (r / 250.0).cos() / 250.0;
         let radial = f + r * df;
         let expect = f.abs().max(radial.abs()).max(1.0).log2() as f32;
         assert!((level - expect).abs() < 1e-5, "r={r}: {level} vs {expect}");
     }
     // In the compressed band the mip level is positive.
     let (_, _, level) = p.source(cx + 375.0, cy, cx, cy, period);
-    assert!(level > 0.5, "expected minification in the compressed band, got {level}");
+    assert!(level > 0.3, "expected minification in the compressed band, got {level}");
 }
 
 #[test]
@@ -181,7 +183,7 @@ fn sinusoidal_lut_is_continuous_and_minifies_in_bands() {
     use crate::Mapping;
     let cfg = Config {
         mapping: Mapping::Sinusoidal,
-        sinusoidal_amplitude: 0.5,
+        sinusoidal_amplitude: 0.25,
         sinusoidal_scale: 1.0,
         ..Config::default()
     };
@@ -198,7 +200,7 @@ fn sinusoidal_lut_is_continuous_and_minifies_in_bands() {
             }
         }
     }
-    // Centre is 1:1; a node ~1.5 tiles out (base 128) is minified.
+    // Centre is 1:1; a node ~1 tile out (base 180) is minified.
     let center = (lut.rows / 2) * lut.cols + lut.cols / 2;
     assert!(lut.level[center] < 0.05, "centre should be 1:1, got {}", lut.level[center]);
     let at = (lut.rows / 2) * lut.cols + (lut.cols / 2 + 24);
@@ -214,7 +216,7 @@ fn sinusoidal_parameters_change_the_warp() {
         320,
         240,
         (320, 240),
-        Config { sinusoidal_amplitude: 0.9, ..base },
+        Config { sinusoidal_amplitude: 0.1, ..base },
     );
     let faster = WarpLut::new(
         320,
@@ -238,11 +240,12 @@ fn sinusoidal_parameters_change_the_warp() {
 fn sinusoidal_angle_uses_the_projected_distance() {
     let period = (1000usize, 800usize);
     let (cx, cy) = (500.0, 400.0);
-    let f = 1.0 + 0.5 * (375.0_f64 / 250.0).sin();
-    assert!((f - 1.4987).abs() < 1e-3);
+    let amp = 0.25;
+    let f = 1.0 + amp * (375.0_f64 / 250.0).sin();
+    assert!((f - 1.2494).abs() < 1e-3);
 
     // Angle 0: distance is |dx|; y has no effect on the factor.
-    let p0 = SinusoidalProfile::with_angle(0.5, 1.0, 250, 0.0);
+    let p0 = SinusoidalProfile::with_angle(amp, 1.0, 250, 0.0);
     let (sx, sy, _) = p0.source(cx + 375.0, cy + 200.0, cx, cy, period);
     assert!((sx - (500.0 + 375.0 * f)).abs() < 1e-9);
     assert!((sy - (400.0 + 200.0 * f)).abs() < 1e-9);
@@ -256,7 +259,7 @@ fn sinusoidal_angle_uses_the_projected_distance() {
     assert!((sy - 700.0).abs() < 1e-9);
 
     // Angle 90: distance is |dy|; x has no effect on the factor.
-    let p90 = SinusoidalProfile::with_angle(0.5, 1.0, 250, 90.0);
+    let p90 = SinusoidalProfile::with_angle(amp, 1.0, 250, 90.0);
     let (sx, sy, _) = p90.source(cx + 200.0, cy + 375.0, cx, cy, period);
     assert!((sx - (500.0 + 200.0 * f)).abs() < 1e-9);
     assert!((sy - (400.0 + 375.0 * f)).abs() < 1e-9);
@@ -265,10 +268,10 @@ fn sinusoidal_angle_uses_the_projected_distance() {
     assert!((sy - 400.0).abs() < 1e-9);
 
     // 45 degrees: distance is |(dx + dy) / sqrt(2)|.
-    let p45 = SinusoidalProfile::with_angle(0.5, 1.0, 250, 45.0);
+    let p45 = SinusoidalProfile::with_angle(amp, 1.0, 250, 45.0);
     let (dx, dy) = (300.0, 300.0);
     let d = (dx + dy) / 2.0_f64.sqrt();
-    let f45 = 1.0 + 0.5 * (d / 250.0).sin();
+    let f45 = 1.0 + amp * (d / 250.0).sin();
     let (sx, sy, _) = p45.source(cx + dx, cy + dy, cx, cy, period);
     assert!((sx - (500.0 + dx * f45)).abs() < 1e-9);
     assert!((sy - (400.0 + dy * f45)).abs() < 1e-9);
@@ -280,7 +283,8 @@ fn sinusoidal_angle_uses_the_projected_distance() {
 
 #[test]
 fn sinusoidal_angle_mip_level_matches_the_jacobian() {
-    let p = SinusoidalProfile::with_angle(0.5, 1.0, 250, 30.0);
+    let p = SinusoidalProfile::with_angle(0.25, 1.0, 250, 30.0);
+    let amp = p.amplitude;
     let period = (1000, 800);
     let (cx, cy) = (500.0, 400.0);
     let (sin, cos) = 30.0_f64.to_radians().sin_cos();
@@ -296,8 +300,8 @@ fn sinusoidal_angle_mip_level_matches_the_jacobian() {
         let d = u.abs();
         let sign = if u < 0.0 { -1.0 } else { 1.0 };
         let (gx, gy) = (sign * cos, sign * sin);
-        let f = 1.0 + 0.5 * (d / 250.0).sin();
-        let df = 0.5 * (d / 250.0).cos() / 250.0;
+        let f = 1.0 + amp * (d / 250.0).sin();
+        let df = amp * (d / 250.0).cos() / 250.0;
         let a = f + df * dx * gx;
         let b = df * dx * gy;
         let c = df * dy * gx;
@@ -319,7 +323,7 @@ fn sinusoidal_angle_lut_is_continuous_and_parameters_change_the_warp() {
     use crate::Mapping;
     let base = Config {
         mapping: Mapping::SinusoidalAngle,
-        sinusoidal_amplitude: 0.5,
+        sinusoidal_amplitude: 0.25,
         sinusoidal_scale: 1.0,
         sinusoidal_angle: 0.0,
         ..Config::default()
@@ -344,7 +348,7 @@ fn sinusoidal_angle_lut_is_continuous_and_parameters_change_the_warp() {
         (320, 240),
         Config { sinusoidal_angle: 90.0, ..base },
     );
-    let at = (a.rows / 2 + 2) * a.cols + a.cols / 2 + 3;
+    let at = (a.rows / 2 + 5) * a.cols + a.cols / 2 + 8;
     assert!(
         (rotated.sx[at] - a.sx[at]).abs() > 0.5 || (rotated.sy[at] - a.sy[at]).abs() > 0.5,
         "angle did not change the warp"
@@ -388,4 +392,141 @@ fn warp_is_sharp_at_the_centre_and_minified_at_the_edges() {
         "edge should be minified, got {}",
         lut.level[left_mid]
     );
+}
+
+#[test]
+fn sinusoidal_amplitude_is_limited_to_quarter() {
+    use crate::config::{MAX_SINUSOIDAL_AMPLITUDE, MIN_SINUSOIDAL_AMPLITUDE};
+    assert_eq!(MIN_SINUSOIDAL_AMPLITUDE, -0.25);
+    assert_eq!(MAX_SINUSOIDAL_AMPLITUDE, 0.25);
+    assert_eq!(SinusoidalProfile::new(0.9, 1.0, 250).amplitude, 0.25);
+    assert_eq!(SinusoidalProfile::new(-0.9, 1.0, 250).amplitude, -0.25);
+    assert_eq!(
+        SinusoidalProfile::with_angle(0.5, 1.0, 250, 30.0).amplitude,
+        0.25
+    );
+    assert_eq!(SinusoidalProfile::new(0.1, 1.0, 250).amplitude, 0.1);
+}
+
+#[test]
+fn perlin_fields_have_distinct_seeds_and_share_parameters() {
+    use crate::warp::{perlin_tables, PerlinProfile, PERLIN_SEED_X, PERLIN_SEED_Y};
+    assert_ne!(PERLIN_SEED_X, PERLIN_SEED_Y);
+    let (tx, ty) = perlin_tables();
+    assert_eq!(tx.len(), 512);
+    assert_eq!(ty.len(), 512);
+    assert_ne!(
+        tx, ty,
+        "x and y displacement fields must use different permutations"
+    );
+    // Both fields are permutation tables: every value 0..=255 appears twice.
+    let mut hist = [0usize; 256];
+    for &v in tx.iter() {
+        hist[v as usize] += 1;
+    }
+    assert!(hist.iter().all(|&c| c == 2));
+
+    let p = PerlinProfile::new(4, 0.5, 1.0, 180);
+    let (px, py) = p.tables();
+    assert_eq!(px, &tx);
+    assert_eq!(py, &ty);
+    let (cx, cy) = (960.0, 540.0);
+    let (dx, dy) = p.displacement(cx + 137.0, cy - 61.0, cx, cy);
+    assert!(dx.abs() > 1e-6 && dy.abs() > 1e-6);
+    assert_ne!(dx, dy, "x and y fields must be independent");
+    // Deterministic across identically constructed profiles.
+    let p2 = PerlinProfile::new(4, 0.5, 1.0, 180);
+    assert_eq!((dx, dy), p2.displacement(cx + 137.0, cy - 61.0, cx, cy));
+    // Zero amplitude is the identity displacement.
+    let zero = PerlinProfile::new(4, 0.0, 1.0, 180);
+    assert_eq!(zero.displacement(cx + 137.0, cy - 61.0, cx, cy), (0.0, 0.0));
+    // The two fields use the same parameter set, only different seeds.
+    let changed = PerlinProfile::new(4, 0.2, 1.0, 180);
+    assert_eq!(changed.octaves, p.octaves);
+    assert_eq!(changed.scale, p.scale);
+    assert_eq!(changed.base, p.base);
+
+    // Clamping of the configurable ranges.
+    let lo = PerlinProfile::new(0, -9.0, 0.0, 0);
+    assert_eq!(lo.octaves, crate::config::MIN_PERLIN_OCTAVES);
+    assert_eq!(lo.amplitude, crate::config::MIN_PERLIN_AMPLITUDE);
+    assert_eq!(lo.scale, crate::config::MIN_PERLIN_SCALE);
+    let hi = PerlinProfile::new(99, 9.0, 99.0, 180);
+    assert_eq!(hi.octaves, crate::config::MAX_PERLIN_OCTAVES);
+    assert_eq!(hi.amplitude, crate::config::MAX_PERLIN_AMPLITUDE);
+    assert_eq!(hi.scale, crate::config::MAX_PERLIN_SCALE);
+}
+
+#[test]
+fn perlin_lut_is_continuous_and_displaces_coordinates() {
+    use crate::Mapping;
+    let cfg = Config {
+        mapping: Mapping::PerlinDisplacement,
+        perlin_octaves: 4,
+        perlin_amplitude: 0.5,
+        perlin_scale: 1.0,
+        base: 180,
+        ..Config::default()
+    };
+    let lut = WarpLut::new(800, 600, (800, 600), cfg);
+    let mut moved = 0usize;
+    for j in 0..lut.rows {
+        let y = (j * 8).min(599) as f64;
+        for i in 0..lut.cols {
+            let x = (i * 8).min(799) as f64;
+            let at = j * lut.cols + i;
+            assert!(lut.sx[at].is_finite() && lut.sy[at].is_finite());
+            assert!(lut.level[at] >= 0.0 && lut.level[at].is_finite());
+            if i + 1 < lut.cols {
+                let dx = (lut.sx[at + 1] - lut.sx[at]).abs();
+                let dy = (lut.sy[at + 1] - lut.sy[at]).abs();
+                assert!(dx < 8.0 * 8.0 && dy < 8.0 * 8.0, "jump at {i},{j}: {dx},{dy}");
+            }
+            if (lut.sx[at] as f64 - x).abs() > 0.5 || (lut.sy[at] as f64 - y).abs() > 0.5 {
+                moved += 1;
+            }
+        }
+    }
+    assert!(
+        moved > lut.cols * lut.rows / 2,
+        "perlin mapping should displace most nodes (moved {moved})"
+    );
+}
+
+#[test]
+fn perlin_parameters_change_the_warp() {
+    use crate::Mapping;
+    let base = Config {
+        mapping: Mapping::PerlinDisplacement,
+        perlin_octaves: 4,
+        perlin_amplitude: 0.5,
+        perlin_scale: 1.0,
+        ..Config::default()
+    };
+    let a = WarpLut::new(320, 240, (320, 240), base);
+    let more_octaves = WarpLut::new(
+        320,
+        240,
+        (320, 240),
+        Config { perlin_octaves: 8, ..base },
+    );
+    let stronger = WarpLut::new(
+        320,
+        240,
+        (320, 240),
+        Config { perlin_amplitude: 1.0, ..base },
+    );
+    let finer = WarpLut::new(
+        320,
+        240,
+        (320, 240),
+        Config { perlin_scale: 4.0, ..base },
+    );
+    let at = (a.rows / 2 + 2) * a.cols + a.cols / 2 + 3;
+    let differs = |b: &WarpLut| {
+        (b.sx[at] - a.sx[at]).abs() > 0.5 || (b.sy[at] - a.sy[at]).abs() > 0.5
+    };
+    assert!(differs(&more_octaves), "octaves did not change the warp");
+    assert!(differs(&stronger), "amplitude did not change the warp");
+    assert!(differs(&finer), "scale did not change the warp");
 }

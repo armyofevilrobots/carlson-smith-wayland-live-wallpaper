@@ -22,7 +22,7 @@ use wayland_client::protocol::wl_surface;
 use wayland_client::Proxy;
 
 use crate::settings::Config;
-use crate::truchet::warp::GravityProfile;
+use crate::truchet::warp::{perlin_tables, GravityProfile};
 use crate::truchet::{Pattern, Rect};
 
 pub mod uniforms;
@@ -32,6 +32,9 @@ const MAPPING_WGSL: &str = include_str!("mapping.wgsl");
 const MIP_WGSL: &str = include_str!("mip.wgsl");
 /// Number of gravity samples in the shader's table.
 const GRAVITY_SAMPLES: usize = GravityProfile::SAMPLES + 1;
+/// Number of entries in the Perlin permutation storage buffer: two 512-entry
+/// tables (x displacement first, y displacement second).
+const PERLIN_TABLE_LEN: usize = 1024;
 
 /// A Wayland `wl_display` pointer that can be handed to wgpu (needed by the
 /// GLES backend; Vulkan gets the display from the surface handle).
@@ -58,6 +61,8 @@ pub struct GpuRenderer {
     mip_shader: wgpu::ShaderModule,
     sampler: wgpu::Sampler,
     mip_sampler: wgpu::Sampler,
+    /// The two Perlin permutation tables (x displacement, then y displacement).
+    perlin_buffer: wgpu::Buffer,
     display: Option<usize>,
     _backend: Option<Backend>,
 }
@@ -165,6 +170,18 @@ impl GpuRenderer {
                         },
                         count: None,
                     },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 4,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: wgpu::BufferSize::new(
+                                (PERLIN_TABLE_LEN * 4) as u64,
+                            ),
+                        },
+                        count: None,
+                    },
                 ],
             });
         let mip_bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -209,6 +226,20 @@ impl GpuRenderer {
             ..Default::default()
         });
 
+        // The two Perlin fields have different seeds but identical parameters;
+        // the shader reads them at offsets 0 and 512.
+        let (perm_x, perm_y) = perlin_tables();
+        let mut perlin_data = Vec::with_capacity(PERLIN_TABLE_LEN);
+        perlin_data.extend(perm_x.iter().map(|&v| v as u32));
+        perlin_data.extend(perm_y.iter().map(|&v| v as u32));
+        let perlin_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("truchet perlin tables"),
+            size: (PERLIN_TABLE_LEN * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&perlin_buffer, 0, bytemuck::cast_slice(&perlin_data));
+
         Ok(Self {
             instance,
             adapter,
@@ -220,6 +251,7 @@ impl GpuRenderer {
             mip_shader,
             sampler,
             mip_sampler,
+            perlin_buffer,
             display,
             _backend: backend,
         })
@@ -832,6 +864,10 @@ fn make_mapping_bind_group(
                     binding: 3,
                     resource: gravity_buffer.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: renderer.perlin_buffer.as_entire_binding(),
+                },
             ],
         })
 }
@@ -1025,6 +1061,7 @@ mod tests {
             Mapping::Gravity,
             Mapping::Sinusoidal,
             Mapping::SinusoidalAngle,
+            Mapping::PerlinDisplacement,
         ] {
             let cfg = Config {
                 base: 64,
@@ -1036,9 +1073,12 @@ mod tests {
                 debug_tiles: false,
                 excluded: 0,
                 mapping,
-                sinusoidal_amplitude: 0.5,
+                sinusoidal_amplitude: 0.25,
                 sinusoidal_scale: 1.0,
                 sinusoidal_angle: 45.0,
+                // Two octaves keeps the CPU LUT (8px spacing) an accurate
+                // reference at this small test resolution.
+                perlin_octaves: 2,
                 ..Config::default()
             };
             let cpu_pattern = Pattern::new(w, h, cfg);

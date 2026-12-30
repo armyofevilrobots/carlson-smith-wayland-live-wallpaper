@@ -45,6 +45,7 @@ MAPPINGS = [
     ("gravity", "Gravity"),
     ("sinusoidal", "Sinusoidal"),
     ("sinusoidal-angle", "Sinusoidal-angle (45°)"),
+    ("perlin-displacement", "Perlin-displacement"),
 ]
 
 GIF_W, GIF_H, GIF_FRAMES = 800, 600, 50

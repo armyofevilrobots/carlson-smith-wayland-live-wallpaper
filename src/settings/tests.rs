@@ -58,9 +58,12 @@ fn defaults_capture_the_desired_configuration() {
     assert_eq!(s.gravity_radius, 0.2);
     assert_eq!(s.gravity_depth, 3.0);
     assert_eq!(s.gravity_swirl, 1.2);
-    assert_eq!(s.sinusoidal_amplitude, 0.5);
+    assert_eq!(s.sinusoidal_amplitude, 0.25);
     assert_eq!(s.sinusoidal_scale, 1.0);
     assert_eq!(s.sinusoidal_angle, 0.0);
+    assert_eq!(s.perlin_octaves, 4);
+    assert_eq!(s.perlin_amplitude, 0.5);
+    assert_eq!(s.perlin_scale, 1.0);
     assert_eq!(s.probability, 0.9);
     assert_eq!(s.tile_size, 180);
     assert_eq!(s.passes, 3);
@@ -93,6 +96,10 @@ fn defaults_capture_the_desired_configuration() {
     assert_eq!(s.mutation_rate, 5);
     assert_eq!(s.mutation_type, "continuous");
     assert_eq!(s.exclude, vec!["+".to_string()]);
+    assert_eq!(s.sinusoidal_amplitude, 0.25);
+    assert_eq!(s.perlin_octaves, 4);
+    assert_eq!(s.perlin_amplitude, 0.5);
+    assert_eq!(s.perlin_scale, 1.0);
     assert_eq!(s.gui.size, Some([376.0, 852.0]));
 
     // The resolved render Config matches too.
@@ -185,7 +192,7 @@ fn show_settings_on_bg_click_and_show_taskbar_icon_default_true_and_round_trip()
 fn sinusoidal_parameters_round_trip_and_default() {
     let s: Settings = toml::from_str("mapping = \"sinusoidal\"\n").unwrap();
     assert_eq!(s.mapping, Mapping::Sinusoidal);
-    assert_eq!(s.sinusoidal_amplitude, 0.5);
+    assert_eq!(s.sinusoidal_amplitude, 0.25);
     assert_eq!(s.sinusoidal_scale, 1.0);
     assert_eq!(s.sinusoidal_angle, 0.0);
 
@@ -194,7 +201,7 @@ fn sinusoidal_parameters_round_trip_and_default() {
     assert_eq!(s.sinusoidal_angle, 0.0);
 
     let mut s = Settings::default();
-    s.sinusoidal_amplitude = -0.35;
+    s.sinusoidal_amplitude = -0.2;
     s.sinusoidal_scale = 2.5;
     s.sinusoidal_angle = 135.0;
     let text = toml::to_string_pretty(&s).unwrap();
@@ -205,7 +212,48 @@ fn sinusoidal_parameters_round_trip_and_default() {
             back.sinusoidal_scale,
             back.sinusoidal_angle
         ),
-        (-0.35, 2.5, 135.0)
+        (-0.2, 2.5, 135.0)
+    );
+}
+
+#[test]
+fn sinusoidal_amplitude_is_limited_to_a_quarter() {
+    // Loading clamps the sinusoidal amplitude to ±0.25.
+    let s = Settings::from_toml_str("sinusoidal_amplitude = 0.5\n").unwrap();
+    assert_eq!(s.sinusoidal_amplitude, 0.25);
+    let s = Settings::from_toml_str("sinusoidal_amplitude = -0.9\n").unwrap();
+    assert_eq!(s.sinusoidal_amplitude, -0.25);
+    // to_config clamps as well.
+    let mut s = Settings::default();
+    s.sinusoidal_amplitude = 0.9;
+    assert_eq!(s.to_config().unwrap().sinusoidal_amplitude, 0.25);
+    s.sinusoidal_amplitude = -0.9;
+    assert_eq!(s.to_config().unwrap().sinusoidal_amplitude, -0.25);
+}
+
+#[test]
+fn perlin_parameters_round_trip_and_default() {
+    let s: Settings = toml::from_str("mapping = \"perlin-displacement\"\n").unwrap();
+    assert_eq!(s.mapping, Mapping::PerlinDisplacement);
+    assert_eq!(s.perlin_octaves, 4);
+    assert_eq!(s.perlin_amplitude, 0.5);
+    assert_eq!(s.perlin_scale, 1.0);
+
+    let mut s = Settings::default();
+    s.mapping = Mapping::PerlinDisplacement;
+    s.perlin_octaves = 6;
+    s.perlin_amplitude = -0.4;
+    s.perlin_scale = 3.5;
+    let text = toml::to_string_pretty(&s).unwrap();
+    let back: Settings = toml::from_str(&text).unwrap();
+    assert_eq!(back.mapping, Mapping::PerlinDisplacement);
+    assert_eq!(
+        (
+            back.perlin_octaves,
+            back.perlin_amplitude,
+            back.perlin_scale
+        ),
+        (6, -0.4, 3.5)
     );
 }
 

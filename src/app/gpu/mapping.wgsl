@@ -20,14 +20,78 @@ struct Params {
     sinusoidal_scale: f32,
     sinusoidal_angle: f32,
     mapping: u32,
+    perlin_octaves: u32,
+    perlin_amplitude: f32,
+    perlin_scale: f32,
+    _padding: f32,
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var source_tex: texture_2d<f32>;
 @group(0) @binding(2) var source_sampler: sampler;
 @group(0) @binding(3) var<storage, read> gravity_rho: array<f32>;
+@group(0) @binding(4) var<storage, read> perlin_perm: array<u32>;
 
 const MAX_R: f32 = 0.999;
+
+fn perlin_fade(t: f32) -> f32 {
+    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
+fn perlin_grad(hash: u32, x: f32, y: f32) -> f32 {
+    switch hash & 7u {
+        case 0u: { return x; }
+        case 1u: { return -x; }
+        case 2u: { return y; }
+        case 3u: { return -y; }
+        case 4u: { return 0.70710678 * (x + y); }
+        case 5u: { return 0.70710678 * (-x + y); }
+        case 6u: { return 0.70710678 * (x - y); }
+        default: { return 0.70710678 * (-x - y); }
+    }
+}
+
+// Permutation lookup: `offset` is 0 for the x-displacement table and 512 for
+// the y-displacement table (each 512 entries, values 0..=255).
+fn perlin_hash(x: i32, y: i32, offset: u32) -> u32 {
+    let xi = u32(x & 255);
+    let yi = u32(y & 255);
+    let px = perlin_perm[offset + xi];
+    return perlin_perm[offset + px + yi];
+}
+
+fn perlin2(x: f32, y: f32, offset: u32) -> f32 {
+    let x0 = floor(x);
+    let y0 = floor(y);
+    let xf = x - x0;
+    let yf = y - y0;
+    let xi = i32(x0);
+    let yi = i32(y0);
+    let u = perlin_fade(xf);
+    let v = perlin_fade(yf);
+    let n00 = perlin_grad(perlin_hash(xi, yi, offset), xf, yf);
+    let n10 = perlin_grad(perlin_hash(xi + 1, yi, offset), xf - 1.0, yf);
+    let n01 = perlin_grad(perlin_hash(xi, yi + 1, offset), xf, yf - 1.0);
+    let n11 = perlin_grad(perlin_hash(xi + 1, yi + 1, offset), xf - 1.0, yf - 1.0);
+    let a = mix(n00, n10, u);
+    let b = mix(n01, n11, u);
+    return mix(a, b, v);
+}
+
+fn perlin_fbm(pos: vec2<f32>, offset: u32, octaves: u32) -> f32 {
+    var sum = 0.0;
+    var norm = 0.0;
+    var freq = 1.0;
+    var amp = 1.0;
+    let n = clamp(octaves, 1u, 8u);
+    for (var i = 0u; i < n; i = i + 1u) {
+        sum = sum + amp * perlin2(pos.x * freq, pos.y * freq, offset);
+        norm = norm + amp;
+        amp = amp * 0.5;
+        freq = freq * 2.0;
+    }
+    return sum / norm;
+}
 
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -87,6 +151,14 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             let d = abs(u);
             let f = 1.0 + params.sinusoidal_amplitude * sin((d / params.base) * params.sinusoidal_scale);
             src = center_src + delta * f;
+        }
+        // Perlin displacement: independent x and y Perlin noise fields.
+        case 5u: {
+            let sample = (delta / params.base) * params.perlin_scale;
+            let nx = perlin_fbm(sample, 0u, params.perlin_octaves);
+            let ny = perlin_fbm(sample, 512u, params.perlin_octaves);
+            let displacement = vec2<f32>(nx, ny) * params.perlin_amplitude * params.base;
+            src = center_src + delta + displacement;
         }
         // Linear.
         default: {

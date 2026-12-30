@@ -136,7 +136,7 @@ pub struct Settings {
     /// Gravity mapping: swirl angle at the well centre (radians).
     #[serde(default = "default_gravity_swirl")]
     pub gravity_swirl: f64,
-    /// Sinusoidal mapping: amplitude of the coordinate scaling (-1..=1).
+    /// Sinusoidal mapping: amplitude of the coordinate scaling (-0.25..=0.25).
     #[serde(default = "default_sinusoidal_amplitude")]
     pub sinusoidal_amplitude: f64,
     /// Sinusoidal mapping: angular scale k (radians per largest tile).
@@ -145,6 +145,15 @@ pub struct Settings {
     /// Sinusoidal-angle mapping: direction in degrees (0 = X axis, 90 = Y axis).
     #[serde(default = "default_sinusoidal_angle")]
     pub sinusoidal_angle: f64,
+    /// Perlin-displacement mapping: number of noise octaves (1..=8).
+    #[serde(default = "default_perlin_octaves")]
+    pub perlin_octaves: usize,
+    /// Perlin-displacement mapping: displacement amplitude in largest-tile widths.
+    #[serde(default = "default_perlin_amplitude")]
+    pub perlin_amplitude: f64,
+    /// Perlin-displacement mapping: noise scale (noise cells per largest tile).
+    #[serde(default = "default_perlin_scale")]
+    pub perlin_scale: f64,
     #[serde(default = "default_probability")]
     pub probability: f64,
     #[serde(default = "default_tile_size")]
@@ -193,7 +202,7 @@ pub struct Settings {
     #[serde(default)]
     pub accordions: HashMap<String, bool>,
     /// Config schema version, used to migrate older config files (see
-    /// [`Settings::migrate`]).
+    /// `Settings::migrate`).
     #[serde(default)]
     pub config_version: u32,
 }
@@ -255,6 +264,15 @@ fn default_sinusoidal_scale() -> f64 {
 fn default_sinusoidal_angle() -> f64 {
     truchet::config::DEFAULT_SINUSOIDAL_ANGLE
 }
+fn default_perlin_octaves() -> usize {
+    truchet::config::DEFAULT_PERLIN_OCTAVES
+}
+fn default_perlin_amplitude() -> f64 {
+    truchet::config::DEFAULT_PERLIN_AMPLITUDE
+}
+fn default_perlin_scale() -> f64 {
+    truchet::config::DEFAULT_PERLIN_SCALE
+}
 
 /// Parse a duration like `30s`, `500ms`, `2m` (or a bare number of seconds)
 /// into seconds.
@@ -292,6 +310,9 @@ impl Default for Settings {
             sinusoidal_amplitude: default_sinusoidal_amplitude(),
             sinusoidal_scale: default_sinusoidal_scale(),
             sinusoidal_angle: default_sinusoidal_angle(),
+            perlin_octaves: default_perlin_octaves(),
+            perlin_amplitude: default_perlin_amplitude(),
+            perlin_scale: default_perlin_scale(),
             probability: default_probability(),
             tile_size: default_tile_size(),
             passes: default_passes(),
@@ -325,7 +346,7 @@ pub fn config_path() -> Option<PathBuf> {
 }
 
 impl Settings {
-    /// Current config schema version (see [`Settings::migrate`]).
+    /// Current config schema version (see `Settings::migrate`).
     pub const CURRENT_VERSION: u32 = 1;
 
     /// Upgrade a deserialized config in memory. Version 1 added the blank
@@ -339,7 +360,7 @@ impl Settings {
             }
             self.config_version = 1;
         }
-        self.clamp_rates();
+        self.clamp_values();
         self
     }
 
@@ -349,6 +370,16 @@ impl Settings {
         self.rotation_rate = self.rotation_rate.min(MAX_ANIMATION_RATE);
         self.resorption_rate = self.resorption_rate.min(MAX_ANIMATION_RATE);
         self.mutation_rate = self.mutation_rate.min(MAX_ANIMATION_RATE);
+    }
+
+    /// Clamp all values with hard limits: animation rates and the sinusoidal
+    /// amplitude (limited to `MIN/MAX_SINUSOIDAL_AMPLITUDE`, i.e. ±0.25).
+    pub fn clamp_values(&mut self) {
+        self.clamp_rates();
+        self.sinusoidal_amplitude = self.sinusoidal_amplitude.clamp(
+            truchet::config::MIN_SINUSOIDAL_AMPLITUDE,
+            truchet::config::MAX_SINUSOIDAL_AMPLITUDE,
+        );
     }
 
     /// Load from disk, falling back to defaults if missing or unreadable.
@@ -382,7 +413,7 @@ impl Settings {
         std::fs::create_dir_all(&dir)?;
         let path = dir.join("config.toml");
         let mut clamped = self.clone();
-        clamped.clamp_rates();
+        clamped.clamp_values();
         let text = toml::to_string_pretty(&clamped)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let tmp = dir.join(".config.toml.tmp");
@@ -395,7 +426,7 @@ impl Settings {
     /// the Settings GUI over D-Bus).
     pub fn to_toml_string(&self) -> Result<String, String> {
         let mut clamped = self.clone();
-        clamped.clamp_rates();
+        clamped.clamp_values();
         toml::to_string_pretty(&clamped).map_err(|e| e.to_string())
     }
 
@@ -465,9 +496,28 @@ impl Settings {
             gravity_radius: self.gravity_radius,
             gravity_depth: self.gravity_depth,
             gravity_swirl: self.gravity_swirl,
-            sinusoidal_amplitude: self.sinusoidal_amplitude,
+            sinusoidal_amplitude: self.sinusoidal_amplitude.clamp(
+                truchet::config::MIN_SINUSOIDAL_AMPLITUDE,
+                truchet::config::MAX_SINUSOIDAL_AMPLITUDE,
+            ),
             sinusoidal_scale: self.sinusoidal_scale,
             sinusoidal_angle: self.sinusoidal_angle,
+            perlin_octaves: self.perlin_octaves.clamp(
+                truchet::config::MIN_PERLIN_OCTAVES,
+                truchet::config::MAX_PERLIN_OCTAVES,
+            ),
+            perlin_amplitude: self
+                .perlin_amplitude
+                .clamp(
+                    truchet::config::MIN_PERLIN_AMPLITUDE,
+                    truchet::config::MAX_PERLIN_AMPLITUDE,
+                ),
+            perlin_scale: self
+                .perlin_scale
+                .clamp(
+                    truchet::config::MIN_PERLIN_SCALE,
+                    truchet::config::MAX_PERLIN_SCALE,
+                ),
         })
     }
 }

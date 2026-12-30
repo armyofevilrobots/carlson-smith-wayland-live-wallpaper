@@ -1,8 +1,10 @@
-//! Screen warps for the pattern: the sampling LUT, the hyperbolic, gravity-well
-//! and sinusoidal coordinate maps, the box-filtered mip chain and the
-//! per-pixel warp pass.
+//! Screen warps for the pattern: the sampling LUT, the hyperbolic, gravity-well,
+//! sinusoidal and Perlin-displacement coordinate maps, the box-filtered mip
+//! chain and the per-pixel warp pass.
 
-use crate::config::{Config, Mapping};
+use crate::config::{
+    Config, Mapping, MAX_SINUSOIDAL_AMPLITUDE, MIN_SINUSOIDAL_AMPLITUDE,
+};
 
 /// How often animation updates may refresh the warp. The warp touches the
 /// whole canvas, so it is throttled rather than done per tick; this caps its
@@ -28,6 +30,9 @@ pub(crate) const WARP_MIN_INTERVAL: std::time::Duration = std::time::Duration::f
 ///
 /// Sinusoidal-angle: the same scaling, but with the distance measured along a
 /// single direction (see [`SinusoidalProfile::with_angle`]).
+///
+/// Perlin-displacement: two independent Perlin noise fields displace the
+/// coordinates (see [`PerlinProfile`]).
 pub(crate) struct WarpLut {
     pub(crate) step: usize,
     pub(crate) cols: usize,
@@ -71,6 +76,12 @@ impl WarpLut {
                 cfg.base,
             ),
         };
+        let perlin = PerlinProfile::new(
+            cfg.perlin_octaves,
+            cfg.perlin_amplitude,
+            cfg.perlin_scale,
+            cfg.base,
+        );
 
         let mut sx = Vec::with_capacity(cols * rows);
         let mut sy = Vec::with_capacity(cols * rows);
@@ -85,6 +96,7 @@ impl WarpLut {
                     Mapping::Sinusoidal | Mapping::SinusoidalAngle => {
                         sinusoidal.source(x, y, cx, cy, period)
                     }
+                    Mapping::PerlinDisplacement => perlin.source(x, y, cx, cy, period),
                     // Linear never builds a LUT; keep it the identity.
                     Mapping::Linear => (x, y, 0.0),
                 };
@@ -301,7 +313,7 @@ impl SinusoidalProfile {
     /// Radial (`sinusoidal`) profile.
     pub(crate) fn new(amplitude: f64, scale: f64, base: usize) -> Self {
         Self {
-            amplitude: amplitude.clamp(-1.0, 1.0),
+            amplitude: amplitude.clamp(MIN_SINUSOIDAL_AMPLITUDE, MAX_SINUSOIDAL_AMPLITUDE),
             scale: scale.clamp(0.0, 100.0),
             base: base.max(1) as f64,
             angle: None,
@@ -392,6 +404,202 @@ impl SinusoidalProfile {
         (
             period.0 as f64 / 2.0 + dx * f,
             period.1 as f64 / 2.0 + dy * f,
+            level,
+        )
+    }
+}
+
+/// Seed for the x-displacement Perlin noise field.
+pub const PERLIN_SEED_X: u64 = 0x1357_9BDF_2468_ACE0;
+/// Seed for the y-displacement Perlin noise field.
+pub const PERLIN_SEED_Y: u64 = 0x0FED_CBA9_8765_4321;
+
+/// Eight gradient directions shared by the CPU and WGSL Perlin noise.
+const PERLIN_GRADIENTS: [(f64, f64); 8] = [
+    (1.0, 0.0),
+    (-1.0, 0.0),
+    (0.0, 1.0),
+    (0.0, -1.0),
+    (0.707_106_78, 0.707_106_78),
+    (-0.707_106_78, 0.707_106_78),
+    (0.707_106_78, -0.707_106_78),
+    (-0.707_106_78, -0.707_106_78),
+];
+
+/// Build a 512-entry permutation table from a seed.
+fn perlin_permutation(seed: u64) -> [u8; 512] {
+    let mut rng = crate::rng::Rng::new(seed);
+    let mut p: [u8; 256] = std::array::from_fn(|i| i as u8);
+    for i in (1..256).rev() {
+        let j = (rng.next_u64() as usize) % (i + 1);
+        p.swap(i, j);
+    }
+    let mut table = [0u8; 512];
+    for i in 0..512 {
+        table[i] = p[i & 255];
+    }
+    table
+}
+
+/// The two Perlin permutation tables: x displacement first, y displacement
+/// second. They use different seeds and are otherwise identical.
+pub fn perlin_tables() -> ([u8; 512], [u8; 512]) {
+    (
+        perlin_permutation(PERLIN_SEED_X),
+        perlin_permutation(PERLIN_SEED_Y),
+    )
+}
+
+fn perlin_fade(t: f64) -> f64 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+fn perlin_grad(hash: u8, x: f64, y: f64) -> f64 {
+    let g = PERLIN_GRADIENTS[(hash & 7) as usize];
+    g.0 * x + g.1 * y
+}
+
+fn perlin_hash(x: i32, y: i32, perm: &[u8; 512]) -> u8 {
+    let xi = (x & 255) as usize;
+    let yi = (y & 255) as usize;
+    perm[perm[xi] as usize + yi]
+}
+
+/// Classic 2D Perlin gradient noise in roughly [-1, 1].
+pub fn perlin2(x: f64, y: f64, perm: &[u8; 512]) -> f64 {
+    let x0 = x.floor();
+    let y0 = y.floor();
+    let xf = x - x0;
+    let yf = y - y0;
+    let xi = x0 as i32;
+    let yi = y0 as i32;
+    let u = perlin_fade(xf);
+    let v = perlin_fade(yf);
+    let h00 = perlin_hash(xi, yi, perm);
+    let h10 = perlin_hash(xi + 1, yi, perm);
+    let h01 = perlin_hash(xi, yi + 1, perm);
+    let h11 = perlin_hash(xi + 1, yi + 1, perm);
+    let n00 = perlin_grad(h00, xf, yf);
+    let n10 = perlin_grad(h10, xf - 1.0, yf);
+    let n01 = perlin_grad(h01, xf, yf - 1.0);
+    let n11 = perlin_grad(h11, xf - 1.0, yf - 1.0);
+    let a = n00 + (n10 - n00) * u;
+    let b = n01 + (n11 - n01) * u;
+    a + (b - a) * v
+}
+
+/// Fractal Brownian motion over `octaves` octaves of [`perlin2`], normalised
+/// by the sum of the octave amplitudes.
+pub fn perlin_fbm(x: f64, y: f64, perm: &[u8; 512], octaves: usize) -> f64 {
+    let mut sum = 0.0;
+    let mut norm = 0.0;
+    let mut freq = 1.0;
+    let mut amp = 1.0;
+    for _ in 0..octaves {
+        sum += amp * perlin2(x * freq, y * freq, perm);
+        norm += amp;
+        amp *= 0.5;
+        freq *= 2.0;
+    }
+    if norm > 0.0 {
+        sum / norm
+    } else {
+        0.0
+    }
+}
+
+/// Perlin-noise displacement profile for `Mapping::PerlinDisplacement`.
+///
+/// The noise is sampled at `((p - screen_centre) / base) * scale`, i.e. in
+/// largest-tile units multiplied by `scale` (so `scale = 1` means one noise
+/// lattice cell per tile). The x and y displacement fields use the same
+/// parameters but different seeds ([`PERLIN_SEED_X`], [`PERLIN_SEED_Y`]).
+///
+/// The displacement (in output pixels) is `amplitude * base * (fbm_x, fbm_y)`,
+/// where the fBm is normalised by the sum of its octave amplitudes. Source
+/// coordinates are `period/2 + (p - screen_centre) + displacement`.
+#[derive(Clone)]
+pub struct PerlinProfile {
+    /// Number of fBm octaves (`MIN_PERLIN_OCTAVES..=MAX_PERLIN_OCTAVES`).
+    pub octaves: usize,
+    /// Displacement amplitude in largest-tile widths.
+    pub amplitude: f64,
+    /// Noise scale in noise cells per largest tile.
+    pub scale: f64,
+    /// Largest tile size in pixels.
+    pub base: f64,
+    perm_x: [u8; 512],
+    perm_y: [u8; 512],
+}
+
+impl PerlinProfile {
+    pub fn new(octaves: usize, amplitude: f64, scale: f64, base: usize) -> Self {
+        let (perm_x, perm_y) = perlin_tables();
+        Self {
+            octaves: octaves.clamp(
+                crate::config::MIN_PERLIN_OCTAVES,
+                crate::config::MAX_PERLIN_OCTAVES,
+            ),
+            amplitude: amplitude.clamp(
+                crate::config::MIN_PERLIN_AMPLITUDE,
+                crate::config::MAX_PERLIN_AMPLITUDE,
+            ),
+            scale: scale.clamp(
+                crate::config::MIN_PERLIN_SCALE,
+                crate::config::MAX_PERLIN_SCALE,
+            ),
+            base: base.max(1) as f64,
+            perm_x,
+            perm_y,
+        }
+    }
+
+    /// The two permutation tables (x displacement, y displacement).
+    pub fn tables(&self) -> (&[u8; 512], &[u8; 512]) {
+        (&self.perm_x, &self.perm_y)
+    }
+
+    /// Displacement in output pixels at `(x, y)`.
+    pub fn displacement(&self, x: f64, y: f64, cx: f64, cy: f64) -> (f64, f64) {
+        let nx = ((x - cx) / self.base) * self.scale;
+        let ny = ((y - cy) / self.base) * self.scale;
+        let dx = perlin_fbm(nx, ny, &self.perm_x, self.octaves);
+        let dy = perlin_fbm(nx, ny, &self.perm_y, self.octaves);
+        let amp = self.amplitude * self.base;
+        (dx * amp, dy * amp)
+    }
+
+    /// Map an output pixel to source coordinates.
+    ///
+    /// Returns `(source_x, source_y, mip_level)`. The mip level comes from the
+    /// largest singular value of the displacement Jacobian, estimated with
+    /// finite differences (the GPU uses the sampling derivatives instead).
+    pub(crate) fn source(
+        &self,
+        x: f64,
+        y: f64,
+        cx: f64,
+        cy: f64,
+        period: (usize, usize),
+    ) -> (f64, f64, f32) {
+        let dx = x - cx;
+        let dy = y - cy;
+        let (ox, oy) = self.displacement(x, y, cx, cy);
+        let h = 1.0;
+        let (oxx, oyx) = self.displacement(x + h, y, cx, cy);
+        let (oxy, oyy) = self.displacement(x, y + h, cx, cy);
+        let a = 1.0 + (oxx - ox) / h;
+        let b = (oxy - ox) / h;
+        let c = (oyx - oy) / h;
+        let d = 1.0 + (oyy - oy) / h;
+        let trace = a * a + b * b + c * c + d * d;
+        let det = a * d - b * c;
+        let disc = (trace * trace - 4.0 * det * det).max(0.0);
+        let lambda = 0.5 * (trace + disc.sqrt());
+        let level = lambda.max(1.0).sqrt().log2() as f32;
+        (
+            period.0 as f64 / 2.0 + dx + ox,
+            period.1 as f64 / 2.0 + dy + oy,
             level,
         )
     }

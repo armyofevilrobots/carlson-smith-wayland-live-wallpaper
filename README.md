@@ -7,13 +7,14 @@ Animated wallpaper for Wayland/Niri/etc. Displays Carlson-Smith truchets with a 
 ## Mappings
 Choose with `--mapping` (or the Mapping dropdown in the Settings GUI). The same pattern under each screen mapping:
 
-<a href="media/mapping-linear.gif?raw=1"><img src="media/mapping-linear.gif" alt="Linear" width="256"></a> <a href="media/mapping-hyperbolic.gif?raw=1"><img src="media/mapping-hyperbolic.gif" alt="Hyperbolic" width="256"></a> <a href="media/mapping-gravity.gif?raw=1"><img src="media/mapping-gravity.gif" alt="Gravity" width="256"></a> <a href="media/mapping-sinusoidal.gif?raw=1"><img src="media/mapping-sinusoidal.gif" alt="Sinusoidal" width="256"></a> <a href="media/mapping-sinusoidal-angle.gif?raw=1"><img src="media/mapping-sinusoidal-angle.gif" alt="Sinusoidal-angle (45°)" width="256"></a>
+<a href="media/mapping-linear.gif?raw=1"><img src="media/mapping-linear.gif" alt="Linear" width="256"></a> <a href="media/mapping-hyperbolic.gif?raw=1"><img src="media/mapping-hyperbolic.gif" alt="Hyperbolic" width="256"></a> <a href="media/mapping-gravity.gif?raw=1"><img src="media/mapping-gravity.gif" alt="Gravity" width="256"></a> <a href="media/mapping-sinusoidal.gif?raw=1"><img src="media/mapping-sinusoidal.gif" alt="Sinusoidal" width="256"></a> <a href="media/mapping-sinusoidal-angle.gif?raw=1"><img src="media/mapping-sinusoidal-angle.gif" alt="Sinusoidal-angle (45°)" width="256"></a> <a href="media/mapping-perlin-displacement.gif?raw=1"><img src="media/mapping-perlin-displacement.gif" alt="Perlin-displacement" width="256"></a>
 
 - **Linear** (default) — straight Euclidean tiling.
 - **Hyperbolic** — conformal hyperbolic warp; cells shrink toward two opposite ideal points, like hyperbolic graph paper in the Poincaré disk.
 - **Gravity** — gravity-well warp; the pattern is stretched along the surface of a `1/R` potential funnel and wound around it by an orbital swirl (`--gravity-radius`, `--gravity-depth`, `--gravity-swirl`).
-- **Sinusoidal** — radial ripple; coordinates are scaled about the screen centre by `1 + amplitude · sin(distance in tiles · scale)` (`--sinusoidal-amplitude`, `--sinusoidal-scale`).
+- **Sinusoidal** — radial ripple; coordinates are scaled about the screen centre by `1 + amplitude · sin(distance in tiles · scale)` (`--sinusoidal-amplitude`, limited to ±0.25; `--sinusoidal-scale`).
 - **Sinusoidal-angle** — one-dimensional ripple along `--sinusoidal-angle` degrees (0° = X axis, 90° = Y axis; the preview uses 45°), otherwise the same as Sinusoidal.
+- **Perlin-displacement** — smooth wavy displacement by two independent Perlin noise fields (one for x, one for y with different seeds), configured with `--perlin-octaves`, `--perlin-amplitude` and `--perlin-scale`.
 
 ## Available Themes
 #### Yes, there are a lot. I'm sorry for your scroll finger. It's a long trip to the install docs.
@@ -77,14 +78,15 @@ Options:
           [default: 1080]
 
       --mapping <MAPPING>
-          How the pattern is mapped onto the screen: linear, hyperbolic, gravity, sinusoidal or sinusoidal-angle
+          How the pattern is mapped onto the screen: linear, hyperbolic, gravity, sinusoidal, sinusoidal-angle or perlin-displacement
 
           Possible values:
-          - linear:           Straight Euclidean tiling (default)
-          - hyperbolic:       Conformal hyperbolic warp: cells shrink toward two opposite ideal points, like hyperbolic graph paper in the Poincare disk
-          - gravity:          Gravity-well warp: the pattern is stretched along the surface of a 1/R potential funnel and wound around it by an orbital swirl
-          - sinusoidal:       Sinusoidal radial ripple: coordinates are scaled about the screen centre by `1 + amplitude * sin(distance in tiles * scale)`
-          - sinusoidal-angle: One-dimensional sinusoidal ripple: like `Sinusoidal`, but the distance is measured along the direction given by `sinusoidal_angle` (0 degrees = X axis, 90 degrees = Y axis) instead of radially
+          - linear:              Straight Euclidean tiling (default)
+          - hyperbolic:          Conformal hyperbolic warp: cells shrink toward two opposite ideal points, like hyperbolic graph paper in the Poincare disk
+          - gravity:             Gravity-well warp: the pattern is stretched along the surface of a 1/R potential funnel and wound around it by an orbital swirl
+          - sinusoidal:          Sinusoidal radial ripple: coordinates are scaled about the screen centre by `1 + amplitude * sin(distance in tiles * scale)`
+          - sinusoidal-angle:    One-dimensional sinusoidal ripple: like `Sinusoidal`, but the distance is measured along the direction given by `sinusoidal_angle` (0 degrees = X axis, 90 degrees = Y axis) instead of radially
+          - perlin-displacement: Perlin-noise displacement: coordinates are displaced by two independent Perlin noise fields (one for x, one for y) with different seeds
           
           [default: linear]
 
@@ -104,9 +106,9 @@ Options:
           [default: 1.2]
 
       --sinusoidal-amplitude <SINUSOIDAL_AMPLITUDE>
-          Sinusoidal mapping: amplitude of the coordinate scaling (-1.0 to 1.0)
+          Sinusoidal mapping: amplitude of the coordinate scaling (-0.25 to 0.25)
           
-          [default: 0.5]
+          [default: 0.25]
 
       --sinusoidal-scale <SINUSOIDAL_SCALE>
           Sinusoidal mapping: angular scale k (radians per largest tile)
@@ -117,6 +119,21 @@ Options:
           Sinusoidal-angle mapping: direction in degrees (0 = X axis, 90 = Y axis)
           
           [default: 0]
+
+      --perlin-octaves <PERLIN_OCTAVES>
+          Perlin-displacement mapping: number of noise octaves (1-8)
+          
+          [default: 4]
+
+      --perlin-amplitude <PERLIN_AMPLITUDE>
+          Perlin-displacement mapping: displacement amplitude in largest-tile widths (-1.0 to 1.0)
+          
+          [default: 0.5]
+
+      --perlin-scale <PERLIN_SCALE>
+          Perlin-displacement mapping: noise scale (noise cells per largest tile, 0.01-8.0)
+          
+          [default: 1]
 
       --subdivision-strategy <SUBDIVISION_STRATEGY>
           Subdivision strategy controlling how the subdivision probability varies across the screen: uniform (none), horizontal (left/right), radial (radius/radius-inv) or mirrored quadrants (symmetric-in/symmetric-out)

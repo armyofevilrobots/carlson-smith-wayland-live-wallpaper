@@ -65,7 +65,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   Modules: `config` (`Config`, `Mapping`, `SubdivisionStrategy`, defaults, `subdivision_factor`), `motifs` (the 15
   Figure 7 matchings plus the blank `0`, names/groups, arc geometry and `tile_polygons`), `rng` (`Rng`, `MotifPicker`),
   `raster` (`Rect`, `Clip`, scanline `fill`, downsampling, shm conversion), `tiles` (`TileState`, mirror flags,
-  `draw_tile*`), `warp` (`WarpLut`, hyperbolic/gravity/sinusoidal maps, `WarpMips`, `warp_image`), `pattern` (`Pattern`),
+  `draw_tile*`), `warp` (`WarpLut`, hyperbolic/gravity/sinusoidal/Perlin maps, `WarpMips`, `warp_image`), `pattern` (`Pattern`),
   `media` (`render_with`, `tile_shm`, `render_mosaic`, `sheet`) and `tests/` grouped by module.
   `carlson_wallpaper::truchet::*` still resolves through the re-export, and `carlson_wallpaper::settings`
   re-exports `Config`/`Mapping`/`SubdivisionStrategy`/`CARLSON_MOTIF*` for compatibility.
@@ -93,7 +93,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   is built with `Mapping::Linear` (tile source only) and uploaded as a `Rgba8Unorm` torus texture at 2x output
   resolution (`Pattern::torus_rgba()` / `torus_rgba_rect(rect)`, GPU mip chain via `mip.wgsl`); the fragment shader
   `mapping.wgsl` computes the source coordinate for every output pixel for all five `Mapping` variants (linear uses
-  `view`; hyperbolic/gravity/sinusoidal/sinusoidal-angle mirror `truchet/src/warp.rs`) and samples the mipmapped
+  `view`; hyperbolic/gravity/sinusoidal/sinusoidal-angle/Perlin mirror `truchet/src/warp.rs`) and samples the mipmapped
   texture with `AddressMode::Repeat`, so mip selection is automatic from coordinate derivatives. Uniform block
   `uniforms::Params` (64 bytes) carries screen size, period, view, base, hyperbolic radius/k, gravity rt/swirl/step,
   sinusoidal amplitude/scale/angle and the mapping discriminant; the 4097-sample gravity arc-length table is a storage
@@ -167,19 +167,32 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   `√(1+C²/r⁴)` outside it), with `C = depth·r_t²`, wound by `Omega(r) = swirl·r_t²/(r²+r_t²)`. rho is a
   4096-sample 1-D table built per warp; theta uses atan2. Mip level = largest singular value of the polar
   Jacobian `[[rho', 0], [rho·Omega', rho/r]]` (the `/r` matters: per pixel, not per radian).
-- Sinusoidal mapping (`--mapping sinusoidal`, config `mapping`; parameters `sinusoidal_amplitude` (-1..=1, default
-  0.5) and `sinusoidal_scale` (k, radians per largest tile, default 1.0)): scales offsets from the screen centre about
+- Sinusoidal mapping (`--mapping sinusoidal`, config `mapping`; parameters `sinusoidal_amplitude`
+  (`MIN/MAX_SINUSOIDAL_AMPLITUDE`, limited to ±0.25, default 0.25) and `sinusoidal_scale` (k, radians per largest
+  tile, default 1.0)): scales offsets from the screen centre about
   the torus centre by `f(r) = 1 + A·sin((r / base)·k)`, where `r` is the pixel distance from the screen centre and
   `base` is the largest tile size (`Config::base`): `source = (period/2) + (p - screen_centre)·f(r)`. Coordinates stay
   unwrapped (wrap at sampling). Mip level from the Jacobian's singular values `|f|` (tangential) and `|f + r·f'|`
-  (radial). Example with base 250, A 0.5, k 1.0 and the screen centre on a tile boundary: factor 1.0 at the centre,
-  1.4987 at the second tile's centre (1.5 tiles out), 1.0706 at the outside edge of the third (3 tiles out).
-  With negative amplitude the magnified/compressed rings swap; amplitude ±1 can collapse a ring to the centre.
+  (radial). Example with base 250, A 0.25, k 1.0 and the screen centre on a tile boundary: factor 1.0 at the centre,
+  1.2494 at the second tile's centre (1.5 tiles out), 1.0353 at the outside edge of the third (3 tiles out).
+  With negative amplitude the magnified/compressed rings swap. The amplitude is clamped in `SinusoidalProfile`, in
+  `Settings::clamp_values`/`to_config`, in `uniforms::MappingUniforms`, and rejected by the CLI above ±0.25.
 - Sinusoidal-angle mapping (`--mapping sinusoidal-angle`, config key `mapping`, parameter `sinusoidal_angle` in degrees,
   default 0.0, GUI slider "Angle" 0-360): the same profile and coordinate scaling as `sinusoidal`, but the distance is
   the 1-D absolute projection `d = |(p - centre)·(cos θ, sin θ)|` (0° = X distance, 90° = Y distance, etc.) instead of
   the radial `hypot(dx, dy)`, producing parallel bands. Mip level uses the largest singular value of the general
   Jacobian `J = f I + f'·p·gᵀ` (via `JᵀJ`; for the radial case this is symmetric with eigenvalues `f` and `f + r·f'`).
+- Perlin-displacement mapping (`--mapping perlin-displacement`, config `mapping`; parameters `perlin_octaves`
+  (1..=8, default 4), `perlin_amplitude` (largest-tile widths, -1..=1, default 0.5) and `perlin_scale`
+  (noise cells per largest tile, 0.01..=8.0, default 1.0)): two independent 2D Perlin noise fields displace
+  coordinates: `sample = ((p - screen_centre) / base) * scale`, `f = 1 + amplitude_sum` via fBm over
+  `perlin_octaves` (each octave doubles frequency and halves amplitude, normalised by the amplitude sum), then
+  `source = period/2 + (p - screen_centre) + base * amplitude * (fbm_x(sample), fbm_y(sample))`. The x and y fields
+  use the same parameters but different fixed seeds (`PERLIN_SEED_X`, `PERLIN_SEED_Y`); their 512-entry permutation
+  tables are built with the crate `Rng` and uploaded to the shader as one 1024-entry `u32` storage buffer (x table at
+  offset 0, y table at offset 512). CPU implementation: `PerlinProfile::source`/`perlin2`/`perlin_fbm` in
+  `truchet/src/warp.rs`; GPU implementation: `mapping.wgsl` (`perlin2`/`perlin_fbm`, case `5u`). CPU mip level
+  uses a finite-difference Jacobian; GPU uses texture-sampling derivatives.
 - Subdivision strategies `symmetric-in`/`symmetric-out` (`SubdivisionStrategy::is_symmetric`): the tile grid is rounded
   up to an even tile count in each direction and centred on the screen (`Pattern::view`), so the mirror axes run
   through the screen centre. Only the top-left quarter is generated; `mirror_quarter` builds the other three quarters
@@ -229,7 +242,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 ## CLI/config surface (current)
 - Captured defaults (match `Settings::default()` and serde defaults): `theme = "nord-dark"`,
   `subdivision_strategy = "symmetric-out"`, `mapping = "linear"`, `gravity_* = 0.2/3.0/1.2`,
-  `sinusoidal_* = 0.5/1.0/0.0`, `probability = 0.9`, `tile_size = 180`, `passes = 3`,
+  `sinusoidal_* = 0.25/1.0/0.0`, `perlin_* = 4/0.5/1.0`, `probability = 0.9`, `tile_size = 180`, `passes = 3`,
   `rotation/resorption/mutation = 5/3/5` all `continuous`, `exclude = ["+"]`, `debug_tiles = false`,
   `follow_dux_theme = false`, `retry_callback_delay = 30.0`, `show_settings_on_bg_click = true`,
   `show_taskbar_icon = true`, `gui.size = [376.0, 852.0]`. `truchet::Config::default()` matches (`base` 180,
@@ -245,6 +258,9 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   Settings GUI `DragValue` ranges are `0..=50`, and `App` clamps again when reading them (values above 50 burn CPU
   without looking better).
 - `--exclude <LIST>`: comma-separated contact-sheet tile names to omit from the shuffled deck (and their inverses); the captured default is `+`; a leading comma is ignored so `--exclude ,-` excludes only `-`
+- `--perlin-octaves` (1-8), `--perlin-amplitude` (-1..=1), `--perlin-scale` (0.01-8)
+- `--sinusoidal-amplitude` is limited to ±0.25; `--perlin-octaves`/`--perlin-amplitude`/`--perlin-scale` and the
+  sinusoidal amplitude are validated by clap, clamped by `Settings::clamp_values`/`to_config`, and updated live from the config file
 - `--debug-tiles`, `--dump`/`--sheet` (`--width`/`--height` for dump)
 - `--gui-show` / `--gui-hide`: D-Bus client to show/hide the Settings window on a running daemon, then exit
 - `--settings-bin <PATH>`: where the daemon finds the Settings GUI binary (default: sibling of the daemon binary; install both together)

@@ -362,6 +362,25 @@ fn sinusoidal_angle_warp_fills_the_screen() {
 }
 
 #[test]
+fn perlin_warp_fills_the_screen() {
+    use crate::{Mapping, SubdivisionStrategy};
+    for strategy in [SubdivisionStrategy::None, SubdivisionStrategy::SymmetricIn] {
+        let cfg = Config {
+            mapping: Mapping::PerlinDisplacement,
+            subdivision_strategy: strategy,
+            ..Config::default()
+        };
+        let pattern = Pattern::new(320, 240, cfg);
+        let out = pattern.downsample_full();
+        assert_eq!(out.len(), 320 * 240 * 4);
+        assert!(out.chunks_exact(4).all(|px| px[3] == 0xFF));
+        let colors: std::collections::HashSet<[u8; 3]> =
+            out.chunks_exact(4).map(|px| [px[0], px[1], px[2]]).collect();
+        assert!(colors.len() > 2);
+    }
+}
+
+#[test]
 fn sinusoidal_warp_refreshes_after_animation() {
     use crate::Mapping;
     let cfg = Config {

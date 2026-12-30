@@ -59,7 +59,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         debug_tiles: false,
         excluded: BLANK_MOTIF_BIT | (1u16 << motif_index("+").unwrap()),
         mapping,
-        sinusoidal_amplitude: 0.5,
+        sinusoidal_amplitude: 0.25,
         sinusoidal_scale: 1.0,
         sinusoidal_angle: if mapping == Mapping::SinusoidalAngle {
             45.0
