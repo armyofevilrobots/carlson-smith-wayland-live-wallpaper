@@ -34,7 +34,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::settings::{Config, ScheduleType, Settings};
+use crate::settings::{Config, ScheduleType, Settings, MAX_ANIMATION_RATE};
 use smithay_client_toolkit::{
     compositor::CompositorState,
     output::OutputState,
@@ -140,11 +140,11 @@ impl App {
     ) -> Result<Self, String> {
         let retry_delay = Duration::from_secs_f64(settings.retry_callback_delay.max(0.1));
         let cfg = settings.to_config()?;
-        let rate = settings.rotation_rate.min(1000);
+        let rate = settings.rotation_rate.min(MAX_ANIMATION_RATE);
         let rotation_type = settings.rotation_schedule();
-        let resorption_rate = settings.resorption_rate.min(1000);
+        let resorption_rate = settings.resorption_rate.min(MAX_ANIMATION_RATE);
         let resorption_type = settings.resorption_schedule();
-        let mutation_rate = settings.mutation_rate.min(1000);
+        let mutation_rate = settings.mutation_rate.min(MAX_ANIMATION_RATE);
         let mutation_type = settings.mutation_schedule();
         let mut app = Self {
             registry_state,

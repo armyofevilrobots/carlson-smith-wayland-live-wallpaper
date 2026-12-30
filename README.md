@@ -121,22 +121,23 @@ Options:
       --subdivision-strategy <SUBDIVISION_STRATEGY>
           Subdivision strategy controlling how the subdivision probability varies across the screen: uniform (none), horizontal (left/right), radial (radius/radius-inv) or mirrored quadrants (symmetric-in/symmetric-out)
           
-          [default: none]
+          [default: symmetric-out]
           [possible values: none, left, right, radius, radius-inv, symmetric-in, symmetric-out]
 
       --probability <PROBABILITY>
           Base subdivision probability (0.0-1.0), multiplied by the subdivision-strategy factor
           
-          [default: 0.5]
+          [default: 0.9]
 
       --tile-size <TILE_SIZE>
           Size of the largest (level 0) tile in pixels
           
-          [default: 128]
+          [default: 180]
 
       --theme <THEME>
           Color theme (sets default fg/bg colors)
           
+          [default: nord-dark]
           [possible values: nord-dark, nord-light, catppuccin-mocha, catppuccin-macchiato, catppuccin-frappe, catppuccin-latte, gruvbox-dark, gruvbox-light, amoled-black-dark, amoled-black-light, amoled-noir-night-dark, amoled-noir-paper-light, arc-darkest-dark, arc-darkest-light, astral-journey-blackhole-dark, astral-journey-supernova-light, bru-espresso-dark, bru-latte-light, caelus-dark, caelus-light, creamy-schedule-dark, creamy-schedule-light, crimson-voltage-dark, crimson-voltage-light, cyberdream-dark, cyberdream-muted-dark, cyberdream-light, dank-violet-dark, dank-violet-light, darkmatter-dark, darkmatter-light, deep-dark-voltage-dark, deep-dark-voltage-light, deepmono-mono-dark, deepmono-mono-light, deep-sage-dark, deep-sage-light, detroit67-dark, detroit67-light, detroit87-dark, detroit87-light, dracula-dark, dracula-light, everforest-hard-dark, everforest-hard-light, everforest-medium-dark, everforest-medium-light, everforest-soft-dark, everforest-soft-light, flexoki-dark, flexoki-light, gnome-adwaita-dark, gnome-adwaita-light, gruvbox-material-hard-dark, gruvbox-material-hard-light, gruvbox-material-medium-dark, gruvbox-material-medium-light, gruvbox-material-soft-dark, gruvbox-material-soft-light, gruvbox-multi-material-hard-dark, gruvbox-multi-material-medium-dark, gruvbox-multi-material-soft-dark, gruvbox-multi-classic-hard-dark, gruvbox-multi-classic-medium-dark, gruvbox-multi-classic-soft-dark, gruvbox-multi-material-hard-light, gruvbox-multi-material-medium-light, gruvbox-multi-material-soft-light, gruvbox-multi-classic-hard-light, gruvbox-multi-classic-medium-light, gruvbox-multi-classic-soft-light, jozi-city-nights-dark, jozi-city-nights-midnight-dark, jozi-city-nights-morning-light, kanagawa-wave-lotus-dark, kanagawa-wave-lotus-light, milk-outside-a-bag-of-milk-dark, milk-outside-a-bag-of-milk-light, modus-operandi-light, modus-operandi-tinted-light, modus-operandi-deuteranopia-light, modus-operandi-tritanopia-light, modus-vivendi-dark, modus-vivendi-tinted-dark, modus-vivendi-deuteranopia-dark, modus-vivendi-tritanopia-dark, monokai-pro-dark, monokai-pro-classic-dark, monokai-pro-spectrum-dark, monokai-pro-octagon-dark, monokai-pro-ristretto-dark, monokai-pro-machine-dark, monokai-pro-light, monokai-pro-sun-light, neofusion-dark, neofusion-light, okabe-ito-dark, okabe-ito-light, oxeo-dark, oxeo-light, oxeo-deep-dark, oxeo-deep-light, oxocarbon-dark, oxocarbon-light, peace-and-quiet-dark, peace-and-quiet-light, petrichor-dark, petrichor-light, poimandres-m3e-dark, poimandres-m3e-light, poimandres-colorful-dark, poimandres-colorful-light, retrobox-dark, retrobox-light, rose-pine-dark, rose-pine-light, rose-pine-moon-dark, rose-pine-moon-light, rose-pine-dawn-dark, rose-pine-dawn-light, sayafushi-dark, sayafushi-light, solarized-osaka-night-dark, solarized-osaka-night-light, steam-deck-dark, steam-deck-light, synthwave-electric-dark, synthwave-electric-light, teenkoii-dark, teenkoii-light, tokyo-night-dark, tokyo-night-light, tokyonight-dark, tokyonight-dark-light, tokyonight-night-and-moon-dark, tokyonight-night-and-moon-light, tokyonight-storm-dark, tokyonight-storm-light, umbrella-corporation-dark, umbrella-corporation-light, valua-dark, valua-light]
 
       --fg <FG>
@@ -151,54 +152,52 @@ Options:
           [default: 3]
 
       --rotation-rate <ROTATION_RATE>
-          Random tiles to rotate 90 degrees per second (0 = static)
+          Random tiles to rotate 90 degrees per second (0-50; 0 = static)
           
-          [default: 0]
+          [default: 5]
 
       --rotation-type <ROTATION_TYPE>
           How rotations are scheduled: `batch` (all per second at once) or `continuous` (one tile at a time, evenly spaced)
 
           Possible values:
-          - batch:      Apply `*-rate` operations in one batch each second (default)
-          - continuous: Apply one operation at a time, spaced evenly
+          - batch:      Apply `*-rate` operations in one batch each second
+          - continuous: Apply one operation at a time, spaced evenly (default)
           
-          [default: batch]
+          [default: continuous]
 
       --resorption-rate <RESORPTION_RATE>
-          Tiles to resorb per second (subdivide or rejoin; 0 = disabled)
+          Tiles to resorb per second (0-50; subdivide or rejoin; 0 = disabled)
           
-          [default: 0]
+          [default: 3]
 
       --resorption-type <RESORPTION_TYPE>
           How resorption is scheduled: `batch` or `continuous`
 
           Possible values:
-          - batch:      Apply `*-rate` operations in one batch each second (default)
-          - continuous: Apply one operation at a time, spaced evenly
+          - batch:      Apply `*-rate` operations in one batch each second
+          - continuous: Apply one operation at a time, spaced evenly (default)
           
-          [default: batch]
+          [default: continuous]
 
       --mutation-rate <MUTATION_RATE>
-          Tiles to mutate per second: each replaced with a random different motif (0 = disabled). Works like --rotation-rate, but swaps the tile shape instead of rotating it
+          Tiles to mutate per second (0-50; each replaced with a random different motif; 0 = disabled). Works like --rotation-rate, but swaps the tile shape instead of rotating it
           
-          [default: 0]
+          [default: 5]
 
       --mutation-type <MUTATION_TYPE>
           How mutations are scheduled: `batch` (all per second at once) or `continuous` (one tile at a time, evenly spaced)
 
           Possible values:
-          - batch:      Apply `*-rate` operations in one batch each second (default)
-          - continuous: Apply one operation at a time, spaced evenly
+          - batch:      Apply `*-rate` operations in one batch each second
+          - continuous: Apply one operation at a time, spaced evenly (default)
           
-          [default: batch]
+          [default: continuous]
 
       --debug-tiles
-          Draw a 1px red border around tiles that have been rotated
+          Draw a 1px red border around tiles changed by rotation, mutation or resorption
 
       --exclude <EXCLUDE>
-          Comma-separated tile names to exclude from the background (and their inverses).
-          
-          A leading comma is ignored, so `--exclude ,-` excludes only the `-` tile.
+          Comma-separated tile names to exclude from the background (and their inverses). Default: `+`. A leading comma is ignored, so `--exclude ,-` excludes only the `-` tile
 
       --follow-dux-theme
           Follow the theme currently set in DMS/Dux (`~/.config/dms/settings.json`)
@@ -272,11 +271,9 @@ Based on Christopher Carlson's [Multi-Scale Truchet Patterns](https://christophe
 
 ## Tile motifs
 
-The 15 Carlson motifs used by the wallpaper by default, labeled with Carlson's ASCII short names (generated with `--sheet`). These are the names accepted by `--exclude`:
+The 15 Carlson motifs, labeled with Carlson's ASCII short names (generated with `--sheet`), plus the blank `0` motif (drawn as a completely transparent tile). All of these names are accepted by `--exclude`; the default exclusion list is `+`, so the `+` motif is hidden and `0` is available unless you exclude it:
 
 ![Carlson's 15 tile motifs with names](media/contact-sheet.png)
-
-There is also a blank motif named `0` (draws nothing at all — a completely transparent tile). It is excluded by default; remove `0` from the exclude list (in the Settings GUI's "Exclude motifs" accordion, or by passing an explicit `--exclude` list without `0`) to enable it.
 
 ## License
 

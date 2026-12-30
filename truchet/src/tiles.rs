@@ -20,8 +20,9 @@ pub(crate) struct TileState {
     /// Reflection applied after the rotation (see [`MIRROR_X`]/[`MIRROR_Y`]):
     /// non-zero only in the mirrored copies of the top-left quarter.
     pub(crate) mirror: u8,
-    /// Set when rotation-rate animation has rotated this tile.
-    pub(crate) rotated: bool,
+    /// Set when an animation (rotation, mutation or resorption) has changed
+    /// this tile; used by `--debug-tiles` to draw the red border.
+    pub(crate) changed: bool,
 }
 
 impl TileState {
@@ -158,45 +159,78 @@ pub(crate) fn draw_tile_border(
     color: u32,
     clip: Clip,
 ) {
+    draw_tile_border_at(
+        buf,
+        w,
+        h,
+        x0 as isize,
+        y0 as isize,
+        size,
+        color,
+        clip,
+    );
+}
+
+/// Like [`draw_tile_border`], but the tile origin may be outside the canvas
+/// (e.g. a wrapped copy on the torus). Coordinates are in output pixels and
+/// are clipped to both the canvas and `clip`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_tile_border_at(
+    buf: &mut [u32],
+    w: usize,
+    h: usize,
+    x0: isize,
+    y0: isize,
+    size: usize,
+    color: u32,
+    clip: Clip,
+) {
     let cw = w * SS;
     let ch = h * SS;
-    let x_start = x0 * SS;
-    let y_start = y0 * SS;
-    let x_end = ((x0 + size) * SS).min(cw);
-    let y_end = ((y0 + size) * SS).min(ch);
-    if x_start >= x_end || y_start >= y_end {
+    let x_start = x0 * SS as isize;
+    let y_start = y0 * SS as isize;
+    let x_end = x_start + size as isize * SS as isize;
+    let y_end = y_start + size as isize * SS as isize;
+    let clip_x0 = clip.x0 as isize;
+    let clip_y0 = clip.y0 as isize;
+    let clip_x1 = (clip.x1 as isize).min(cw as isize);
+    let clip_y1 = (clip.y1 as isize).min(ch as isize);
+    if x_start >= clip_x1 || y_start >= clip_y1 || x_end <= clip_x0 || y_end <= clip_y0 {
         return;
     }
-    let thickness = SS; // 1 output pixel
-                        // top/bottom
+    let sx = x_start.max(clip_x0).max(0);
+    let ex = x_end.min(clip_x1);
+    if sx >= ex {
+        return;
+    }
+    let thickness = SS as isize; // 1 output pixel
+                                  // top/bottom
     for t in 0..thickness {
         let yt = y_start + t;
         let yb = y_end - 1 - t;
-        if yt < y_end && yt >= clip.y0 && yt < clip.y1 {
-            let sx = x_start.max(clip.x0);
-            let ex = x_end.min(clip.x1);
+        if yt >= 0 && yt < ch as isize && yt >= clip_y0 && yt < clip_y1 {
             for x in sx..ex {
-                buf[yt * cw + x] = color;
+                buf[yt as usize * cw + x as usize] = color;
             }
         }
-        if yb < y_end && yb != yt && yb >= clip.y0 && yb < clip.y1 {
-            let sx = x_start.max(clip.x0);
-            let ex = x_end.min(clip.x1);
+        if yb != yt && yb >= 0 && yb < ch as isize && yb >= clip_y0 && yb < clip_y1 {
             for x in sx..ex {
-                buf[yb * cw + x] = color;
+                buf[yb as usize * cw + x as usize] = color;
             }
         }
     }
     // left/right
-    for y in y_start.max(clip.y0)..y_end.min(clip.y1) {
+    let ys = y_start.max(clip_y0).max(0);
+    let ye = y_end.min(clip_y1);
+    for y in ys..ye {
         for t in 0..thickness {
             let xl = x_start + t;
             let xr = x_end - 1 - t;
-            if xl < x_end && xl >= clip.x0 && xl < clip.x1 {
-                buf[y * cw + xl] = color;
+            if xl >= 0 && xl < cw as isize && xl >= clip_x0 && xl < clip_x1 {
+                buf[y as usize * cw + xl as usize] = color;
             }
-            if xr < x_end && xr != xl && xr >= clip.x0 && xr < clip.x1 {
-                buf[y * cw + xr] = color;
+            if xr != xl && xr >= 0 && xr < cw as isize && xr >= clip_x0 && xr < clip_x1 {
+                buf[y as usize * cw + xr as usize] = color;
             }
         }
     }

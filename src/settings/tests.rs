@@ -33,8 +33,83 @@ fn accordion_state_round_trips_as_its_own_section() {
 fn missing_fields_fall_back_to_defaults() {
     let s: Settings = toml::from_str("probability = 0.2\n").unwrap();
     assert_eq!(s.probability, 0.2);
-    assert_eq!(s.tile_size, 128);
-    assert_eq!(s.subdivision_strategy, "none");
+    assert_eq!(s.tile_size, 180);
+    assert_eq!(s.subdivision_strategy, "symmetric-out");
+    assert_eq!(s.theme.as_deref(), Some("nord-dark"));
+    assert_eq!(s.rotation_rate, 5);
+    assert_eq!(s.resorption_rate, 3);
+    assert_eq!(s.mutation_rate, 5);
+    assert_eq!(s.rotation_type, "continuous");
+    assert_eq!(s.exclude, vec!["+".to_string()]);
+    assert_eq!(s.gui.size, Some([376.0, 852.0]));
+}
+
+/// The captured starting configuration: every user-adjustable option has the
+/// same value in `Settings::default()`, in serde's missing-field defaults, and
+/// (where applicable) in `truchet::Config::default()`.
+#[test]
+fn defaults_capture_the_desired_configuration() {
+    let s = Settings::default();
+    assert_eq!(s.theme.as_deref(), Some("nord-dark"));
+    assert_eq!(s.fg, None);
+    assert_eq!(s.bg, None);
+    assert_eq!(s.subdivision_strategy, "symmetric-out");
+    assert_eq!(s.mapping, Mapping::Linear);
+    assert_eq!(s.gravity_radius, 0.2);
+    assert_eq!(s.gravity_depth, 3.0);
+    assert_eq!(s.gravity_swirl, 1.2);
+    assert_eq!(s.sinusoidal_amplitude, 0.5);
+    assert_eq!(s.sinusoidal_scale, 1.0);
+    assert_eq!(s.sinusoidal_angle, 0.0);
+    assert_eq!(s.probability, 0.9);
+    assert_eq!(s.tile_size, 180);
+    assert_eq!(s.passes, 3);
+    assert_eq!(s.rotation_rate, 5);
+    assert_eq!(s.rotation_type, "continuous");
+    assert_eq!(s.resorption_rate, 3);
+    assert_eq!(s.resorption_type, "continuous");
+    assert_eq!(s.mutation_rate, 5);
+    assert_eq!(s.mutation_type, "continuous");
+    assert_eq!(s.exclude, vec!["+".to_string()]);
+    assert!(!s.debug_tiles);
+    assert!(!s.follow_dux_theme);
+    assert_eq!(s.retry_callback_delay, 30.0);
+    assert!(s.show_settings_on_bg_click);
+    assert!(s.show_taskbar_icon);
+    assert_eq!(s.gui.size, Some([376.0, 852.0]));
+    assert_eq!(s.config_version, Settings::CURRENT_VERSION);
+
+    // Serde defaults for a config with every key missing agree.
+    let s: Settings = toml::from_str("").unwrap();
+    assert_eq!(s.theme.as_deref(), Some("nord-dark"));
+    assert_eq!(s.subdivision_strategy, "symmetric-out");
+    assert_eq!(s.probability, 0.9);
+    assert_eq!(s.tile_size, 180);
+    assert_eq!(s.passes, 3);
+    assert_eq!(s.rotation_rate, 5);
+    assert_eq!(s.rotation_type, "continuous");
+    assert_eq!(s.resorption_rate, 3);
+    assert_eq!(s.resorption_type, "continuous");
+    assert_eq!(s.mutation_rate, 5);
+    assert_eq!(s.mutation_type, "continuous");
+    assert_eq!(s.exclude, vec!["+".to_string()]);
+    assert_eq!(s.gui.size, Some([376.0, 852.0]));
+
+    // The resolved render Config matches too.
+    let cfg = s.to_config().unwrap();
+    assert_eq!(cfg.base, 180);
+    assert_eq!(cfg.passes, 3);
+    assert_eq!(cfg.probability, 0.9);
+    assert_eq!(cfg.subdivision_strategy, SubdivisionStrategy::SymmetricOut);
+    assert_eq!(cfg.mapping, Mapping::Linear);
+    assert_eq!(cfg.excluded, 1u16 << 9); // "+"
+    assert_eq!((cfg.fg, cfg.bg), (0xFF2E3440, 0xFF3B4252));
+
+    let direct = Config::default();
+    assert_eq!(direct.base, 180);
+    assert_eq!(direct.probability, 0.9);
+    assert_eq!(direct.subdivision_strategy, SubdivisionStrategy::SymmetricOut);
+    assert_eq!(direct.excluded, 1u16 << 9);
 }
 
 /// `subdivision_strategy` round-trips, and the old `gradient` key is still
@@ -135,12 +210,42 @@ fn sinusoidal_parameters_round_trip_and_default() {
 }
 
 #[test]
+fn animation_rates_are_limited_to_50_per_second() {
+    assert_eq!(MAX_ANIMATION_RATE, 50);
+    // Deserialized configs clamp all three rates.
+    let s = Settings::from_toml_str(
+        "rotation_rate = 51\nresorption_rate = 999\nmutation_rate = 50\n",
+    )
+    .unwrap();
+    assert_eq!(s.rotation_rate, 50);
+    assert_eq!(s.resorption_rate, 50);
+    assert_eq!(s.mutation_rate, 50);
+
+    // Serializing for the GUI also clamps.
+    let mut s = Settings::default();
+    s.rotation_rate = 100;
+    s.resorption_rate = 51;
+    s.mutation_rate = 52;
+    let text = s.to_toml_string().unwrap();
+    let back: Settings = toml::from_str(&text).unwrap();
+    assert_eq!(
+        (back.rotation_rate, back.resorption_rate, back.mutation_rate),
+        (50, 50, 50)
+    );
+    s.clamp_rates();
+    assert_eq!(
+        (s.rotation_rate, s.resorption_rate, s.mutation_rate),
+        (50, 50, 50)
+    );
+}
+
+#[test]
 fn old_position_fields_are_ignored_gracefully() {
     let s: Settings =
         toml::from_str("[gui]\nlast_output = \"DP-1\"\n\n[gui.positions]\nDP-1 = [1.0, 2.0]\n")
             .unwrap();
     assert_eq!(s.gui.last_output.as_deref(), Some("DP-1"));
-    assert_eq!(s.gui.size, None);
+    assert_eq!(s.gui.size, Some([376.0, 852.0]));
 }
 
 /// The mutation_* keys mean tile-shape replacement again; they are
@@ -156,10 +261,14 @@ fn mutation_keys_map_to_tile_shape_mutation() {
     assert_eq!(s.mutation_rate, 7);
     assert_eq!(s.mutation_type, "batch");
 
-    // Defaults: both animations off.
+    // Defaults: all three animations run continuously at 5/3/5 ops/s.
     let s = Settings::default();
-    assert_eq!(s.resorption_rate, 0);
-    assert_eq!(s.mutation_rate, 0);
+    assert_eq!(s.rotation_rate, 5);
+    assert_eq!(s.resorption_rate, 3);
+    assert_eq!(s.mutation_rate, 5);
+    assert_eq!(s.rotation_type, "continuous");
+    assert_eq!(s.resorption_type, "continuous");
+    assert_eq!(s.mutation_type, "continuous");
 }
 
 #[test]
@@ -183,15 +292,16 @@ fn motif_groups_cover_every_motif_once() {
 }
 
 #[test]
-fn blank_motif_is_excluded_by_default_and_migrated_into_old_configs() {
-    // Defaults: only the blank `0` motif is excluded, and Config agrees.
+fn blank_motif_migration_only_applies_to_old_configs() {
+    // Defaults: `+` is excluded and the blank `0` motif is enabled; Config
+    // agrees.
     let s = Settings::default();
-    assert_eq!(s.exclude, vec![BLANK_MOTIF_NAME.to_string()]);
-    assert_eq!(s.to_config().unwrap().excluded, BLANK_MOTIF_BIT);
-    assert_eq!(Config::default().excluded, BLANK_MOTIF_BIT);
+    assert_eq!(s.exclude, vec!["+".to_string()]);
+    assert_eq!(s.to_config().unwrap().excluded, 1u16 << 9);
+    assert_eq!(Config::default().excluded, 1u16 << 9);
 
     // An old config file (no config_version) that didn't know about "0" gets
-    // it excluded so the new motif stays disabled.
+    // it excluded so the blank motif stays disabled there.
     let s = Settings::from_toml_str("exclude = [\"+\"]\n").unwrap();
     assert_eq!(s.config_version, Settings::CURRENT_VERSION);
     assert_eq!(
@@ -203,7 +313,7 @@ fn blank_motif_is_excluded_by_default_and_migrated_into_old_configs() {
         (1u16 << 9) | BLANK_MOTIF_BIT
     );
 
-    // A versioned config that deliberately omits "0" enables it.
+    // A versioned config with only "+" excluded keeps the blank motif enabled.
     let s = Settings::from_toml_str("config_version = 1\nexclude = [\"+\"]\n").unwrap();
     assert_eq!(s.exclude, vec!["+".to_string()]);
     assert_eq!(s.to_config().unwrap().excluded, 1u16 << 9);

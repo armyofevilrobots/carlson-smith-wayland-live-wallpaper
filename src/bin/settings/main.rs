@@ -13,7 +13,7 @@ mod dbus;
 mod ui;
 mod visuals;
 
-use carlson_wallpaper::settings::Settings;
+use carlson_wallpaper::settings::{Settings, DEFAULT_GUI_SIZE};
 use eframe::egui;
 use visuals::visuals_for;
 
@@ -158,7 +158,7 @@ fn main() -> eframe::Result {
     };
 
     let theme_names = carlson_wallpaper::settings::theme::all_theme_names();
-    let inner_size = settings.gui.size.unwrap_or([420.0, 620.0]);
+    let inner_size = settings.gui.size.unwrap_or(DEFAULT_GUI_SIZE);
     let app_settings = settings;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

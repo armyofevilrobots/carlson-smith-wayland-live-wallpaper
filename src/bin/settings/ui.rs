@@ -1,6 +1,8 @@
 //! The Settings window UI, drawn inside the eframe root viewport.
 
-use carlson_wallpaper::settings::{Mapping, Settings, CARLSON_MOTIF_GROUPS, CARLSON_MOTIF_NAMES};
+use carlson_wallpaper::settings::{
+    Mapping, Settings, CARLSON_MOTIF_GROUPS, CARLSON_MOTIF_NAMES, MAX_ANIMATION_RATE,
+};
 use eframe::egui;
 
 /// Build the settings UI inside the root viewport's `ui`.
@@ -241,7 +243,10 @@ pub fn show(
                 ui.horizontal(|ui| {
                     ui.label("Rotation rate");
                     if ui
-                        .add(egui::DragValue::new(&mut settings.rotation_rate).range(0..=1000))
+                        .add(
+                            egui::DragValue::new(&mut settings.rotation_rate)
+                                .range(0..=MAX_ANIMATION_RATE),
+                        )
                         .changed()
                     {
                         changed = true;
@@ -261,7 +266,10 @@ pub fn show(
                 ui.horizontal(|ui| {
                     ui.label("Resorption rate");
                     if ui
-                        .add(egui::DragValue::new(&mut settings.resorption_rate).range(0..=1000))
+                        .add(
+                            egui::DragValue::new(&mut settings.resorption_rate)
+                                .range(0..=MAX_ANIMATION_RATE),
+                        )
                         .changed()
                     {
                         changed = true;
@@ -282,7 +290,10 @@ pub fn show(
                 ui.horizontal(|ui| {
                     ui.label("Mutation rate");
                     if ui
-                        .add(egui::DragValue::new(&mut settings.mutation_rate).range(0..=1000))
+                        .add(
+                            egui::DragValue::new(&mut settings.mutation_rate)
+                                .range(0..=MAX_ANIMATION_RATE),
+                        )
                         .changed()
                     {
                         changed = true;

@@ -9,7 +9,7 @@ use crate::raster::{
 };
 use crate::rng::{MotifPicker, Rng};
 use crate::tiles::{
-    draw_tile, draw_tile_border, draw_tile_offset, mirror_quarter, TileState,
+    draw_tile, draw_tile_border, draw_tile_border_at, draw_tile_offset, mirror_quarter, TileState,
 };
 use crate::warp::{warp_image, WarpLut, WarpMips, WARP_MIN_INTERVAL};
 use crate::{Pt, SS};
@@ -132,7 +132,7 @@ impl Pattern {
                     motif: motif_picker.next(&mut rng),
                     rot: 0,
                     mirror: 0,
-                    rotated: false,
+                    changed: false,
                 });
             }
         }
@@ -166,7 +166,7 @@ impl Pattern {
                                         motif: motif_picker.next(&mut rng),
                                         rot: 0,
                                         mirror: 0,
-                                        rotated: false,
+                                        changed: false,
                                     });
                                 }
                             }
@@ -203,6 +203,7 @@ impl Pattern {
                 y1: ch,
             }
         };
+        let mut borders: Vec<(usize, usize, usize)> = Vec::new();
         for t in &tiles {
             if symmetric && t.mirror != 0 {
                 continue;
@@ -222,18 +223,22 @@ impl Pattern {
                 &polys[t.motif as usize],
                 full_clip,
             );
-            if cfg.debug_tiles && t.rotated {
-                draw_tile_border(
-                    &mut buf,
-                    grid.0,
-                    grid.1,
-                    t.x,
-                    t.y,
-                    t.size(base),
-                    0xFFFF0000,
-                    full_clip,
-                );
+            if cfg.debug_tiles && t.changed {
+                borders.push((t.x, t.y, t.size(base)));
             }
+        }
+        // Debug borders go on top of every tile's content.
+        for (x, y, size) in borders {
+            draw_tile_border(
+                &mut buf,
+                grid.0,
+                grid.1,
+                x,
+                y,
+                size,
+                0xFFFF0000,
+                full_clip,
+            );
         }
 
         let mut app = Self {
@@ -531,6 +536,7 @@ impl Pattern {
         // include a tile when its overhang bounds intersect the dirty rect.
         // Clip drawing to the dirty rect so a redrawn neighbor doesn't overwrite
         // tiles outside this region (which would erase their on-top overhangs).
+        let mut borders: Vec<(usize, usize, usize)> = Vec::new();
         for t in &self.tiles {
             let tr = expand_clamped(t.rect(base), overflow_margin(t.size(base)), gw, gh);
             if rects_intersect(tr, rect) {
@@ -549,19 +555,23 @@ impl Pattern {
                     &self.polys[t.motif as usize],
                     clip,
                 );
-                if self.cfg.debug_tiles && t.rotated {
-                    draw_tile_border(
-                        &mut self.buf,
-                        gw,
-                        gh,
-                        t.x,
-                        t.y,
-                        t.size(base),
-                        0xFFFF0000,
-                        clip,
-                    );
+                if self.cfg.debug_tiles && t.changed {
+                    borders.push((t.x, t.y, t.size(base)));
                 }
             }
+        }
+        // Debug borders go on top of every tile's content.
+        for (x, y, size) in borders {
+            draw_tile_border(
+                &mut self.buf,
+                gw,
+                gh,
+                x,
+                y,
+                size,
+                0xFFFF0000,
+                clip,
+            );
         }
     }
 
@@ -598,6 +608,7 @@ impl Pattern {
             w: (x1 - x0) / SS,
             h: (y1 - y0) / SS,
         };
+        let mut borders: Vec<(usize, usize, usize)> = Vec::new();
         for t in &self.tiles {
             if t.mirror != 0 {
                 continue;
@@ -619,19 +630,24 @@ impl Pattern {
                     &self.polys[t.motif as usize],
                     clip,
                 );
-                if self.cfg.debug_tiles && t.rotated {
-                    draw_tile_border(
-                        &mut self.buf,
-                        gw,
-                        gh,
-                        t.x,
-                        t.y,
-                        t.size(base),
-                        0xFFFF0000,
-                        clip,
-                    );
+                if self.cfg.debug_tiles && t.changed {
+                    borders.push((t.x, t.y, t.size(base)));
                 }
             }
+        }
+        // Debug borders go on top of every tile's content (then get mirrored
+        // with the rest of the top-left quarter).
+        for (x, y, size) in borders {
+            draw_tile_border(
+                &mut self.buf,
+                gw,
+                gh,
+                x,
+                y,
+                size,
+                0xFFFF0000,
+                clip,
+            );
         }
         self.mirror_buffer_rect(region);
     }
@@ -646,7 +662,7 @@ impl Pattern {
         for _ in 0..n {
             let idx = self.pick_tile();
             self.tiles[idx].rot = (self.tiles[idx].rot + 1) & 3;
-            self.tiles[idx].rotated = true;
+            self.tiles[idx].changed = true;
             let cell = self.tiles[idx].rect(base);
             if self.symmetric() {
                 // The mirrored tiles share the top-left tile's rotation.
@@ -674,6 +690,7 @@ impl Pattern {
                 continue;
             }
             self.tiles[idx].motif = next;
+            self.tiles[idx].changed = true;
             let cell = self.tiles[idx].rect(base);
             if self.symmetric() {
                 // The mirrored tiles share the top-left tile's motif.
@@ -740,7 +757,7 @@ impl Pattern {
                                     motif: self.motif_picker.next(&mut self.rng),
                                     rot: (self.rng.next_u64() & 3) as u8,
                                     mirror: 0,
-                                    rotated: false,
+                                    changed: true,
                                 });
                             }
                         }
@@ -795,7 +812,7 @@ impl Pattern {
                                 motif: self.motif_picker.next(&mut self.rng),
                                 rot: (self.rng.next_u64() & 3) as u8,
                                 mirror: 0,
-                                rotated: false,
+                                changed: true,
                             };
                             let cell = new_tile.rect(base);
                             self.tiles.push(new_tile);
@@ -896,6 +913,7 @@ impl Pattern {
                 && y1 > rect.y as isize
         };
 
+        let mut borders: Vec<(isize, isize, usize)> = Vec::new();
         for t in &self.tiles {
             let r = t.rect(base);
             let m = overflow_margin(r.w);
@@ -935,8 +953,28 @@ impl Pattern {
                         &self.polys[t.motif as usize],
                         clip,
                     );
+                    if self.cfg.debug_tiles && t.changed {
+                        borders.push((
+                            t.x as isize + ox - rect.x as isize,
+                            t.y as isize + oy - rect.y as isize,
+                            t.size(base),
+                        ));
+                    }
                 }
             }
+        }
+        // Debug borders go on top of every tile's content.
+        for (x, y, size) in borders {
+            draw_tile_border_at(
+                out,
+                rect.w,
+                rect.h,
+                x,
+                y,
+                size,
+                0xFFFF0000,
+                clip,
+            );
         }
     }
 

@@ -5,13 +5,13 @@ use std::path::PathBuf;
 use crate::settings::theme::{theme_name, ThemeArg};
 use crate::settings::{
     motif_index, schedule_name, subdivision_strategy_name, ScheduleType, SubdivisionStrategy,
-    ALL_MOTIFS_MASK, CARLSON_MOTIF_NAMES,
+    ALL_MOTIFS_MASK, CARLSON_MOTIF_NAMES, MAX_ANIMATION_RATE,
 };
 use clap::{Parser, ValueEnum};
 
 use crate::settings::Settings;
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum SubdivisionStrategyArg {
     None,
     Left,
@@ -36,11 +36,11 @@ impl From<SubdivisionStrategyArg> for SubdivisionStrategy {
     }
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum ScheduleTypeArg {
-    /// Apply `*-rate` operations in one batch each second (default).
+    /// Apply `*-rate` operations in one batch each second.
     Batch,
-    /// Apply one operation at a time, spaced evenly.
+    /// Apply one operation at a time, spaced evenly (default).
     Continuous,
 }
 
@@ -55,6 +55,20 @@ impl From<ScheduleTypeArg> for ScheduleType {
 
 fn parse_retry_delay(s: &str) -> Result<f64, String> {
     crate::settings::parse_duration_secs(s).map(|secs| secs.max(0.1))
+}
+
+/// Parse an animation rate: an integer between 0 and
+/// [`MAX_ANIMATION_RATE`] operations per second.
+fn parse_rate(s: &str) -> Result<usize, String> {
+    let value: usize = s.parse().map_err(|_| {
+        format!("invalid rate '{s}' (expected an integer 0..={MAX_ANIMATION_RATE})")
+    })?;
+    if value > MAX_ANIMATION_RATE {
+        return Err(format!(
+            "rate {value} exceeds the maximum of {MAX_ANIMATION_RATE}/s"
+        ));
+    }
+    Ok(value)
 }
 
 #[derive(Parser, Debug)]
@@ -113,20 +127,20 @@ pub struct Args {
         long,
         alias = "gradient",
         value_enum,
-        default_value_t = SubdivisionStrategyArg::None
+        default_value_t = SubdivisionStrategyArg::SymmetricOut
     )]
     pub subdivision_strategy: SubdivisionStrategyArg,
 
     /// Base subdivision probability (0.0-1.0), multiplied by the subdivision-strategy factor.
-    #[arg(long, default_value_t = 0.5)]
+    #[arg(long, default_value_t = 0.9)]
     pub probability: f64,
 
     /// Size of the largest (level 0) tile in pixels.
-    #[arg(long, default_value_t = 128)]
+    #[arg(long, default_value_t = 180)]
     pub tile_size: usize,
 
     /// Color theme (sets default fg/bg colors).
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, default_value = "nord-dark")]
     pub theme: Option<ThemeArg>,
 
     /// Foreground (ink/shape) color: #rrggbb or a named color. Overrides --theme.
@@ -141,41 +155,40 @@ pub struct Args {
     #[arg(long, default_value_t = 3)]
     pub passes: usize,
 
-    /// Random tiles to rotate 90 degrees per second (0 = static).
-    #[arg(long, default_value_t = 0)]
+    /// Random tiles to rotate 90 degrees per second (0-50; 0 = static).
+    #[arg(long, default_value_t = 5, value_parser = parse_rate)]
     pub rotation_rate: usize,
 
     /// How rotations are scheduled: `batch` (all per second at once) or
     /// `continuous` (one tile at a time, evenly spaced).
-    #[arg(long, value_enum, default_value_t = ScheduleTypeArg::Batch)]
+    #[arg(long, value_enum, default_value_t = ScheduleTypeArg::Continuous)]
     pub rotation_type: ScheduleTypeArg,
 
-    /// Tiles to resorb per second (subdivide or rejoin; 0 = disabled).
-    #[arg(long, default_value_t = 0)]
+    /// Tiles to resorb per second (0-50; subdivide or rejoin; 0 = disabled).
+    #[arg(long, default_value_t = 3, value_parser = parse_rate)]
     pub resorption_rate: usize,
 
     /// How resorption is scheduled: `batch` or `continuous`.
-    #[arg(long, value_enum, default_value_t = ScheduleTypeArg::Batch)]
+    #[arg(long, value_enum, default_value_t = ScheduleTypeArg::Continuous)]
     pub resorption_type: ScheduleTypeArg,
 
-    /// Tiles to mutate per second: each replaced with a random different
-    /// motif (0 = disabled). Works like --rotation-rate, but swaps the tile
+    /// Tiles to mutate per second (0-50; each replaced with a random different
+    /// motif; 0 = disabled). Works like --rotation-rate, but swaps the tile
     /// shape instead of rotating it.
-    #[arg(long, default_value_t = 0)]
+    #[arg(long, default_value_t = 5, value_parser = parse_rate)]
     pub mutation_rate: usize,
 
     /// How mutations are scheduled: `batch` (all per second at once) or
     /// `continuous` (one tile at a time, evenly spaced).
-    #[arg(long, value_enum, default_value_t = ScheduleTypeArg::Batch)]
+    #[arg(long, value_enum, default_value_t = ScheduleTypeArg::Continuous)]
     pub mutation_type: ScheduleTypeArg,
 
-    /// Draw a 1px red border around tiles that have been rotated.
+    /// Draw a 1px red border around tiles changed by rotation, mutation or resorption.
     #[arg(long, default_value_t = false)]
     pub debug_tiles: bool,
 
     /// Comma-separated tile names to exclude from the background (and their inverses).
-    ///
-    /// A leading comma is ignored, so `--exclude ,-` excludes only the `-` tile.
+    /// Default: `+`. A leading comma is ignored, so `--exclude ,-` excludes only the `-` tile.
     #[arg(long)]
     pub exclude: Option<String>,
 
@@ -370,28 +383,60 @@ mod tests {
     }
 
     #[test]
-    fn blank_motif_is_excluded_by_default_and_can_be_enabled() {
+    fn blank_motif_defaults_and_cli_overrides() {
         use crate::settings::{BLANK_MOTIF_BIT, BLANK_MOTIF_NAME};
         assert_eq!(BLANK_MOTIF_NAME, "0");
         let s = Settings::default();
-        assert!(s.exclude.iter().any(|e| e == BLANK_MOTIF_NAME));
+        assert_eq!(s.exclude, vec!["+".to_string()]);
+        assert_eq!(s.to_config().unwrap().excluded, 1u16 << 9);
+
+        // Explicit --exclude replaces the default list, so `--exclude 0`
+        // disables the blank motif.
+        let matches = Args::command().get_matches_from(["prog", "--exclude", "0"]);
+        let args = Args::from_arg_matches(&matches).unwrap();
+        let mut s = Settings::default();
+        args.apply_cli(&mut s, &matches);
+        assert_eq!(s.exclude, vec!["0".to_string()]);
         assert_eq!(
             s.to_config().unwrap().excluded & BLANK_MOTIF_BIT,
             BLANK_MOTIF_BIT
         );
 
-        // Explicit --exclude replaces the default list, so `--exclude +`
-        // enables the blank motif.
-        let matches = Args::command().get_matches_from(["prog", "--exclude", "+"]);
-        let args = Args::from_arg_matches(&matches).unwrap();
-        let mut s = Settings::default();
-        args.apply_cli(&mut s, &matches);
-        assert_eq!(s.exclude, vec!["+".to_string()]);
-        assert_eq!(s.to_config().unwrap().excluded & BLANK_MOTIF_BIT, 0);
-
         // Excluding "0" explicitly works too (leading comma form).
         let args = Args::parse_from(["prog", "--exclude", ",0"]);
         assert_eq!(args.resolve_excluded().unwrap(), BLANK_MOTIF_BIT);
+    }
+
+    #[test]
+    fn cli_defaults_match_captured_settings() {
+        use super::{ScheduleTypeArg, SubdivisionStrategyArg};
+        use crate::settings::theme::theme_name;
+        let args = Args::parse_from(["prog"]);
+        assert_eq!(
+            args.subdivision_strategy,
+            SubdivisionStrategyArg::SymmetricOut
+        );
+        assert_eq!(args.probability, 0.9);
+        assert_eq!(args.tile_size, 180);
+        assert_eq!(args.passes, 3);
+        assert_eq!(args.rotation_rate, 5);
+        assert_eq!(args.rotation_type, ScheduleTypeArg::Continuous);
+        assert_eq!(args.resorption_rate, 3);
+        assert_eq!(args.resorption_type, ScheduleTypeArg::Continuous);
+        assert_eq!(args.mutation_rate, 5);
+        assert_eq!(args.mutation_type, ScheduleTypeArg::Continuous);
+        assert_eq!(args.theme.map(theme_name).as_deref(), Some("nord-dark"));
+        assert_eq!(args.mapping, crate::settings::Mapping::Linear);
+        assert_eq!(args.gravity_radius, 0.2);
+        assert_eq!(args.gravity_depth, 3.0);
+        assert_eq!(args.gravity_swirl, 1.2);
+        assert_eq!(args.sinusoidal_amplitude, 0.5);
+        assert_eq!(args.sinusoidal_scale, 1.0);
+        assert_eq!(args.sinusoidal_angle, 0.0);
+        assert!(!args.debug_tiles);
+        assert!(!args.follow_dux_theme);
+        assert!(args.show_settings_on_bg_click);
+        assert!(args.show_taskbar_icon);
     }
 
     #[test]
@@ -531,6 +576,24 @@ mod tests {
         assert_eq!(args.mapping, crate::settings::Mapping::Sinusoidal);
         let args = Args::parse_from(["prog", "--mapping", "sinusoidal-angle"]);
         assert_eq!(args.mapping, crate::settings::Mapping::SinusoidalAngle);
+    }
+
+    #[test]
+    fn animation_rates_are_limited_to_50_per_second() {
+        for flag in ["--rotation-rate", "--resorption-rate", "--mutation-rate"] {
+            assert!(
+                Args::try_parse_from(["prog", flag, "50"]).is_ok(),
+                "{flag} 50 should be accepted"
+            );
+            assert!(
+                Args::try_parse_from(["prog", flag, "51"]).is_err(),
+                "{flag} 51 should be rejected"
+            );
+            assert!(
+                Args::try_parse_from(["prog", flag, "1000"]).is_err(),
+                "{flag} 1000 should be rejected"
+            );
+        }
     }
 
     #[test]

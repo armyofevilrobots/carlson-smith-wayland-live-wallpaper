@@ -82,22 +82,38 @@ fn live_pattern_honors_exclusions() {
 }
 
 #[test]
-fn live_pattern_uses_all_carlson_motifs_and_blank_is_opt_in() {
-    use crate::motifs::BLANK_MOTIF_INDEX;
-    // Default: the blank motif is excluded; all 15 Carlson motifs appear.
+fn live_pattern_uses_all_allowed_motifs() {
+    use crate::motifs::{BLANK_MOTIF_BIT, BLANK_MOTIF_INDEX};
+    // Default: "+" (index 9) is excluded and all other 15 motifs (including
+    // the blank 0) appear.
     let mut pattern = Pattern::new(1920, 1080, Config::default());
     let used: std::collections::HashSet<u8> = pattern.tiles.iter().map(|t| t.motif).collect();
     assert_eq!(used.len(), CARLSON_MOTIFS.len() - 1);
-    assert!(!used.contains(&(BLANK_MOTIF_INDEX as u8)));
-    assert!(used.iter().all(|&m| (m as usize) < CARLSON_MOTIFS.len()));
+    assert!(!used.contains(&9), "\"+\" is excluded by default");
+    assert!(used.contains(&(BLANK_MOTIF_INDEX as u8)));
 
-    // Animation keeps dealing from the same shuffled deck (still no blank).
+    // Animation keeps dealing from the same shuffled deck.
     pattern.resorb(200);
     let used: std::collections::HashSet<u8> = pattern.tiles.iter().map(|t| t.motif).collect();
     assert_eq!(used.len(), CARLSON_MOTIFS.len() - 1);
+    assert!(!used.contains(&9));
+    assert!(used.contains(&(BLANK_MOTIF_INDEX as u8)));
+
+    // Excluding the blank motif instead gives all 15 Carlson motifs.
+    let pattern = Pattern::new(
+        1920,
+        1080,
+        Config {
+            excluded: BLANK_MOTIF_BIT,
+            ..Config::default()
+        },
+    );
+    let used: std::collections::HashSet<u8> = pattern.tiles.iter().map(|t| t.motif).collect();
+    assert_eq!(used.len(), CARLSON_MOTIFS.len() - 1);
+    assert!(used.contains(&9));
     assert!(!used.contains(&(BLANK_MOTIF_INDEX as u8)));
 
-    // Explicitly enabling it (excluded = 0) deals the blank motif too.
+    // No exclusions: all 16 motifs appear.
     let pattern = Pattern::new(
         1920,
         1080,
@@ -108,7 +124,6 @@ fn live_pattern_uses_all_carlson_motifs_and_blank_is_opt_in() {
     );
     let used: std::collections::HashSet<u8> = pattern.tiles.iter().map(|t| t.motif).collect();
     assert_eq!(used.len(), CARLSON_MOTIFS.len());
-    assert!(used.contains(&(BLANK_MOTIF_INDEX as u8)));
 }
 
 /// Incremental dirty-rect repaints must reproduce a full redraw exactly;
@@ -692,5 +707,219 @@ fn symmetric_warps_fill_the_screen() {
             assert_eq!(out.len(), 320 * 240 * 4);
             assert!(out.chunks_exact(4).all(|px| px[3] == 0xFF));
         }
+    }
+}
+
+fn is_red_shm(shm: &[u8], x: usize, y: usize, w: usize) -> bool {
+    let o = (y * w + x) * 4;
+    shm[o] == 0 && shm[o + 1] == 0 && shm[o + 2] == 0xFF && shm[o + 3] == 0xFF
+}
+
+#[test]
+fn debug_tile_borders_are_drawn_for_rotated_tiles() {
+    use crate::{Mapping, SubdivisionStrategy};
+    let cfg = Config {
+        base: 64,
+        passes: 1,
+        probability: 0.0,
+        subdivision_strategy: SubdivisionStrategy::None,
+        debug_tiles: true,
+        mapping: Mapping::Linear,
+        ..Config::default()
+    };
+    let (w, h) = (256, 192);
+    let mut p = Pattern::new(w, h, cfg);
+    let before = p.downsample_full();
+    assert!(
+        before
+            .chunks_exact(4)
+            .all(|px| !(px[0] == 0 && px[1] == 0 && px[2] == 0xFF)),
+        "no tile has rotated yet"
+    );
+
+    let _ = p.rotate(1);
+    let out = p.downsample_full();
+    let rotated: Vec<_> = p.tiles.iter().filter(|t| t.changed).collect();
+    assert_eq!(rotated.len(), 1);
+    let t = rotated[0];
+    let s = t.size(cfg.base);
+    for (x, y) in [
+        (t.x, t.y),
+        (t.x + s - 1, t.y),
+        (t.x, t.y + s - 1),
+        (t.x + s - 1, t.y + s - 1),
+        (t.x + s / 2, t.y),
+        (t.x + s / 2, t.y + s - 1),
+        (t.x, t.y + s / 2),
+        (t.x + s - 1, t.y + s / 2),
+    ] {
+        assert!(
+            is_red_shm(&out, x, y, w),
+            "border missing or overdrawn at ({x},{y})"
+        );
+    }
+}
+
+#[test]
+fn debug_tile_borders_follow_the_mirror() {
+    use crate::{Mapping, SubdivisionStrategy};
+    let cfg = Config {
+        base: 64,
+        passes: 1,
+        probability: 0.0,
+        subdivision_strategy: SubdivisionStrategy::SymmetricIn,
+        debug_tiles: true,
+        mapping: Mapping::Linear,
+        ..Config::default()
+    };
+    let (w, h) = (512, 256);
+    let mut p = Pattern::new(w, h, cfg);
+    let _ = p.rotate(1);
+    let out = p.downsample_full();
+    let rotated: Vec<_> = p.tiles.iter().filter(|t| t.changed).collect();
+    assert_eq!(rotated.len(), 4, "one tile per mirrored quarter");
+    for t in &rotated {
+        let s = t.size(cfg.base);
+        for (x, y) in [
+            (t.x, t.y),
+            (t.x + s - 1, t.y),
+            (t.x, t.y + s - 1),
+            (t.x + s - 1, t.y + s - 1),
+        ] {
+            assert!(
+                is_red_shm(&out, x, y, w),
+                "mirrored border missing at ({x},{y})"
+            );
+        }
+    }
+}
+
+#[test]
+fn torus_source_includes_debug_tile_borders() {
+    use crate::{Mapping, SubdivisionStrategy};
+    let cfg = Config {
+        base: 64,
+        passes: 1,
+        probability: 0.0,
+        subdivision_strategy: SubdivisionStrategy::SymmetricIn,
+        debug_tiles: true,
+        mapping: Mapping::Linear,
+        ..Config::default()
+    };
+    let (w, h) = (512, 256);
+    let mut p = Pattern::new(w, h, cfg);
+    let before = p.torus_rgba();
+    assert!(
+        before
+            .chunks_exact(4)
+            .all(|px| !(px[0] == 0xFF && px[1] == 0 && px[2] == 0)),
+        "no tile has rotated yet"
+    );
+
+    let _ = p.rotate(1);
+    let img = p.torus_rgba();
+    let (gw, _gh) = p.grid();
+    let ss = crate::SUPERSAMPLE;
+    let stride = gw * ss * 4;
+    let rotated: Vec<_> = p.tiles.iter().filter(|t| t.changed).collect();
+    assert_eq!(rotated.len(), 4);
+    for t in &rotated {
+        let s = t.size(cfg.base);
+        for (dx, dy) in [(0, 0), (s - 1, 0), (0, s - 1), (s - 1, s - 1)] {
+            let x = (t.x + dx) * ss;
+            let y = (t.y + dy) * ss;
+            let o = y * stride + x * 4;
+            assert_eq!(
+                &img[o..o + 4],
+                &[255, 0, 0, 255],
+                "red border missing in torus source at ({},{})",
+                t.x + dx,
+                t.y + dy
+            );
+        }
+    }
+
+    // A dirty-rect upload also includes the borders at the right offset.
+    let t = rotated[0];
+    let s = t.size(cfg.base);
+    let m = crate::raster::overflow_margin(s);
+    let rx = t.x.saturating_sub(m);
+    let ry = t.y.saturating_sub(m);
+    let rect = crate::Rect {
+        x: rx,
+        y: ry,
+        w: (t.x + s + m).min(gw) - rx,
+        h: (t.y + s + m).min(_gh) - ry,
+    };
+    let region = p.torus_rgba_rect(rect);
+    let stride = rect.w * ss * 4;
+    let o = (t.y - rect.y) * ss * stride + (t.x - rect.x) * ss * 4;
+    assert_eq!(&region[o..o + 4], &[255, 0, 0, 255]);
+}
+
+fn assert_debug_border(out: &[u8], x: usize, y: usize, size: usize, screen_w: usize) {
+    for (px, py) in [
+        (x, y),
+        (x + size - 1, y),
+        (x, y + size - 1),
+        (x + size - 1, y + size - 1),
+        (x + size / 2, y),
+        (x + size / 2, y + size - 1),
+        (x, y + size / 2),
+        (x + size - 1, y + size / 2),
+    ] {
+        assert!(
+            is_red_shm(out, px, py, screen_w),
+            "debug border missing or overdrawn at ({px},{py})"
+        );
+    }
+}
+
+#[test]
+fn debug_tile_borders_are_drawn_for_mutation() {
+    use crate::{Mapping, SubdivisionStrategy};
+    let cfg = Config {
+        base: 64,
+        passes: 1,
+        probability: 0.0,
+        subdivision_strategy: SubdivisionStrategy::None,
+        debug_tiles: true,
+        mapping: Mapping::Linear,
+        ..Config::default()
+    };
+    let (w, h) = (256, 192);
+    let mut p = Pattern::new(w, h, cfg);
+    let _ = p.mutate(1);
+    let out = p.downsample_full();
+    let mutated: Vec<_> = p.tiles.iter().filter(|t| t.changed).collect();
+    assert_eq!(mutated.len(), 1, "one mutated tile");
+    let t = mutated[0];
+    assert_debug_border(&out, t.x, t.y, t.size(cfg.base), w);
+}
+
+#[test]
+fn debug_tile_borders_are_drawn_for_resorption() {
+    use crate::{Mapping, SubdivisionStrategy};
+    let cfg = Config {
+        base: 64,
+        passes: 2,
+        probability: 0.5,
+        subdivision_strategy: SubdivisionStrategy::None,
+        debug_tiles: true,
+        mapping: Mapping::Linear,
+        ..Config::default()
+    };
+    let (w, h) = (512, 384);
+    let mut p = Pattern::new(w, h, cfg);
+    assert!(p.tiles.iter().all(|t| !t.changed));
+    let _ = p.resorb(200);
+    let out = p.downsample_full();
+    let changed: Vec<_> = p.tiles.iter().filter(|t| t.changed).collect();
+    assert!(
+        !changed.is_empty(),
+        "resorption should have changed some tiles"
+    );
+    for t in changed.iter().take(40) {
+        assert_debug_border(&out, t.x, t.y, t.size(cfg.base), w);
     }
 }

@@ -28,6 +28,10 @@ pub enum ScheduleType {
     Continuous,
 }
 
+/// Upper bound for the rotation, resorption and mutation rates (operations
+/// per second). Higher values burn CPU without a visible improvement.
+pub const MAX_ANIMATION_RATE: usize = 50;
+
 // Re-exported from the `truchet` library crate so `carlson_wallpaper::settings`
 // stays the shared contract for both the daemon and the Settings GUI.
 pub use truchet::config::{Config, Mapping, SubdivisionStrategy, DEFAULT_BG, DEFAULT_FG};
@@ -79,24 +83,37 @@ pub fn parse_color(s: &str) -> Result<u32, String> {
     Ok(0xFF00_0000 | rgb)
 }
 
+/// Default Settings window size in logical pixels.
+pub const DEFAULT_GUI_SIZE: [f32; 2] = [376.0, 852.0];
+
 /// Where the Settings window was last placed, per output, plus last-used output.
 ///
 /// Kept for compatibility with older config files; the client can no longer
 /// position a normal (xdg_toplevel) window, so only the window size is applied.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GuiSettings {
     #[serde(default)]
     pub last_output: Option<String>,
     #[serde(default)]
     pub positions: HashMap<String, [f32; 2]>,
     /// Last known window size in logical pixels.
-    #[serde(default)]
+    #[serde(default = "default_gui_size")]
     pub size: Option<[f32; 2]>,
+}
+
+impl Default for GuiSettings {
+    fn default() -> Self {
+        Self {
+            last_output: None,
+            positions: HashMap::new(),
+            size: default_gui_size(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
-    #[serde(default)]
+    #[serde(default = "default_theme")]
     pub theme: Option<String>,
     #[serde(default)]
     pub fg: Option<String>,
@@ -134,23 +151,22 @@ pub struct Settings {
     pub tile_size: usize,
     #[serde(default = "default_passes")]
     pub passes: usize,
-    #[serde(default)]
+    #[serde(default = "default_rotation_rate")]
     pub rotation_rate: usize,
     #[serde(default = "default_schedule")]
     pub rotation_type: String,
-    #[serde(default)]
+    #[serde(default = "default_resorption_rate")]
     pub resorption_rate: usize,
     #[serde(default = "default_schedule")]
     pub resorption_type: String,
     /// Tile-shape mutation: random tiles replaced with a random different
     /// motif. (These keys used to mean the resorption animation; they mean
     /// tile-shape replacement again now, so old configs map onto it.)
-    #[serde(default)]
+    #[serde(default = "default_mutation_rate")]
     pub mutation_rate: usize,
     #[serde(default = "default_schedule")]
     pub mutation_type: String,
-    /// Motifs excluded from the background. Defaults to the blank `0` motif
-    /// (carlson_wallpaper::settings::BLANK_MOTIF_NAME), which is opt-in.
+    /// Motifs excluded from the background. Defaults to `+` (index 9).
     #[serde(default = "default_exclude")]
     pub exclude: Vec<String>,
     #[serde(default)]
@@ -182,29 +198,44 @@ pub struct Settings {
     pub config_version: u32,
 }
 
+fn default_theme() -> Option<String> {
+    Some("nord-dark".into())
+}
 fn default_subdivision_strategy() -> String {
-    "none".into()
+    "symmetric-out".into()
 }
 fn default_probability() -> f64 {
-    0.5
+    0.9
 }
 fn default_tile_size() -> usize {
-    128
+    180
 }
 fn default_passes() -> usize {
     3
 }
+fn default_rotation_rate() -> usize {
+    5
+}
+fn default_resorption_rate() -> usize {
+    3
+}
+fn default_mutation_rate() -> usize {
+    5
+}
 fn default_schedule() -> String {
-    "batch".into()
+    "continuous".into()
+}
+fn default_exclude() -> Vec<String> {
+    vec!["+".to_string()]
+}
+fn default_gui_size() -> Option<[f32; 2]> {
+    Some(DEFAULT_GUI_SIZE)
 }
 fn default_retry_callback_delay() -> f64 {
     30.0
 }
 fn default_true() -> bool {
     true
-}
-fn default_exclude() -> Vec<String> {
-    vec![BLANK_MOTIF_NAME.to_string()]
 }
 fn default_gravity_radius() -> f64 {
     truchet::config::DEFAULT_GRAVITY_RADIUS
@@ -250,7 +281,7 @@ pub fn parse_duration_secs(s: &str) -> Result<f64, String> {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            theme: None,
+            theme: default_theme(),
             fg: None,
             bg: None,
             subdivision_strategy: default_subdivision_strategy(),
@@ -264,11 +295,11 @@ impl Default for Settings {
             probability: default_probability(),
             tile_size: default_tile_size(),
             passes: default_passes(),
-            rotation_rate: 0,
+            rotation_rate: default_rotation_rate(),
             rotation_type: default_schedule(),
-            resorption_rate: 0,
+            resorption_rate: default_resorption_rate(),
             resorption_type: default_schedule(),
-            mutation_rate: 0,
+            mutation_rate: default_mutation_rate(),
             mutation_type: default_schedule(),
             exclude: default_exclude(),
             debug_tiles: false,
@@ -299,7 +330,8 @@ impl Settings {
 
     /// Upgrade a deserialized config in memory. Version 1 added the blank
     /// `0` motif, which is opt-in: older configs get it added to `exclude` so
-    /// it stays disabled until the user enables it.
+    /// it stays disabled until the user enables it. Animation rates are
+    /// always clamped to [`MAX_ANIMATION_RATE`].
     fn migrate(mut self) -> Self {
         if self.config_version < 1 {
             if !self.exclude.iter().any(|e| e == BLANK_MOTIF_NAME) {
@@ -307,7 +339,16 @@ impl Settings {
             }
             self.config_version = 1;
         }
+        self.clamp_rates();
         self
+    }
+
+    /// Clamp the rotation, resorption and mutation rates to
+    /// [`MAX_ANIMATION_RATE`].
+    pub fn clamp_rates(&mut self) {
+        self.rotation_rate = self.rotation_rate.min(MAX_ANIMATION_RATE);
+        self.resorption_rate = self.resorption_rate.min(MAX_ANIMATION_RATE);
+        self.mutation_rate = self.mutation_rate.min(MAX_ANIMATION_RATE);
     }
 
     /// Load from disk, falling back to defaults if missing or unreadable.
@@ -340,7 +381,9 @@ impl Settings {
         };
         std::fs::create_dir_all(&dir)?;
         let path = dir.join("config.toml");
-        let text = toml::to_string_pretty(self)
+        let mut clamped = self.clone();
+        clamped.clamp_rates();
+        let text = toml::to_string_pretty(&clamped)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let tmp = dir.join(".config.toml.tmp");
         std::fs::write(&tmp, text)?;
@@ -351,7 +394,9 @@ impl Settings {
     /// Serialize to TOML (used to share the daemon's effective settings with
     /// the Settings GUI over D-Bus).
     pub fn to_toml_string(&self) -> Result<String, String> {
-        toml::to_string_pretty(self).map_err(|e| e.to_string())
+        let mut clamped = self.clone();
+        clamped.clamp_rates();
+        toml::to_string_pretty(&clamped).map_err(|e| e.to_string())
     }
 
     /// Parse from TOML (inverse of [`Self::to_toml_string`]).

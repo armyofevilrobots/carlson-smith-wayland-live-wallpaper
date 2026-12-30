@@ -83,10 +83,14 @@ impl SubdivisionStrategy {
     }
 }
 
-/// Default background: navy.
-pub const DEFAULT_BG: u32 = 0xFF_22_30_4F;
-/// Default foreground: black.
-pub const DEFAULT_FG: u32 = 0xFF_00_00_00;
+/// Default background: Nord dark surface (`#3B4252`, matching the default
+/// `nord-dark` theme).
+pub const DEFAULT_BG: u32 = 0xFF_3B_42_52;
+/// Default foreground: Nord dark background (`#2E3440`, the ink color of the
+/// default `nord-dark` theme).
+pub const DEFAULT_FG: u32 = 0xFF_2E_34_40;
+/// Default excluded motifs bitmask: `+` (index 9).
+pub const DEFAULT_EXCLUDED: u16 = 1u16 << 9;
 
 /// Pattern rendering configuration (shared contract between GUI and daemon).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -97,8 +101,8 @@ pub struct Config {
     pub fg: u32,
     pub bg: u32,
     pub debug_tiles: bool,
-    /// Bit i excludes `CARLSON_MOTIFS[i]` (and its colour inverse). The
-    /// blank `0` motif is excluded by default.
+    /// Bit i excludes `CARLSON_MOTIFS[i]` (and its colour inverse). Defaults
+    /// to excluding `+` (bit 9).
     pub excluded: u16,
     /// Screen mapping of the pattern.
     pub mapping: Mapping,
@@ -121,15 +125,15 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            base: 128,
+            base: 180,
             passes: 3,
-            probability: 0.5,
+            probability: 0.9,
             fg: DEFAULT_FG,
             bg: DEFAULT_BG,
             debug_tiles: false,
-            excluded: crate::motifs::BLANK_MOTIF_BIT,
+            excluded: DEFAULT_EXCLUDED,
             mapping: Mapping::Linear,
-            subdivision_strategy: SubdivisionStrategy::None,
+            subdivision_strategy: SubdivisionStrategy::SymmetricOut,
             gravity_radius: DEFAULT_GRAVITY_RADIUS,
             gravity_depth: DEFAULT_GRAVITY_DEPTH,
             gravity_swirl: DEFAULT_GRAVITY_SWIRL,

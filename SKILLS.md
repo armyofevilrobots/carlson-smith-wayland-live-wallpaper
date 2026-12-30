@@ -10,7 +10,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - Motif = perfect matching of 8 edge connection points (2 per edge, at 1/3 and 2/3). Compute closed circuits by alternating internal/external connections; a circuit starting at an even-numbered point is ink, odd is background.
 - Render circuits as arc polygons (circular arcs tangent to edge normals), filled with a **nonzero-winding** scanline rule (matches Mathematica `Polygon`; even-odd "xors" self-overlapping circuits and mangles tiles). 2x supersample then box-downsample for AA.
 - Quarter-turn rotation is safe: connection points are invariant as a set under 0/90/180/270°, and arcs meet edges perpendicularly, so rotated tiles still join neighbors.
-- The motif list is Carlson's 15 motifs plus a blank motif named `0` at index 15 (`BLANK_MOTIF_INDEX`, `BLANK_MOTIF_BIT`). `tile_polygons(&[])` returns no polygons, so the blank tile is completely transparent: nothing is drawn for it and whatever is underneath (the background at depth 0, or the parent tile when it is a subdivision child) shows through, for both normal and inverted tiles. It is disabled by default: `Config::default().excluded = BLANK_MOTIF_BIT`, `Settings::default().exclude = ["0"]`, and `Settings::migrate` (config_version 1) appends "0" to the exclude list of older config files. Use `1 << 15` / `BLANK_MOTIF_BIT` for the bit.
+- The motif list is Carlson's 15 motifs plus a blank motif named `0` at index 15 (`BLANK_MOTIF_INDEX`, `BLANK_MOTIF_BIT`). `tile_polygons(&[])` returns no polygons, so the blank tile is completely transparent: nothing is drawn for it and whatever is underneath (the background at depth 0, or the parent tile when it is a subdivision child) shows through, for both normal and inverted tiles. The captured defaults are `Config::default().excluded = DEFAULT_EXCLUDED` (`1 << 9`, i.e. `+`) and `Settings::default().exclude = ["+"]`; `Settings::migrate` (config_version 1) still appends "0" to the exclude list of older config files. Use `1 << 15` / `BLANK_MOTIF_BIT` for the blank bit.
 
 ## Wayland (wlroots/niri) layer-shell background
 - Stack: `wayland-client` 0.31 + `smithay-client-toolkit` 0.21 (`zwlr_layer_shell_v1`, `wl_shm`).
@@ -51,7 +51,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - Offline modes: `--dump` (render WxH to PNG) and `--sheet` (contact sheet of the 15 Carlson Figure 7 motifs plus the blank `0`; no other matchings). PNG output uses the `image` crate's PNG codec (`app/png.rs`).
 - Sheet layout: tile size 80px, gap equal to one tile, outer margin of `ceil(tile/3)+1` for arc overhang; each motif clipped to its own padded cell so neighbours cannot repaint each other.
 - Verify animation on a real output with `WAYLAND_DEBUG=1` for protocol flow; screenshot an empty workspace (`niri msg action focus-workspace ...`, `grim`) before/after and diff pixels to confirm updates.
-- `--debug-tiles` draws a 1px red border on tiles that have been rotated (helps visualize updates).
+- `--debug-tiles` draws a 1px red border on tiles changed by rotation, mutation or resorption (the border is drawn last, on top of all tile contents, and also in the GPU torus source).
 - Process-control gotcha: `pkill -f name$` misses instances launched with args; match the actual command/args pattern.
 
 ## Two-process architecture (daemon + Settings GUI)
@@ -227,13 +227,24 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - Background surface keeps `KeyboardInteractivity::OnDemand` only so shift-super-click can be read. Modifier handling uses `app::click::ClickShortcut`: `wl_keyboard.modifiers` only arrives while the layer has keyboard focus, so a press made before the focus-induced modifier event is held (pending) and evaluated when that event arrives (expires after `PENDING_TIMEOUT` = 250ms), and `KeyboardHandler::leave` clears the cached modifiers. Without this, the first click was lost (empty modifiers) while a stale cached Shift+Super made plain clicks on the desktop trigger the shortcut after the Settings window took focus. Set `CSW_DEBUG_INPUT=1` to log input decisions to stderr/journal. Shortcut is Shift+Super+left (button `0x110`).
 
 ## CLI/config surface (current)
+- Captured defaults (match `Settings::default()` and serde defaults): `theme = "nord-dark"`,
+  `subdivision_strategy = "symmetric-out"`, `mapping = "linear"`, `gravity_* = 0.2/3.0/1.2`,
+  `sinusoidal_* = 0.5/1.0/0.0`, `probability = 0.9`, `tile_size = 180`, `passes = 3`,
+  `rotation/resorption/mutation = 5/3/5` all `continuous`, `exclude = ["+"]`, `debug_tiles = false`,
+  `follow_dux_theme = false`, `retry_callback_delay = 30.0`, `show_settings_on_bg_click = true`,
+  `show_taskbar_icon = true`, `gui.size = [376.0, 852.0]`. `truchet::Config::default()` matches (`base` 180,
+  `probability` 0.9, `subdivision_strategy` SymmetricOut, `excluded` bit for `+`).
 - `--subdivision-strategy` (alias `--gradient`), `--probability`, `--tile-size`, `--passes`
 - `--fg`, `--bg`, `--theme` (named palettes, including themes imported from the dux-plugin-registry; explicit `--fg`/`--bg` override theme)
 - `--rotation-rate` / `--rotation-type` (`batch|continuous`)
 - `--resorption-rate` / `--resorption-type` (`batch|continuous`; subdivide/rejoin — the engine op is `Pattern::resorb`)
 - `--mutation-rate` / `--mutation-type` (`batch|continuous`): works like rotation, but replaces picked tiles with a
   random *different* allowed motif (`Pattern::mutate`); excluded motifs are never used
-- `--exclude <LIST>`: comma-separated contact-sheet tile names to omit from the shuffled deck (and their inverses); a leading comma is ignored so `--exclude ,-` excludes only `-`
+- Rotation, resorption and mutation rates are capped at 50/s (`MAX_ANIMATION_RATE` in `src/settings/mod.rs`):
+  the CLI parser rejects values above 50, configs are clamped by `Settings::migrate`/`Settings::clamp_rates`, the
+  Settings GUI `DragValue` ranges are `0..=50`, and `App` clamps again when reading them (values above 50 burn CPU
+  without looking better).
+- `--exclude <LIST>`: comma-separated contact-sheet tile names to omit from the shuffled deck (and their inverses); the captured default is `+`; a leading comma is ignored so `--exclude ,-` excludes only `-`
 - `--debug-tiles`, `--dump`/`--sheet` (`--width`/`--height` for dump)
 - `--gui-show` / `--gui-hide`: D-Bus client to show/hide the Settings window on a running daemon, then exit
 - `--settings-bin <PATH>`: where the daemon finds the Settings GUI binary (default: sibling of the daemon binary; install both together)

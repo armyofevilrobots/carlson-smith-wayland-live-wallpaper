@@ -105,7 +105,7 @@ mod tests {
         assert_eq!(u.params.mapping, MAPPING_LINEAR);
         assert_eq!(u.params.screen_size, [1920.0, 1080.0]);
         assert_eq!(u.params.period, [1920.0, 1152.0]);
-        assert_eq!(u.params.base, 128.0);
+        assert_eq!(u.params.base, 180.0);
         assert_eq!(u.gravity.len(), GravityProfile::SAMPLES + 1);
         assert_eq!(u.gravity[0], 0.0);
         for (mapping, code) in [

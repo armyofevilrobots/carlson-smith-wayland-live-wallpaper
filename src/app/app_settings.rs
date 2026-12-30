@@ -5,6 +5,7 @@ use std::time::{Instant, SystemTime};
 
 use crate::app::App;
 use crate::integration::dms::{self, DmsWatcher};
+use crate::settings::MAX_ANIMATION_RATE;
 use crate::truchet::{Pattern, Rect};
 
 /// Settings reload and DMS theme-following handlers.
@@ -64,20 +65,20 @@ impl App {
 
         // Only reset timers/pattern when their inputs changed: GUI-only keys
         // (window state, accordion state) must not restart the animation.
-        let timers_changed = self.rate != self.settings.rotation_rate.min(1000)
+        let timers_changed = self.rate != self.settings.rotation_rate.min(MAX_ANIMATION_RATE)
             || self.rotation_type != self.settings.rotation_schedule()
-            || self.resorption_rate != self.settings.resorption_rate.min(1000)
+            || self.resorption_rate != self.settings.resorption_rate.min(MAX_ANIMATION_RATE)
             || self.resorption_type != self.settings.resorption_schedule()
-            || self.mutation_rate != self.settings.mutation_rate.min(1000)
+            || self.mutation_rate != self.settings.mutation_rate.min(MAX_ANIMATION_RATE)
             || self.mutation_type != self.settings.mutation_schedule();
         let pattern_changed = cfg != self.cfg;
 
         self.cfg = cfg;
-        self.rate = self.settings.rotation_rate.min(1000);
+        self.rate = self.settings.rotation_rate.min(MAX_ANIMATION_RATE);
         self.rotation_type = self.settings.rotation_schedule();
-        self.resorption_rate = self.settings.resorption_rate.min(1000);
+        self.resorption_rate = self.settings.resorption_rate.min(MAX_ANIMATION_RATE);
         self.resorption_type = self.settings.resorption_schedule();
-        self.mutation_rate = self.settings.mutation_rate.min(1000);
+        self.mutation_rate = self.settings.mutation_rate.min(MAX_ANIMATION_RATE);
         self.mutation_type = self.settings.mutation_schedule();
         if timers_changed {
             self.timers_dirty = true;

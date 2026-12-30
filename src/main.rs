@@ -27,7 +27,7 @@ use carlson_wallpaper::app::args::Args;
 use carlson_wallpaper::app::timerfd::{drain_timerfd, make_poll_timerfd, make_timerfd};
 use carlson_wallpaper::app::{gpu::GpuRenderer, App, AppAnimation, AppSettings};
 use carlson_wallpaper::integration::dbus::GuiCommand;
-use carlson_wallpaper::settings::{ScheduleType, Settings};
+use carlson_wallpaper::settings::{ScheduleType, Settings, MAX_ANIMATION_RATE};
 use carlson_wallpaper::{gui_manager, integration, png, truchet};
 use std::sync::{Arc, Mutex};
 
@@ -278,7 +278,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let n = match app.rotation_type() {
                                 ScheduleType::Batch => app.rotation_rate(),
                                 ScheduleType::Continuous => {
-                                    (exp as usize).min(app.rotation_rate().max(1)).min(1000)
+                                    (exp as usize).min(app.rotation_rate().max(1)).min(MAX_ANIMATION_RATE)
                                 }
                             };
                             app.tick(n);
@@ -292,7 +292,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let n = match app.resorption_type() {
                                 ScheduleType::Batch => app.resorption_rate(),
                                 ScheduleType::Continuous => {
-                                    (exp as usize).min(app.resorption_rate().max(1)).min(1000)
+                                    (exp as usize).min(app.resorption_rate().max(1)).min(MAX_ANIMATION_RATE)
                                 }
                             };
                             app.tick_resorptions(n);
@@ -306,7 +306,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let n = match app.mutation_type() {
                                 ScheduleType::Batch => app.mutation_rate(),
                                 ScheduleType::Continuous => {
-                                    (exp as usize).min(app.mutation_rate().max(1)).min(1000)
+                                    (exp as usize).min(app.mutation_rate().max(1)).min(MAX_ANIMATION_RATE)
                                 }
                             };
                             app.tick_mutations(n);
