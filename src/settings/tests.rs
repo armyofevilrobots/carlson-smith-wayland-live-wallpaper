@@ -61,6 +61,7 @@ fn defaults_capture_the_desired_configuration() {
     assert_eq!(s.sinusoidal_amplitude, 0.25);
     assert_eq!(s.sinusoidal_scale, 1.0);
     assert_eq!(s.sinusoidal_angle, 0.0);
+    assert_eq!(s.sinusoidal_cycle, 0.0);
     assert_eq!(s.perlin_octaves, 4);
     assert_eq!(s.perlin_amplitude, 0.5);
     assert_eq!(s.perlin_scale, 1.0);
@@ -229,6 +230,26 @@ fn sinusoidal_amplitude_is_limited_to_a_quarter() {
     assert_eq!(s.to_config().unwrap().sinusoidal_amplitude, 0.25);
     s.sinusoidal_amplitude = -0.9;
     assert_eq!(s.to_config().unwrap().sinusoidal_amplitude, -0.25);
+}
+
+#[test]
+fn sinusoidal_cycle_defaults_to_zero_and_is_limited() {
+    assert_eq!(Settings::default().sinusoidal_cycle, 0.0);
+    // Loading clamps to ±MAX_SINUSOIDAL_CYCLE.
+    let s = Settings::from_toml_str("sinusoidal_cycle = 99.0\n").unwrap();
+    assert_eq!(s.sinusoidal_cycle, MAX_SINUSOIDAL_CYCLE);
+    let s = Settings::from_toml_str("sinusoidal_cycle = -99.0\n").unwrap();
+    assert_eq!(s.sinusoidal_cycle, MIN_SINUSOIDAL_CYCLE);
+    let s = Settings::from_toml_str("sinusoidal_cycle = -0.5\n").unwrap();
+    assert_eq!(s.sinusoidal_cycle, -0.5);
+    let s = Settings::from_toml_str("sinusoidal_cycle = 0.25\n").unwrap();
+    assert_eq!(s.sinusoidal_cycle, 0.25);
+    // Serializing for the GUI clamps too.
+    let mut s = Settings::default();
+    s.sinusoidal_cycle = 7.0;
+    let text = s.to_toml_string().unwrap();
+    let back: Settings = toml::from_str(&text).unwrap();
+    assert_eq!(back.sinusoidal_cycle, MAX_SINUSOIDAL_CYCLE);
 }
 
 #[test]

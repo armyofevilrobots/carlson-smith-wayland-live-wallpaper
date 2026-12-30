@@ -34,7 +34,10 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::settings::{Config, ScheduleType, Settings, MAX_ANIMATION_RATE};
+use crate::settings::{
+    Config, ScheduleType, Settings, MAX_ANIMATION_RATE, MAX_SINUSOIDAL_CYCLE,
+    MIN_SINUSOIDAL_CYCLE,
+};
 use smithay_client_toolkit::{
     compositor::CompositorState,
     output::OutputState,
@@ -100,6 +103,15 @@ pub struct App {
     /// motif (works like rotation-rate).
     mutation_rate: usize,
     mutation_type: ScheduleType,
+    /// Sinusoidal wave cycle rate (Hz of 2π at the screen centre; negative
+    /// reverses the direction).
+    wave_rate: f64,
+    /// Current sinusoidal wave phase in radians (0..2π).
+    sinusoidal_phase: f64,
+    /// When the wave phase was last advanced.
+    last_wave_tick: Instant,
+    /// When the CPU-fallback sinusoidal image was last refreshed.
+    last_cpu_wave: Instant,
     /// Shift+Super+click detection on the background layer.
     click: ClickShortcut,
     /// The daemon's effective settings, shared with the D-Bus control service
@@ -146,6 +158,9 @@ impl App {
         let resorption_type = settings.resorption_schedule();
         let mutation_rate = settings.mutation_rate.min(MAX_ANIMATION_RATE);
         let mutation_type = settings.mutation_schedule();
+        let wave_rate = settings
+            .sinusoidal_cycle
+            .clamp(MIN_SINUSOIDAL_CYCLE, MAX_SINUSOIDAL_CYCLE);
         let mut app = Self {
             registry_state,
             compositor_state,
@@ -166,6 +181,10 @@ impl App {
             resorption_type,
             mutation_rate,
             mutation_type,
+            wave_rate,
+            sinusoidal_phase: 0.0,
+            last_wave_tick: Instant::now(),
+            last_cpu_wave: Instant::now(),
             click: ClickShortcut::default(),
             shared,
             gui_tx,

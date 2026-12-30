@@ -2,6 +2,7 @@
 
 use carlson_wallpaper::settings::{
     Mapping, Settings, CARLSON_MOTIF_GROUPS, CARLSON_MOTIF_NAMES, MAX_ANIMATION_RATE,
+    MAX_SINUSOIDAL_CYCLE, MIN_SINUSOIDAL_CYCLE,
 };
 use carlson_wallpaper::truchet::config::{
     MAX_PERLIN_AMPLITUDE, MAX_PERLIN_OCTAVES, MAX_PERLIN_SCALE, MAX_SINUSOIDAL_AMPLITUDE,
@@ -163,6 +164,21 @@ pub fn show(
                                 .text("Scale (k)"),
                         )
                         .on_hover_text("Angular scale in radians per largest tile")
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Slider::new(
+                                &mut settings.sinusoidal_cycle,
+                                MIN_SINUSOIDAL_CYCLE..=MAX_SINUSOIDAL_CYCLE,
+                            )
+                            .text("Cycle (Hz)"),
+                        )
+                        .on_hover_text(
+                            "Cycles of 2π per second at the screen centre (positive = waves outward, negative = inward, 0 = static)",
+                        )
                         .changed()
                     {
                         changed = true;

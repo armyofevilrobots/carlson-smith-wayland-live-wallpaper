@@ -96,7 +96,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   `view`; hyperbolic/gravity/sinusoidal/sinusoidal-angle/Perlin mirror `truchet/src/warp.rs`) and samples the mipmapped
   texture with `AddressMode::Repeat`, so mip selection is automatic from coordinate derivatives. Uniform block
   `uniforms::Params` (64 bytes) carries screen size, period, view, base, hyperbolic radius/k, gravity rt/swirl/step,
-  sinusoidal amplitude/scale/angle and the mapping discriminant; the 4097-sample gravity arc-length table is a storage
+  sinusoidal amplitude/scale/angle/phase, the Perlin fields and the mapping discriminant; the 4097-sample gravity arc-length table is a storage
   buffer (`GravityProfile::table()`). Animation ticks drain `Pattern::take_torus_dirty()`, upload only those rects
   into mip 0, regenerate mips on the GPU and draw; config changes rebuild the texture/uniforms. Device limits come
   from `adapter.limits()` because the 2x source (e.g. 11040px wide) exceeds wgpu's default 8192 texture limit. On
@@ -170,13 +170,20 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - Sinusoidal mapping (`--mapping sinusoidal`, config `mapping`; parameters `sinusoidal_amplitude`
   (`MIN/MAX_SINUSOIDAL_AMPLITUDE`, limited to ±0.25, default 0.25) and `sinusoidal_scale` (k, radians per largest
   tile, default 1.0)): scales offsets from the screen centre about
-  the torus centre by `f(r) = 1 + A·sin((r / base)·k)`, where `r` is the pixel distance from the screen centre and
+  the torus centre by `f(r) = 1 + A·sin((r / base)·k - phase)`, where `r` is the pixel distance from the screen centre and
   `base` is the largest tile size (`Config::base`): `source = (period/2) + (p - screen_centre)·f(r)`. Coordinates stay
   unwrapped (wrap at sampling). Mip level from the Jacobian's singular values `|f|` (tangential) and `|f + r·f'|`
   (radial). Example with base 250, A 0.25, k 1.0 and the screen centre on a tile boundary: factor 1.0 at the centre,
   1.2494 at the second tile's centre (1.5 tiles out), 1.0353 at the outside edge of the third (3 tiles out).
   With negative amplitude the magnified/compressed rings swap. The amplitude is clamped in `SinusoidalProfile`, in
   `Settings::clamp_values`/`to_config`, in `uniforms::MappingUniforms`, and rejected by the CLI above ±0.25.
+  `sinusoidal_cycle` (`--sinusoidal-cycle`, config key `sinusoidal_cycle`, default 0.0, range ±5.0 Hz) advances the
+  wave phase by `2π * cycle * dt`: the sine argument is `(d/base)*scale - phase`, so positive values make crests move
+  outward from the centre and negative values inward. `App` holds `wave_rate`, `sinusoidal_phase`, `last_wave_tick`
+  and `last_cpu_wave`; `AppAnimation::tick_wave` advances the phase from wall-clock time and redraws GPU surfaces via
+  `GpuSurface::set_sinusoidal_phase` (one uniform write + draw). `main.rs` runs a `Role::Wave` timerfd at 60 Hz only
+  while `AppAnimation::wave_active()` (non-zero cycle, sinusoidal mapping, not asleep); CPU-fallback patterns are
+  refreshed at most once per `WARP_MIN_INTERVAL` (500 ms) via `Pattern::set_sinusoidal_phase` + full downsample.
 - Sinusoidal-angle mapping (`--mapping sinusoidal-angle`, config key `mapping`, parameter `sinusoidal_angle` in degrees,
   default 0.0, GUI slider "Angle" 0-360): the same profile and coordinate scaling as `sinusoidal`, but the distance is
   the 1-D absolute projection `d = |(p - centre)·(cos θ, sin θ)|` (0° = X distance, 90° = Y distance, etc.) instead of
@@ -242,7 +249,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 ## CLI/config surface (current)
 - Captured defaults (match `Settings::default()` and serde defaults): `theme = "nord-dark"`,
   `subdivision_strategy = "symmetric-out"`, `mapping = "linear"`, `gravity_* = 0.2/3.0/1.2`,
-  `sinusoidal_* = 0.25/1.0/0.0`, `perlin_* = 4/0.5/1.0`, `probability = 0.9`, `tile_size = 180`, `passes = 3`,
+  `sinusoidal_* = 0.25/1.0/0.0`, `sinusoidal_cycle = 0.0`, `perlin_* = 4/0.5/1.0`, `probability = 0.9`, `tile_size = 180`, `passes = 3`,
   `rotation/resorption/mutation = 5/3/5` all `continuous`, `exclude = ["+"]`, `debug_tiles = false`,
   `follow_dux_theme = false`, `retry_callback_delay = 30.0`, `show_settings_on_bg_click = true`,
   `show_taskbar_icon = true`, `gui.size = [376.0, 852.0]`. `truchet::Config::default()` matches (`base` 180,
@@ -259,8 +266,10 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   without looking better).
 - `--exclude <LIST>`: comma-separated contact-sheet tile names to omit from the shuffled deck (and their inverses); the captured default is `+`; a leading comma is ignored so `--exclude ,-` excludes only `-`
 - `--perlin-octaves` (1-8), `--perlin-amplitude` (-1..=1), `--perlin-scale` (0.01-8)
-- `--sinusoidal-amplitude` is limited to ±0.25; `--perlin-octaves`/`--perlin-amplitude`/`--perlin-scale` and the
-  sinusoidal amplitude are validated by clap, clamped by `Settings::clamp_values`/`to_config`, and updated live from the config file
+- `--sinusoidal-amplitude` is limited to ±0.25; `--sinusoidal-cycle` is limited to ±5 Hz (positive outward, negative
+  inward); `--perlin-octaves`/`--perlin-amplitude`/`--perlin-scale` are validated by clap, clamped by
+  `Settings::clamp_values`/`to_config`, and updated live from the config file. `--sinusoidal-cycle` is handled by
+  `AppAnimation::tick_wave` on a 60 Hz timerfd, so changing it starts/stops the wave timer via `timers_dirty`.
 - `--debug-tiles`, `--dump`/`--sheet` (`--width`/`--height` for dump)
 - `--gui-show` / `--gui-hide`: D-Bus client to show/hide the Settings window on a running daemon, then exit
 - `--settings-bin <PATH>`: where the daemon finds the Settings GUI binary (default: sibling of the daemon binary; install both together)

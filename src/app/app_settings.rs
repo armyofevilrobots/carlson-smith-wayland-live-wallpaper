@@ -5,7 +5,9 @@ use std::time::{Instant, SystemTime};
 
 use crate::app::App;
 use crate::integration::dms::{self, DmsWatcher};
-use crate::settings::MAX_ANIMATION_RATE;
+use crate::settings::{
+    MAX_ANIMATION_RATE, MAX_SINUSOIDAL_CYCLE, MIN_SINUSOIDAL_CYCLE,
+};
 use crate::truchet::{Pattern, Rect};
 
 /// Settings reload and DMS theme-following handlers.
@@ -65,12 +67,18 @@ impl App {
 
         // Only reset timers/pattern when their inputs changed: GUI-only keys
         // (window state, accordion state) must not restart the animation.
+        let wave_rate = self
+            .settings
+            .sinusoidal_cycle
+            .clamp(MIN_SINUSOIDAL_CYCLE, MAX_SINUSOIDAL_CYCLE);
         let timers_changed = self.rate != self.settings.rotation_rate.min(MAX_ANIMATION_RATE)
             || self.rotation_type != self.settings.rotation_schedule()
             || self.resorption_rate != self.settings.resorption_rate.min(MAX_ANIMATION_RATE)
             || self.resorption_type != self.settings.resorption_schedule()
             || self.mutation_rate != self.settings.mutation_rate.min(MAX_ANIMATION_RATE)
-            || self.mutation_type != self.settings.mutation_schedule();
+            || self.mutation_type != self.settings.mutation_schedule()
+            || self.wave_rate != wave_rate
+            || self.cfg.mapping != cfg.mapping;
         let pattern_changed = cfg != self.cfg;
 
         self.cfg = cfg;
@@ -80,6 +88,7 @@ impl App {
         self.resorption_type = self.settings.resorption_schedule();
         self.mutation_rate = self.settings.mutation_rate.min(MAX_ANIMATION_RATE);
         self.mutation_type = self.settings.mutation_schedule();
+        self.wave_rate = wave_rate;
         if timers_changed {
             self.timers_dirty = true;
         }
@@ -99,7 +108,10 @@ impl App {
                 let pattern = Pattern::new(s.width, s.height, source_cfg);
                 if let (Some(renderer), Some(gpu_surface)) = (&self.gpu, s.gpu.as_mut()) {
                     match gpu_surface.rebuild(renderer, &pattern, &cfg) {
-                        Ok(()) => gpu_surface.draw(renderer),
+                        Ok(()) => {
+                            gpu_surface.set_sinusoidal_phase(renderer, self.sinusoidal_phase as f32);
+                            gpu_surface.draw(renderer)
+                        }
                         Err(e) => {
                             eprintln!("warning: could not update wgpu surface: {e}")
                         }
@@ -108,7 +120,10 @@ impl App {
                 s.pattern = Some(pattern);
                 continue;
             }
-            let pattern = Pattern::new(s.width, s.height, cfg);
+            let mut pattern = Pattern::new(s.width, s.height, cfg);
+            if self.sinusoidal_phase != 0.0 {
+                pattern.set_sinusoidal_phase(self.sinusoidal_phase);
+            }
             let full = pattern.downsample_full();
             s.canvas = full;
             s.pattern = Some(pattern);

@@ -942,3 +942,40 @@ fn debug_tile_borders_are_drawn_for_resorption() {
         assert_debug_border(&out, t.x, t.y, t.size(cfg.base), w);
     }
 }
+
+#[test]
+fn pattern_sinusoidal_phase_updates_the_cpu_render() {
+    use crate::Mapping;
+    let cfg = Config {
+        mapping: Mapping::Sinusoidal,
+        sinusoidal_amplitude: 0.25,
+        sinusoidal_scale: 1.0,
+        base: 128,
+        passes: 2,
+        probability: 0.8,
+        ..Config::default()
+    };
+    for mapping in [Mapping::Sinusoidal, Mapping::SinusoidalAngle] {
+        let mut p = Pattern::new(
+            320,
+            240,
+            Config {
+                mapping,
+                ..cfg
+            },
+        );
+        let start = p.downsample_full();
+        p.set_sinusoidal_phase(std::f64::consts::FRAC_PI_2);
+        assert_ne!(
+            start,
+            p.downsample_full(),
+            "{mapping:?}: phase must change the image"
+        );
+        p.set_sinusoidal_phase(std::f64::consts::TAU);
+        assert_eq!(
+            start,
+            p.downsample_full(),
+            "{mapping:?}: 2π phase equals 0"
+        );
+    }
+}

@@ -183,6 +183,7 @@ impl LayerShellHandler for App {
                     surface.committed_at = None;
                     surface.pending_damage.clear();
                     if let Some(gpu_surface) = surface.gpu.as_mut() {
+                        gpu_surface.set_sinusoidal_phase(renderer, self.sinusoidal_phase as f32);
                         gpu_surface.draw(renderer);
                     }
                     return;
@@ -206,7 +207,10 @@ impl LayerShellHandler for App {
                     return;
                 }
             };
-        let pattern = Pattern::new(w, h, self.cfg);
+        let mut pattern = Pattern::new(w, h, self.cfg);
+        if self.sinusoidal_phase != 0.0 {
+            pattern.set_sinusoidal_phase(self.sinusoidal_phase);
+        }
         let full = pattern.downsample_full();
         canvas.copy_from_slice(&full);
         if let Err(e) = buffer.attach_to(layer.wl_surface()) {

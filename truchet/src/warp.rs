@@ -9,7 +9,7 @@ use crate::config::{
 /// How often animation updates may refresh the warp. The warp touches the
 /// whole canvas, so it is throttled rather than done per tick; this caps its
 /// CPU use at roughly one warp every half second.
-pub(crate) const WARP_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+pub const WARP_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Sampling LUT for the warped mappings: for nodes of a coarse output grid,
 /// the corresponding source coordinate (output-resolution pixels) and the
@@ -47,6 +47,18 @@ impl WarpLut {
     const LUT_STEP: usize = 8;
 
     pub(crate) fn new(w: usize, h: usize, period: (usize, usize), cfg: Config) -> Self {
+        Self::new_with_phase(w, h, period, cfg, 0.0)
+    }
+
+    /// Like [`WarpLut::new`], with an initial wave phase for the sinusoidal
+    /// mappings (radians; see [`SinusoidalProfile::with_phase`]).
+    pub(crate) fn new_with_phase(
+        w: usize,
+        h: usize,
+        period: (usize, usize),
+        cfg: Config,
+        phase: f64,
+    ) -> Self {
         let step = Self::LUT_STEP;
         let cols = w.div_ceil(step) + 1;
         let rows = h.div_ceil(step) + 1;
@@ -69,12 +81,14 @@ impl WarpLut {
                 cfg.sinusoidal_scale,
                 cfg.base,
                 cfg.sinusoidal_angle,
-            ),
+            )
+            .with_phase(phase),
             _ => SinusoidalProfile::new(
                 cfg.sinusoidal_amplitude,
                 cfg.sinusoidal_scale,
                 cfg.base,
-            ),
+            )
+            .with_phase(phase),
         };
         let perlin = PerlinProfile::new(
             cfg.perlin_octaves,
@@ -307,6 +321,9 @@ pub(crate) struct SinusoidalProfile {
     /// Direction of the 1-D distance in radians; `None` for the radial
     /// mapping.
     pub(crate) angle: Option<f64>,
+    /// Wave phase in radians, subtracted from `(d / base) * scale`. A
+    /// positive phase moves the crests outward when it increases over time.
+    pub(crate) phase: f64,
 }
 
 impl SinusoidalProfile {
@@ -317,6 +334,7 @@ impl SinusoidalProfile {
             scale: scale.clamp(0.0, 100.0),
             base: base.max(1) as f64,
             angle: None,
+            phase: 0.0,
         }
     }
 
@@ -334,14 +352,26 @@ impl SinusoidalProfile {
         }
     }
 
-    /// `f(d) = 1 + A * sin((d / base) * scale)` at distance `d` (pixels).
+    /// Set the wave phase in radians (the sine argument becomes
+    /// `(d / base) * scale - phase`).
+    pub(crate) fn with_phase(mut self, phase: f64) -> Self {
+        self.phase = phase;
+        self
+    }
+
+    /// Sine argument at distance `d` (pixels).
+    fn argument_at(&self, d: f64) -> f64 {
+        (d / self.base) * self.scale - self.phase
+    }
+
+    /// `f(d) = 1 + A * sin((d / base) * scale - phase)` at distance `d` (pixels).
     pub(crate) fn factor_at(&self, d: f64) -> f64 {
-        1.0 + self.amplitude * ((d / self.base) * self.scale).sin()
+        1.0 + self.amplitude * self.argument_at(d).sin()
     }
 
     /// `df/dd` at distance `d` (pixels).
     fn derivative_at(&self, d: f64) -> f64 {
-        self.amplitude * ((d / self.base) * self.scale).cos() * self.scale / self.base
+        self.amplitude * self.argument_at(d).cos() * self.scale / self.base
     }
 
     /// The distance used for the sine argument, and its unit gradient with

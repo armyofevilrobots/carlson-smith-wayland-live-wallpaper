@@ -530,3 +530,56 @@ fn perlin_parameters_change_the_warp() {
     assert!(differs(&stronger), "amplitude did not change the warp");
     assert!(differs(&finer), "scale did not change the warp");
 }
+
+#[test]
+fn sinusoidal_phase_shifts_the_wave() {
+    use std::f64::consts::{FRAC_PI_2, TAU};
+    let p = SinusoidalProfile::new(0.25, 1.0, 250);
+    assert_eq!(p.phase, 0.0);
+    assert!((p.factor_at(0.0) - 1.0).abs() < 1e-12);
+
+    // The sine argument is (d / base) * scale - phase.
+    let shifted = p.with_phase(FRAC_PI_2);
+    assert!((shifted.factor_at(0.0) - 0.75).abs() < 1e-12);
+    let backward = p.with_phase(-FRAC_PI_2);
+    assert!((backward.factor_at(0.0) - 1.25).abs() < 1e-12);
+
+    // 2π is the same as 0.
+    let full = p.with_phase(TAU);
+    for d in [0.0, 100.0, 375.0, 750.0] {
+        assert!((full.factor_at(d) - p.factor_at(d)).abs() < 1e-9);
+    }
+
+    // Source coordinates depend on the phase; the centre stays anchored.
+    let period = (1000, 800);
+    let (cx, cy) = (500.0, 400.0);
+    let a = p.source(cx + 200.0, cy + 100.0, cx, cy, period);
+    let b = shifted.source(cx + 200.0, cy + 100.0, cx, cy, period);
+    assert!((a.0 - b.0).abs() > 1e-6 || (a.1 - b.1).abs() > 1e-6);
+    let (sx, sy, _) = shifted.source(cx, cy, cx, cy, period);
+    assert!((sx - 500.0).abs() < 1e-9 && (sy - 400.0).abs() < 1e-9);
+
+    // The angle variant honours the phase too.
+    let p45 = SinusoidalProfile::with_angle(0.25, 1.0, 250, 45.0);
+    let p45p = p45.with_phase(FRAC_PI_2);
+    assert!((p45.factor_at(0.0) - 1.0).abs() < 1e-12);
+    assert!((p45p.factor_at(0.0) - 0.75).abs() < 1e-12);
+}
+
+#[test]
+fn sinusoidal_phase_changes_the_lut() {
+    use crate::Mapping;
+    let cfg = Config {
+        mapping: Mapping::Sinusoidal,
+        sinusoidal_amplitude: 0.25,
+        sinusoidal_scale: 1.0,
+        ..Config::default()
+    };
+    let a = WarpLut::new_with_phase(320, 240, (320, 240), cfg, 0.0);
+    let b = WarpLut::new_with_phase(320, 240, (320, 240), cfg, std::f64::consts::FRAC_PI_2);
+    let at = (a.rows / 2) * a.cols + a.cols / 2 + 3;
+    assert!(
+        (a.sx[at] - b.sx[at]).abs() > 0.1 || (a.sy[at] - b.sy[at]).abs() > 0.1,
+        "phase did not change the LUT"
+    );
+}

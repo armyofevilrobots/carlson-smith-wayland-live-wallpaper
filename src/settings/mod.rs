@@ -32,6 +32,16 @@ pub enum ScheduleType {
 /// per second). Higher values burn CPU without a visible improvement.
 pub const MAX_ANIMATION_RATE: usize = 50;
 
+/// Default sinusoidal wave cycle rate (cycles of 2π per second at the screen
+/// centre; 0 = static).
+pub const DEFAULT_SINUSOIDAL_CYCLE: f64 = 0.0;
+/// Maximum absolute sinusoidal wave cycle rate (cycles of 2π per second at
+/// the screen centre). Positive values move the waves outward, negative
+/// values inward.
+pub const MAX_SINUSOIDAL_CYCLE: f64 = 5.0;
+/// Minimum sinusoidal wave cycle rate (negative reverses the wave direction).
+pub const MIN_SINUSOIDAL_CYCLE: f64 = -MAX_SINUSOIDAL_CYCLE;
+
 // Re-exported from the `truchet` library crate so `carlson_wallpaper::settings`
 // stays the shared contract for both the daemon and the Settings GUI.
 pub use truchet::config::{Config, Mapping, SubdivisionStrategy, DEFAULT_BG, DEFAULT_FG};
@@ -145,6 +155,10 @@ pub struct Settings {
     /// Sinusoidal-angle mapping: direction in degrees (0 = X axis, 90 = Y axis).
     #[serde(default = "default_sinusoidal_angle")]
     pub sinusoidal_angle: f64,
+    /// Sinusoidal mappings: cycles of 2π per second at the screen centre
+    /// (-5.0..=5.0; 0 = static, positive = waves move outward, negative = inward).
+    #[serde(default = "default_sinusoidal_cycle")]
+    pub sinusoidal_cycle: f64,
     /// Perlin-displacement mapping: number of noise octaves (1..=8).
     #[serde(default = "default_perlin_octaves")]
     pub perlin_octaves: usize,
@@ -264,6 +278,9 @@ fn default_sinusoidal_scale() -> f64 {
 fn default_sinusoidal_angle() -> f64 {
     truchet::config::DEFAULT_SINUSOIDAL_ANGLE
 }
+fn default_sinusoidal_cycle() -> f64 {
+    DEFAULT_SINUSOIDAL_CYCLE
+}
 fn default_perlin_octaves() -> usize {
     truchet::config::DEFAULT_PERLIN_OCTAVES
 }
@@ -310,6 +327,7 @@ impl Default for Settings {
             sinusoidal_amplitude: default_sinusoidal_amplitude(),
             sinusoidal_scale: default_sinusoidal_scale(),
             sinusoidal_angle: default_sinusoidal_angle(),
+            sinusoidal_cycle: default_sinusoidal_cycle(),
             perlin_octaves: default_perlin_octaves(),
             perlin_amplitude: default_perlin_amplitude(),
             perlin_scale: default_perlin_scale(),
@@ -372,14 +390,18 @@ impl Settings {
         self.mutation_rate = self.mutation_rate.min(MAX_ANIMATION_RATE);
     }
 
-    /// Clamp all values with hard limits: animation rates and the sinusoidal
-    /// amplitude (limited to `MIN/MAX_SINUSOIDAL_AMPLITUDE`, i.e. ±0.25).
+    /// Clamp all values with hard limits: animation rates, the sinusoidal
+    /// amplitude (limited to `MIN/MAX_SINUSOIDAL_AMPLITUDE`, i.e. ±0.25) and
+    /// the sinusoidal wave cycle rate (limited to ±5 Hz).
     pub fn clamp_values(&mut self) {
         self.clamp_rates();
         self.sinusoidal_amplitude = self.sinusoidal_amplitude.clamp(
             truchet::config::MIN_SINUSOIDAL_AMPLITUDE,
             truchet::config::MAX_SINUSOIDAL_AMPLITUDE,
         );
+        self.sinusoidal_cycle = self
+            .sinusoidal_cycle
+            .clamp(MIN_SINUSOIDAL_CYCLE, MAX_SINUSOIDAL_CYCLE);
     }
 
     /// Load from disk, falling back to defaults if missing or unreadable.

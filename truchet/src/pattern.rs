@@ -1,7 +1,7 @@
 //! The [`Pattern`] engine: tile generation and subdivision, mirrored
 //! layouts, dirty-rect repainting, animation and the periodic torus source.
 
-use crate::config::{subdivision_factor, Config};
+use crate::config::{subdivision_factor, Config, Mapping};
 use crate::motifs::{tile_polygons, CARLSON_MOTIFS};
 use crate::raster::{
     copy_shm_region, downsample_rect_from, expand_clamped, overflow_margin, rects_intersect,
@@ -33,6 +33,9 @@ pub struct Pattern {
     pub(crate) warp: Option<WarpLut>,
     /// When the warp was last refreshed (animation updates are throttled).
     last_warp: Option<std::time::Instant>,
+    /// Current sinusoidal wave phase in radians (CPU warp path; the GPU path
+    /// carries it in its uniform instead).
+    sinusoidal_phase: f64,
     /// The tile grid's extent (ncx*base, ncy*base): the pattern's true period
     /// for wrapping. The screen may be smaller (the grid is rounded up).
     pub(crate) grid: (usize, usize),
@@ -257,6 +260,7 @@ impl Pattern {
             warped: None,
             warp: None,
             last_warp: None,
+            sinusoidal_phase: 0.0,
             grid,
             view,
             torus_dirty: Vec::new(),
@@ -975,6 +979,33 @@ impl Pattern {
                 0xFFFF0000,
                 clip,
             );
+        }
+    }
+
+    /// Set the sinusoidal mapping's wave phase in radians. For CPU warped
+    /// patterns this rebuilds the sampling LUT and refreshes the warped image
+    /// immediately; GPU-rendered patterns keep a linear source and receive the
+    /// phase through their uniform instead (so this only stores the value).
+    pub fn set_sinusoidal_phase(&mut self, phase: f64) {
+        let phase = phase.rem_euclid(std::f64::consts::TAU);
+        if self.sinusoidal_phase == phase {
+            return;
+        }
+        self.sinusoidal_phase = phase;
+        if self.warp.is_some()
+            && matches!(
+                self.cfg.mapping,
+                Mapping::Sinusoidal | Mapping::SinusoidalAngle
+            )
+        {
+            self.warp = Some(WarpLut::new_with_phase(
+                self.w,
+                self.h,
+                self.grid,
+                self.cfg,
+                phase,
+            ));
+            let _ = self.refresh_warp_now();
         }
     }
 

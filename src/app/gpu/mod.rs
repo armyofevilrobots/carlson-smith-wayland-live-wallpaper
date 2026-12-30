@@ -13,6 +13,7 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 
 use futures_lite::future::block_on;
+use bytemuck::Zeroable;
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, RawDisplayHandle, RawWindowHandle,
     WaylandDisplayHandle, WaylandWindowHandle,
@@ -431,6 +432,9 @@ pub struct GpuSurface {
     mip_views: Vec<wgpu::TextureView>,
     mip_bind_groups: Vec<wgpu::BindGroup>,
     params_buffer: wgpu::Buffer,
+    /// The current uniform values (kept so a phase update only rewrites the
+    /// params buffer, and rebuilds preserve the current phase).
+    params: Params,
     gravity_buffer: wgpu::Buffer,
     mapping_bind_group: wgpu::BindGroup,
     mapping_pipeline: wgpu::RenderPipeline,
@@ -512,7 +516,7 @@ impl GpuSurface {
             &gravity_buffer,
         );
 
-        let this = Self {
+        let mut this = Self {
             surface,
             config,
             width: w,
@@ -525,6 +529,7 @@ impl GpuSurface {
             mip_views,
             mip_bind_groups,
             params_buffer,
+            params: Params::zeroed(),
             gravity_buffer,
             mapping_bind_group,
             mapping_pipeline,
@@ -605,6 +610,18 @@ impl GpuSurface {
         }
         self.generate_mips(renderer);
         true
+    }
+
+    /// Update the sinusoidal mapping's wave phase (radians) and rewrite only
+    /// the small uniform buffer. Call `draw` afterwards to present the frame.
+    pub fn set_sinusoidal_phase(&mut self, renderer: &GpuRenderer, phase: f32) {
+        if self.params.sinusoidal_phase == phase {
+            return;
+        }
+        self.params.sinusoidal_phase = phase;
+        renderer
+            .queue
+            .write_buffer(&self.params_buffer, 0, bytemuck::bytes_of(&self.params));
     }
 
     /// Reconfigure the swapchain for a new output size.
@@ -707,12 +724,15 @@ impl GpuSurface {
         );
     }
 
-    fn update_uniforms(&self, renderer: &GpuRenderer, pattern: &Pattern, cfg: &Config) {
-        let uniforms =
+    fn update_uniforms(&mut self, renderer: &GpuRenderer, pattern: &Pattern, cfg: &Config) {
+        let phase = self.params.sinusoidal_phase;
+        let mut uniforms =
             MappingUniforms::new(self.width, self.height, pattern.grid(), pattern.view(), cfg);
+        uniforms.params.sinusoidal_phase = phase;
+        self.params = uniforms.params;
         renderer
             .queue
-            .write_buffer(&self.params_buffer, 0, bytemuck::bytes_of(&uniforms.params));
+            .write_buffer(&self.params_buffer, 0, bytemuck::bytes_of(&self.params));
         renderer.queue.write_buffer(
             &self.gravity_buffer,
             0,
@@ -943,6 +963,7 @@ mod tests {
         cfg: &Config,
         w: usize,
         h: usize,
+        sinusoidal_phase: f32,
     ) -> Vec<u8> {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let (source_texture, mip_levels, sampling_view, mip_views) =
@@ -991,7 +1012,8 @@ mod tests {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let uniforms = MappingUniforms::new(w, h, pattern.grid(), pattern.view(), cfg);
+        let mut uniforms = MappingUniforms::new(w, h, pattern.grid(), pattern.view(), cfg);
+        uniforms.params.sinusoidal_phase = sinusoidal_phase;
         renderer
             .queue
             .write_buffer(&params_buffer, 0, bytemuck::bytes_of(&uniforms.params));
@@ -1081,14 +1103,22 @@ mod tests {
                 perlin_octaves: 2,
                 ..Config::default()
             };
-            let cpu_pattern = Pattern::new(w, h, cfg);
+            let phase = if matches!(mapping, Mapping::Sinusoidal | Mapping::SinusoidalAngle) {
+                0.7
+            } else {
+                0.0
+            };
+            let mut cpu_pattern = Pattern::new(w, h, cfg);
+            if phase != 0.0 {
+                cpu_pattern.set_sinusoidal_phase(phase);
+            }
             let cpu_shm = cpu_pattern.downsample_full();
             let cpu: Vec<u8> = cpu_shm
                 .chunks_exact(4)
                 .flat_map(|px| [px[2], px[1], px[0], px[3]])
                 .collect();
             let source_pattern = Pattern::new(w, h, Config { mapping: Mapping::Linear, ..cfg });
-            let gpu = gpu_render(&renderer, &source_pattern, &cfg, w, h);
+            let gpu = gpu_render(&renderer, &source_pattern, &cfg, w, h, phase as f32);
             assert_eq!(gpu.len(), cpu.len());
 
             let mut diff_sum = 0u64;
@@ -1120,6 +1150,63 @@ mod tests {
             let diff = gpu.iter().zip(linear).filter(|(a, b)| a != b).count();
             assert!(diff > 0, "{mapping:?} produced the linear image");
         }
+    }
+
+    #[test]
+    fn gpu_sinusoidal_phase_moves_the_waves() {
+        let Ok(renderer) = GpuRenderer::new_headless() else {
+            return;
+        };
+        let (w, h) = (320usize, 240usize);
+        let cfg = Config {
+            base: 64,
+            passes: 2,
+            probability: 0.8,
+            subdivision_strategy: SubdivisionStrategy::SymmetricIn,
+            fg: 0xFFFF_FFFF,
+            bg: 0xFF00_0000,
+            mapping: Mapping::Sinusoidal,
+            sinusoidal_amplitude: 0.25,
+            ..Config::default()
+        };
+        let source = Pattern::new(w, h, Config { mapping: Mapping::Linear, ..cfg });
+        let still = gpu_render(&renderer, &source, &cfg, w, h, 0.0);
+        let forward = gpu_render(
+            &renderer,
+            &source,
+            &cfg,
+            w,
+            h,
+            std::f32::consts::FRAC_PI_2,
+        );
+        let backward = gpu_render(
+            &renderer,
+            &source,
+            &cfg,
+            w,
+            h,
+            -std::f32::consts::FRAC_PI_2,
+        );
+        let full = gpu_render(&renderer, &source, &cfg, w, h, std::f32::consts::TAU);
+        assert!(
+            still.iter().zip(&forward).any(|(a, b)| a != b),
+            "positive phase must change the image"
+        );
+        assert!(
+            still.iter().zip(&backward).any(|(a, b)| a != b),
+            "negative phase must change the image"
+        );
+        assert!(
+            forward.iter().zip(&backward).any(|(a, b)| a != b),
+            "positive and negative phase must differ"
+        );
+        let diff: u64 = still
+            .iter()
+            .zip(&full)
+            .map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs() as u64)
+            .sum();
+        let mean = diff as f64 / still.len() as f64;
+        assert!(mean < 1.0, "2π phase should equal 0, mean diff {mean}");
     }
 
     #[test]

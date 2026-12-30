@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use crate::app::App;
-use crate::settings::ScheduleType;
+use crate::settings::{Mapping, ScheduleType};
 use crate::truchet::{Pattern, Rect};
 
 /// Animation rates, timer state and per-tick operations.
@@ -18,6 +18,11 @@ pub trait AppAnimation {
     fn mutation_rate(&self) -> usize;
     fn mutation_type(&self) -> ScheduleType;
     fn take_timers_dirty(&mut self) -> bool;
+    /// Whether the sinusoidal wave animation should run (non-zero cycle,
+    /// sinusoidal mapping, and not asleep).
+    fn wave_active(&self) -> bool;
+    /// Advance the sinusoidal wave phase and redraw.
+    fn tick_wave(&mut self);
 
     /// Resorb `count` random tiles (subdivide or rejoin).
     fn tick_resorptions(&mut self, count: usize);
@@ -48,6 +53,73 @@ impl AppAnimation for App {
     }
     fn take_timers_dirty(&mut self) -> bool {
         std::mem::replace(&mut self.timers_dirty, false)
+    }
+
+    fn wave_active(&self) -> bool {
+        self.wave_rate != 0.0
+            && !self.asleep
+            && matches!(
+                self.cfg.mapping,
+                Mapping::Sinusoidal | Mapping::SinusoidalAngle
+            )
+    }
+
+    fn tick_wave(&mut self) {
+        if !self.wave_active() {
+            return;
+        }
+        let now = Instant::now();
+        let dt = now
+            .duration_since(self.last_wave_tick)
+            .as_secs_f64()
+            .min(0.1);
+        self.last_wave_tick = now;
+        let phase = (self.sinusoidal_phase + std::f64::consts::TAU * self.wave_rate * dt)
+            .rem_euclid(std::f64::consts::TAU);
+        self.sinusoidal_phase = phase;
+        let phase_f = phase as f32;
+
+        // CPU fallback warps the whole canvas: refresh it only at the existing
+        // warp throttle interval. GPU surfaces just get a new uniform value.
+        let cpu_due =
+            now.duration_since(self.last_cpu_wave) >= crate::truchet::warp::WARP_MIN_INTERVAL;
+        if cpu_due {
+            self.last_cpu_wave = now;
+        }
+        for s in &mut self.surfaces {
+            if let Some(gpu_surface) = s.gpu.as_mut() {
+                if let Some(renderer) = &self.gpu {
+                    gpu_surface.set_sinusoidal_phase(renderer, phase_f);
+                    gpu_surface.draw(renderer);
+                }
+                continue;
+            }
+            if !cpu_due {
+                continue;
+            }
+            let Some(pattern) = s.pattern.as_mut() else {
+                continue;
+            };
+            if s.buffer.is_none() || s.canvas.is_empty() {
+                continue;
+            }
+            pattern.set_sinusoidal_phase(phase);
+            let full = Rect {
+                x: 0,
+                y: 0,
+                w: s.width,
+                h: s.height,
+            };
+            pattern.downsample_into(&mut s.canvas, full);
+            Self::commit_surface_canvas(
+                &mut self.pool,
+                &self.qh,
+                s,
+                &[full],
+                self.retry_delay,
+                Instant::now(),
+            );
+        }
     }
 
     fn tick_resorptions(&mut self, count: usize) {

@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use crate::settings::theme::{theme_name, ThemeArg};
 use crate::settings::{
     motif_index, schedule_name, subdivision_strategy_name, ScheduleType, SubdivisionStrategy,
-    ALL_MOTIFS_MASK, CARLSON_MOTIF_NAMES, MAX_ANIMATION_RATE,
+    ALL_MOTIFS_MASK, CARLSON_MOTIF_NAMES, MAX_ANIMATION_RATE, MAX_SINUSOIDAL_CYCLE,
+    MIN_SINUSOIDAL_CYCLE,
 };
 use crate::truchet::config::{
     MAX_PERLIN_AMPLITUDE, MAX_PERLIN_OCTAVES, MAX_PERLIN_SCALE, MAX_SINUSOIDAL_AMPLITUDE,
@@ -83,6 +84,19 @@ fn parse_sinusoidal_amplitude(s: &str) -> Result<f64, String> {
     if !(MIN_SINUSOIDAL_AMPLITUDE..=MAX_SINUSOIDAL_AMPLITUDE).contains(&value) {
         return Err(format!(
             "amplitude {value} must be between {MIN_SINUSOIDAL_AMPLITUDE} and {MAX_SINUSOIDAL_AMPLITUDE}"
+        ));
+    }
+    Ok(value)
+}
+
+/// Parse the sinusoidal wave cycle rate, limited to ±5 Hz.
+fn parse_sinusoidal_cycle(s: &str) -> Result<f64, String> {
+    let value: f64 = s
+        .parse()
+        .map_err(|_| format!("invalid cycle rate '{s}' (expected a number)"))?;
+    if !(MIN_SINUSOIDAL_CYCLE..=MAX_SINUSOIDAL_CYCLE).contains(&value) {
+        return Err(format!(
+            "cycle rate {value} must be between {MIN_SINUSOIDAL_CYCLE} and {MAX_SINUSOIDAL_CYCLE}"
         ));
     }
     Ok(value)
@@ -177,6 +191,11 @@ pub struct Args {
     /// Sinusoidal-angle mapping: direction in degrees (0 = X axis, 90 = Y axis).
     #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
     pub sinusoidal_angle: f64,
+
+    /// Sinusoidal mappings: cycles of 2π per second at the display centre
+    /// (-5.0 to 5.0; 0 = static, positive moves waves outward, negative inward).
+    #[arg(long, default_value_t = 0.0, value_parser = parse_sinusoidal_cycle, allow_negative_numbers = true)]
+    pub sinusoidal_cycle: f64,
 
     /// Perlin-displacement mapping: number of noise octaves (1-8).
     #[arg(long, default_value_t = 4, value_parser = parse_perlin_octaves)]
@@ -376,6 +395,9 @@ impl Args {
         if explicit("sinusoidal_angle") {
             s.sinusoidal_angle = self.sinusoidal_angle;
         }
+        if explicit("sinusoidal_cycle") {
+            s.sinusoidal_cycle = self.sinusoidal_cycle;
+        }
         if explicit("perlin_octaves") {
             s.perlin_octaves = self.perlin_octaves;
         }
@@ -512,6 +534,7 @@ mod tests {
         assert_eq!(args.sinusoidal_amplitude, 0.25);
         assert_eq!(args.sinusoidal_scale, 1.0);
         assert_eq!(args.sinusoidal_angle, 0.0);
+        assert_eq!(args.sinusoidal_cycle, 0.0);
         assert_eq!(args.perlin_octaves, 4);
         assert_eq!(args.perlin_amplitude, 0.5);
         assert_eq!(args.perlin_scale, 1.0);
@@ -676,6 +699,36 @@ mod tests {
                 "amplitude {bad} should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn sinusoidal_cycle_args_parse_and_override_only_when_explicit() {
+        for ok in ["-5.0", "-0.25", "0", "0.5", "5.0"] {
+            assert!(
+                Args::try_parse_from(["prog", "--sinusoidal-cycle", ok]).is_ok(),
+                "cycle {ok} should be accepted"
+            );
+        }
+        for bad in ["-5.1", "5.1", "abc", "nan"] {
+            assert!(
+                Args::try_parse_from(["prog", "--sinusoidal-cycle", bad]).is_err(),
+                "cycle {bad} should be rejected"
+            );
+        }
+
+        let mut s = Settings::default();
+        s.sinusoidal_cycle = 0.25;
+        let matches = Args::command().get_matches_from(["prog", "--sinusoidal-cycle", "-0.5"]);
+        let args = Args::from_arg_matches(&matches).unwrap();
+        args.apply_cli(&mut s, &matches);
+        assert_eq!(s.sinusoidal_cycle, -0.5);
+
+        let mut s = Settings::default();
+        s.sinusoidal_cycle = 1.5;
+        let matches = Args::command().get_matches_from(["prog"]);
+        let args = Args::from_arg_matches(&matches).unwrap();
+        args.apply_cli(&mut s, &matches);
+        assert_eq!(s.sinusoidal_cycle, 1.5, "CLI default must not clobber config");
     }
 
     #[test]

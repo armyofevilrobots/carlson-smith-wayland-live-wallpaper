@@ -12,8 +12,8 @@ Choose with `--mapping` (or the Mapping dropdown in the Settings GUI). The same 
 - **Linear** (default) — straight Euclidean tiling.
 - **Hyperbolic** — conformal hyperbolic warp; cells shrink toward two opposite ideal points, like hyperbolic graph paper in the Poincaré disk.
 - **Gravity** — gravity-well warp; the pattern is stretched along the surface of a `1/R` potential funnel and wound around it by an orbital swirl (`--gravity-radius`, `--gravity-depth`, `--gravity-swirl`).
-- **Sinusoidal** — radial ripple; coordinates are scaled about the screen centre by `1 + amplitude · sin(distance in tiles · scale)` (`--sinusoidal-amplitude`, limited to ±0.25; `--sinusoidal-scale`).
-- **Sinusoidal-angle** — one-dimensional ripple along `--sinusoidal-angle` degrees (0° = X axis, 90° = Y axis; the preview uses 45°), otherwise the same as Sinusoidal.
+- **Sinusoidal** — radial ripple; coordinates are scaled about the screen centre by `1 + amplitude · sin(distance in tiles · scale − phase)` (`--sinusoidal-amplitude`, limited to ±0.25; `--sinusoidal-scale`; `--sinusoidal-cycle` cycles the phase through 2π per second at the centre, default 0 = static, positive moves waves outward, negative inward).
+- **Sinusoidal-angle** — one-dimensional ripple along `--sinusoidal-angle` degrees (0° = X axis, 90° = Y axis; the preview uses 45°), otherwise the same as Sinusoidal (including `--sinusoidal-cycle`).
 - **Perlin-displacement** — smooth wavy displacement by two independent Perlin noise fields (one for x, one for y with different seeds), configured with `--perlin-octaves`, `--perlin-amplitude` and `--perlin-scale`.
 
 ## Available Themes
@@ -117,6 +117,11 @@ Options:
 
       --sinusoidal-angle <SINUSOIDAL_ANGLE>
           Sinusoidal-angle mapping: direction in degrees (0 = X axis, 90 = Y axis)
+          
+          [default: 0]
+
+      --sinusoidal-cycle <SINUSOIDAL_CYCLE>
+          Sinusoidal mappings: cycles of 2π per second at the display centre (-5.0 to 5.0; 0 = static, positive moves waves outward, negative inward)
           
           [default: 0]
 

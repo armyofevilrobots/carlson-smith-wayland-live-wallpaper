@@ -38,7 +38,7 @@ pub struct Params {
     pub perlin_octaves: u32,
     pub perlin_amplitude: f32,
     pub perlin_scale: f32,
-    pub _padding: f32,
+    pub sinusoidal_phase: f32,
 }
 
 /// The uniform block plus the gravity arc-length table for one surface.
@@ -97,7 +97,7 @@ impl MappingUniforms {
                 .perlin_amplitude
                 .clamp(MIN_PERLIN_AMPLITUDE, MAX_PERLIN_AMPLITUDE) as f32,
             perlin_scale: cfg.perlin_scale.clamp(MIN_PERLIN_SCALE, MAX_PERLIN_SCALE) as f32,
-            _padding: 0.0,
+            sinusoidal_phase: 0.0,
         };
         let samples: Vec<f32> = gravity.table().iter().map(|&v| v as f32).collect();
         let mut table = vec![0.0f32; GravityProfile::SAMPLES + 1];
@@ -127,6 +127,7 @@ mod tests {
         assert_eq!(u.params.period, [1920.0, 1152.0]);
         assert_eq!(u.params.base, 180.0);
         assert_eq!(u.params.sinusoidal_amplitude, 0.25);
+        assert_eq!(u.params.sinusoidal_phase, 0.0);
         assert_eq!(u.params.perlin_octaves, 4);
         assert_eq!(u.params.perlin_amplitude, 0.5);
         assert_eq!(u.params.perlin_scale, 1.0);

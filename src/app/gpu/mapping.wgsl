@@ -23,7 +23,7 @@ struct Params {
     perlin_octaves: u32,
     perlin_amplitude: f32,
     perlin_scale: f32,
-    _padding: f32,
+    sinusoidal_phase: f32,
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -142,14 +142,14 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         // Sinusoidal: radial ripple.
         case 3u: {
             let r = length(delta);
-            let f = 1.0 + params.sinusoidal_amplitude * sin((r / params.base) * params.sinusoidal_scale);
+            let f = 1.0 + params.sinusoidal_amplitude * sin((r / params.base) * params.sinusoidal_scale - params.sinusoidal_phase);
             src = center_src + delta * f;
         }
         // Sinusoidal-angle: 1-D ripple along `sinusoidal_angle`.
         case 4u: {
             let u = delta.x * cos(params.sinusoidal_angle) + delta.y * sin(params.sinusoidal_angle);
             let d = abs(u);
-            let f = 1.0 + params.sinusoidal_amplitude * sin((d / params.base) * params.sinusoidal_scale);
+            let f = 1.0 + params.sinusoidal_amplitude * sin((d / params.base) * params.sinusoidal_scale - params.sinusoidal_phase);
             src = center_src + delta * f;
         }
         // Perlin displacement: independent x and y Perlin noise fields.
