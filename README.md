@@ -7,12 +7,13 @@ Animated wallpaper for Wayland/Niri/etc. Displays Carlson-Smith truchets with a 
 ## Mappings
 Choose with `--mapping` (or the Mapping dropdown in the Settings GUI). The same pattern under each screen mapping:
 
-<a href="media/mapping-linear.gif?raw=1"><img src="media/mapping-linear.gif" alt="Linear" width="256"></a> <a href="media/mapping-hyperbolic.gif?raw=1"><img src="media/mapping-hyperbolic.gif" alt="Hyperbolic" width="256"></a> <a href="media/mapping-gravity.gif?raw=1"><img src="media/mapping-gravity.gif" alt="Gravity" width="256"></a> <a href="media/mapping-spin.gif?raw=1"><img src="media/mapping-spin.gif" alt="Spin" width="256"></a> <a href="media/mapping-sinusoidal.gif?raw=1"><img src="media/mapping-sinusoidal.gif" alt="Sinusoidal" width="256"></a> <a href="media/mapping-sinusoidal-angle.gif?raw=1"><img src="media/mapping-sinusoidal-angle.gif" alt="Sinusoidal-angle (45°)" width="256"></a> <a href="media/mapping-perlin-displacement.gif?raw=1"><img src="media/mapping-perlin-displacement.gif" alt="Perlin-displacement" width="256"></a>
+<a href="media/mapping-linear.gif?raw=1"><img src="media/mapping-linear.gif" alt="Linear" width="256"></a> <a href="media/mapping-hyperbolic.gif?raw=1"><img src="media/mapping-hyperbolic.gif" alt="Hyperbolic" width="256"></a> <a href="media/mapping-gravity.gif?raw=1"><img src="media/mapping-gravity.gif" alt="Gravity" width="256"></a> <a href="media/mapping-spin.gif?raw=1"><img src="media/mapping-spin.gif" alt="Spin" width="256"></a> <a href="media/mapping-zoom.gif?raw=1"><img src="media/mapping-zoom.gif" alt="Zoom" width="256"></a> <a href="media/mapping-sinusoidal.gif?raw=1"><img src="media/mapping-sinusoidal.gif" alt="Sinusoidal" width="256"></a> <a href="media/mapping-sinusoidal-angle.gif?raw=1"><img src="media/mapping-sinusoidal-angle.gif" alt="Sinusoidal-angle (45°)" width="256"></a> <a href="media/mapping-perlin-displacement.gif?raw=1"><img src="media/mapping-perlin-displacement.gif" alt="Perlin-displacement" width="256"></a>
 
 - **Linear** (default) — straight Euclidean tiling.
 - **Hyperbolic** — conformal hyperbolic warp; cells shrink toward two opposite ideal points, like hyperbolic graph paper in the Poincaré disk. `--hyperbolic-scale` scales the pole distance (default 1.0; 2.0 is calculated as if the screen were twice as wide).
 - **Gravity** — gravity-well warp; the pattern is stretched along the surface of a `1/R` potential funnel and wound around it by an orbital swirl (`--gravity-radius`, `--gravity-depth`, `--gravity-swirl`).
 - **Spin** — pure rotation of the whole tile field around the centre (`--spin-rate`, 0.0–0.25 full rotations per second, default 0 = static).
+- **Zoom** — zooms around the screen centre by dividing coordinates by the zoom factor: `--zoom-amplitude` (0.5–2.0, default 1.5) sets the zoom factor and `--zoom-rate` (0 = apply the amplitude directly, otherwise 0.05–1.0 Hz) makes the zoom smoothly oscillate between 1.0 and the amplitude.
 - **Sinusoidal** — radial ripple; coordinates are scaled about the screen centre by `1 + amplitude · sin(distance in tiles · scale − phase)` (`--sinusoidal-amplitude`, limited to ±0.25; `--sinusoidal-scale`; `--sinusoidal-cycle`, per sinusoidal mapping, cycles the phase through 2π per second at the centre, default 0 = static, positive moves waves outward, negative inward).
 - **Sinusoidal-angle** — one-dimensional ripple along `--sinusoidal-angle` degrees (0° = X axis, 90° = Y axis; the preview uses 45°), otherwise the same as Sinusoidal (including `--sinusoidal-cycle`).
 - **Perlin-displacement** — smooth wavy displacement by two independent 3D Perlin noise fields (one for x, one for y with different seeds), configured with `--perlin-octaves`, `--perlin-amplitude`, `--perlin-scale` and `--perlin-rate` (moves the sampling plane through z for a crawling-noise effect).
@@ -90,13 +91,14 @@ Options:
           [default: 1080]
 
       --mapping <MAPPING>
-          Mapping to apply to the tiles: linear, hyperbolic, gravity, spin, sinusoidal, sinusoidal-angle or perlin-displacement (default: linear). Use `--next-mapping` to start another mapping in the chain
+          Mapping to apply to the tiles: linear, hyperbolic, gravity, spin, zoom, sinusoidal, sinusoidal-angle or perlin-displacement (default: linear). Use `--next-mapping` to start another mapping in the chain
 
           Possible values:
           - linear:              Straight Euclidean tiling (default)
           - hyperbolic:          Conformal hyperbolic warp: cells shrink toward two opposite ideal points, like hyperbolic graph paper in the Poincare disk
           - gravity:             Gravity-well warp: the pattern is stretched along the surface of a 1/R potential funnel and wound around it by an orbital swirl
           - spin:                Pure rotation around the screen centre (no other distortion)
+          - zoom:                Zoom around the screen centre: coordinates are divided by the zoom factor, which is either fixed or oscillates between 1.0 and the configured amplitude
           - sinusoidal:          Sinusoidal radial ripple: coordinates are scaled about the screen centre by `1 + amplitude * sin(distance in tiles * scale)`
           - sinusoidal-angle:    One-dimensional sinusoidal ripple: like `Sinusoidal`, but the distance is measured along the direction given by `sinusoidal_angle` (0 degrees = X axis, 90 degrees = Y axis) instead of radially
           - perlin-displacement: Perlin-noise displacement: coordinates are displaced by two independent Perlin noise fields (one for x, one for y) with different seeds
@@ -115,6 +117,12 @@ Options:
 
       --spin-rate <ROTATIONS>
           Spin mapping: full rotations per second (0.0-0.25, default: 0 = static)
+
+      --zoom-amplitude <FACTOR>
+          Zoom mapping: zoom factor (0.5-2.0, default: 1.5)
+
+      --zoom-rate <HZ>
+          Zoom mapping: oscillation rate in Hz between 1.0 and the amplitude (0 = apply amplitude directly, 0.05-1.0, default: 0)
 
       --sinusoidal-amplitude <AMPLITUDE>
           Sinusoidal mapping: amplitude of the coordinate scaling (-0.25 to 0.25, default: 0.25)

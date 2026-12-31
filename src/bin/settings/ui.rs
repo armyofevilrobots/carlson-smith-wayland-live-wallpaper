@@ -9,8 +9,9 @@ use carlson_wallpaper::settings::{
 };
 use carlson_wallpaper::truchet::config::{
     MAX_HYPERBOLIC_SCALE, MAX_PERLIN_AMPLITUDE, MAX_PERLIN_OCTAVES, MAX_PERLIN_RATE,
-    MAX_PERLIN_SCALE, MAX_SINUSOIDAL_AMPLITUDE, MAX_SPIN_RATE, MIN_HYPERBOLIC_SCALE,
-    MIN_PERLIN_AMPLITUDE, MIN_PERLIN_OCTAVES, MIN_PERLIN_SCALE, MIN_SINUSOIDAL_AMPLITUDE,
+    MAX_PERLIN_SCALE, MAX_SINUSOIDAL_AMPLITUDE, MAX_SPIN_RATE, MAX_ZOOM_AMPLITUDE, MAX_ZOOM_RATE,
+    MIN_HYPERBOLIC_SCALE, MIN_PERLIN_AMPLITUDE, MIN_PERLIN_OCTAVES, MIN_PERLIN_SCALE,
+    MIN_SINUSOIDAL_AMPLITUDE, MIN_ZOOM_AMPLITUDE,
 };
 use eframe::egui;
 
@@ -627,6 +628,7 @@ fn mapping_display_name(mapping: Mapping) -> &'static str {
         Mapping::Hyperbolic => "Hyperbolic",
         Mapping::Gravity => "Gravity",
         Mapping::Spin => "Spin",
+        Mapping::Zoom => "Zoom",
         Mapping::Sinusoidal => "Sinusoidal",
         Mapping::SinusoidalAngle => "Sinusoidal-angle",
         Mapping::PerlinDisplacement => "Perlin-displacement",
@@ -808,6 +810,7 @@ fn mapping_controls(ui: &mut egui::Ui, index: usize, spec: &mut MappingSpec) -> 
                     Mapping::Hyperbolic,
                     Mapping::Gravity,
                     Mapping::Spin,
+                    Mapping::Zoom,
                     Mapping::Sinusoidal,
                     Mapping::SinusoidalAngle,
                     Mapping::PerlinDisplacement,
@@ -878,6 +881,35 @@ fn mapping_controls(ui: &mut egui::Ui, index: usize, spec: &mut MappingSpec) -> 
                     .text("Spin rate (rev/s)"),
             )
             .on_hover_text("Full rotations of the tile field per second (0.0 to 0.25; 0 = static)")
+            .changed()
+        {
+            changed = true;
+        }
+    }
+
+    // Zoom parameters ------------------------------------------------------
+    if spec.mapping == Mapping::Zoom {
+        if ui
+            .add(
+                egui::Slider::new(
+                    &mut spec.zoom_amplitude,
+                    MIN_ZOOM_AMPLITUDE..=MAX_ZOOM_AMPLITUDE,
+                )
+                .step_by(0.01)
+                .text("Amplitude"),
+            )
+            .on_hover_text("Zoom factor (0.5 = half size, 1.0 = no zoom, 2.0 = 2x)")
+            .changed()
+        {
+            changed = true;
+        }
+        if ui
+            .add(
+                egui::Slider::new(&mut spec.zoom_rate, 0.0..=MAX_ZOOM_RATE)
+                    .step_by(0.01)
+                    .text("Rate (Hz)"),
+            )
+            .on_hover_text("How fast the zoom oscillates between 1.0 and the amplitude (0 = apply amplitude directly; 0.05 to 1.0 Hz)")
             .changed()
         {
             changed = true;
@@ -1023,6 +1055,7 @@ fn configure_slider_width(ui: &mut egui::Ui) {
         "Scale (k)",
         "Cycle (Hz)",
         "Angle",
+        "Rate (Hz)",
         "Octaves",
         "Scale",
         "Rate (noise/s)",

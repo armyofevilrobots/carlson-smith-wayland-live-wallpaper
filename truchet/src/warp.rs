@@ -672,11 +672,29 @@ impl PerlinProfile {
 
 }
 
+/// Zoom factor for a zoom mapping at `animation_time` (seconds).
+///
+/// With `rate == 0` the amplitude is applied directly.
+/// Otherwise the factor oscillates smoothly between 1.0 (at t = 0) and
+/// `amplitude` at half-periods:
+/// `1 + (amplitude - 1) * (1 - cos(2π · rate · t)) / 2`.
+pub(crate) fn zoom_factor(amplitude: f64, rate: f64, animation_time: f64) -> f64 {
+    let amplitude = crate::config::clamp_zoom_amplitude(amplitude);
+    let rate = crate::config::clamp_zoom_rate(rate);
+    if rate == 0.0 {
+        amplitude
+    } else {
+        let phase = 1.0 - (std::f64::consts::TAU * rate * animation_time).cos();
+        1.0 + (amplitude - 1.0) * 0.5 * phase
+    }
+}
+
 /// One prepared layer of the CPU mapping chain.
 enum Layer {
     Hyperbolic { radius: f64, k: f64 },
     Gravity(GravityProfile),
     Spin(f64),
+    Zoom(f64),
     Sinusoidal(SinusoidalProfile),
     Perlin(PerlinProfile, f64),
 }
@@ -742,6 +760,11 @@ impl MappingChainEval {
                     w.min(h) as f64,
                 ))),
                 Mapping::Spin => layers.push(Layer::Spin(spin_angle)),
+                Mapping::Zoom => layers.push(Layer::Zoom(zoom_factor(
+                    spec.zoom_amplitude,
+                    spec.zoom_rate,
+                    animation_time,
+                ))),
                 Mapping::Sinusoidal => layers.push(Layer::Sinusoidal(
                     SinusoidalProfile::new(spec.sinusoidal_amplitude, spec.sinusoidal_scale, base)
                         .with_phase(sinusoidal_phase),
@@ -783,6 +806,7 @@ impl MappingChainEval {
                     let (sin, cos) = angle.sin_cos();
                     (x * cos - y * sin, x * sin + y * cos)
                 }
+                Layer::Zoom(factor) => (x / factor, y / factor),
                 Layer::Sinusoidal(profile) => profile.offset(x, y),
                 Layer::Perlin(profile, z) => profile.offset_at(x, y, *z),
             };
@@ -819,6 +843,16 @@ impl MappingChainEval {
                         period.0 as f64 / 2.0 + dx * cos - dy * sin,
                         period.1 as f64 / 2.0 + dx * sin + dy * cos,
                         0.0,
+                    )
+                }
+                Layer::Zoom(factor) => {
+                    let dx = x - cx;
+                    let dy = y - cy;
+                    let level = (1.0 / factor).max(1.0).log2() as f32;
+                    (
+                        period.0 as f64 / 2.0 + dx / factor,
+                        period.1 as f64 / 2.0 + dy / factor,
+                        level,
                     )
                 }
                 Layer::Sinusoidal(profile) => profile.source(x, y, cx, cy, period),

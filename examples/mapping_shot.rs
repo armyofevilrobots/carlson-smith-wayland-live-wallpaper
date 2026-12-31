@@ -63,6 +63,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             carlson_wallpaper::settings::MappingSpec {
                 mapping,
                 spin_rate: if mapping == Mapping::Spin { 0.25 } else { 0.0 },
+                zoom_amplitude: 1.5,
+                zoom_rate: if mapping == Mapping::Zoom { 0.5 } else { 0.0 },
                 sinusoidal_amplitude: 0.25,
                 sinusoidal_scale: 1.0,
                 sinusoidal_angle: if mapping == Mapping::SinusoidalAngle {

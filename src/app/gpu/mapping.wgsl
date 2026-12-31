@@ -22,6 +22,8 @@ struct MappingSpec {
     gravity_swirl: f32,
     gravity_step: f32,
     spin_rate: f32,
+    zoom_amplitude: f32,
+    zoom_rate: f32,
     sinusoidal_amplitude: f32,
     sinusoidal_scale: f32,
     sinusoidal_angle: f32,
@@ -32,6 +34,8 @@ struct MappingSpec {
     perlin_rate: f32,
     _padding0: f32,
     _padding1: f32,
+    _padding2: f32,
+    _padding3: f32,
 };
 
 struct Params {
@@ -185,6 +189,16 @@ fn map_offset(spec: MappingSpec, q: vec2<f32>, index: u32) -> vec2<f32> {
             let s = sin(angle);
             let c = cos(angle);
             return vec2<f32>(q.x * c - q.y * s, q.x * s + q.y * c);
+        }
+        // Zoom: scale coordinates about the centre, fixed or oscillating
+        // between 1.0 and the amplitude.
+        case 7u: {
+            let factor = select(
+                spec.zoom_amplitude,
+                1.0 + (spec.zoom_amplitude - 1.0) * 0.5 * (1.0 - cos(6.283185307179586 * spec.zoom_rate * params.animation_time)),
+                spec.zoom_rate > 0.0,
+            );
+            return q / factor;
         }
         // Linear is the identity in centered coordinates.
         default: {

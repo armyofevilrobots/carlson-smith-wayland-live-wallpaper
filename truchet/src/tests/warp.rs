@@ -844,3 +844,68 @@ fn hyperbolic_scale_stretches_pole_distance() {
     // The centre stays fixed.
     assert_eq!(a.offset(0.0, 0.0), b.offset(0.0, 0.0));
 }
+
+#[test]
+fn zoom_factor_static_and_oscillating() {
+    use crate::warp::zoom_factor;
+    // Rate 0: the amplitude is applied directly.
+    assert_eq!(zoom_factor(1.5, 0.0, 0.0), 1.5);
+    assert_eq!(zoom_factor(2.0, 0.0, 12.34), 2.0);
+    assert_eq!(zoom_factor(0.5, 0.0, 12.34), 0.5);
+    // Rate 1 Hz: starts at 1.0, reaches the amplitude at 0.5 s, returns at 1 s.
+    assert!((zoom_factor(2.0, 1.0, 0.0) - 1.0).abs() < 1e-12);
+    assert!((zoom_factor(2.0, 1.0, 0.25) - 1.5).abs() < 1e-12);
+    assert!((zoom_factor(2.0, 1.0, 0.5) - 2.0).abs() < 1e-12);
+    assert!((zoom_factor(2.0, 1.0, 1.0) - 1.0).abs() < 1e-12);
+    // Amplitude below 1 oscillates between 1.0 and the amplitude.
+    assert!((zoom_factor(0.5, 1.0, 0.5) - 0.5).abs() < 1e-12);
+    assert!((zoom_factor(0.5, 1.0, 0.25) - 0.75).abs() < 1e-12);
+    // Clamping of amplitude and rate.
+    assert_eq!(zoom_factor(99.0, 0.0, 0.0), 2.0);
+    assert_eq!(zoom_factor(0.0, 0.0, 0.0), 0.5);
+    assert!((zoom_factor(1.5, 99.0, 0.5) - zoom_factor(1.5, 1.0, 0.5)).abs() < 1e-12);
+}
+
+#[test]
+fn zoom_maps_offsets_and_mip_level() {
+    use crate::config::{MappingChain, MappingSpec};
+    use crate::warp::MappingChainEval;
+    use crate::Mapping;
+    let (w, h) = (800usize, 600usize);
+    let (cx, cy) = (400.0f64, 300.0f64);
+    let period = (800usize, 600usize);
+    let make = |amp: f64, rate: f64| Config {
+        mappings: MappingChain::single(MappingSpec {
+            mapping: Mapping::Zoom,
+            zoom_amplitude: amp,
+            zoom_rate: rate,
+            ..MappingSpec::default()
+        }),
+        ..Config::default()
+    };
+
+    // Static 2.0: offsets from the centre are halved (2x zoom in), level 0.
+    let eval = MappingChainEval::new_with_animation(w, h, &make(2.0, 0.0), 0.0);
+    let (sx, sy, level) = eval.source(cx + 100.0, cy - 50.0, cx, cy, period);
+    assert!((sx - (cx + 50.0)).abs() < 1e-9);
+    assert!((sy - (cy - 25.0)).abs() < 1e-9);
+    assert_eq!(level, 0.0);
+
+    // Static 0.5: offsets are doubled (2x zoom out), mip level log2(2) = 1.
+    let eval = MappingChainEval::new_with_animation(w, h, &make(0.5, 0.0), 0.0);
+    let (sx, sy, level) = eval.source(cx + 100.0, cy - 50.0, cx, cy, period);
+    assert!((sx - (cx + 200.0)).abs() < 1e-9);
+    assert!((sy - (cy - 100.0)).abs() < 1e-9);
+    assert!((level - 1.0).abs() < 1e-6);
+
+    // Rate 1 Hz: at t = 0.5 s the factor reaches amplitude 2.0.
+    let eval = MappingChainEval::new_with_animation(w, h, &make(2.0, 1.0), 0.5);
+    let (sx, sy, _) = eval.source(cx + 100.0, cy, cx, cy, period);
+    assert!((sx - (cx + 50.0)).abs() < 1e-9);
+    assert!((sy - cy).abs() < 1e-9);
+    // At t = 0 the factor is 1.0.
+    let eval = MappingChainEval::new_with_animation(w, h, &make(2.0, 1.0), 0.0);
+    let (sx, sy, _) = eval.source(cx + 100.0, cy, cx, cy, period);
+    assert!((sx - (cx + 100.0)).abs() < 1e-9);
+    assert!((sy - cy).abs() < 1e-9);
+}

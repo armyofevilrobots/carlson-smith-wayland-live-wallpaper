@@ -1247,3 +1247,29 @@ fn pattern_perlin_rate_updates_the_cpu_render() {
     p.set_animation_time(0.0);
     assert_eq!(start, p.downsample_full(), "returning to time 0 restores the image");
 }
+
+#[test]
+fn pattern_zoom_rate_updates_the_cpu_render() {
+    use crate::config::{MappingChain, MappingSpec};
+    use crate::Mapping;
+    let cfg = Config {
+        mappings: MappingChain::single(MappingSpec {
+            mapping: Mapping::Zoom,
+            zoom_amplitude: 2.0,
+            zoom_rate: 1.0,
+            ..MappingSpec::default()
+        }),
+        base: 128,
+        passes: 2,
+        probability: 0.8,
+        ..Config::default()
+    };
+    let mut p = test_pattern(320, 240, cfg);
+    let start = p.downsample_full();
+    // t = 0.5 s at 1 Hz reaches amplitude 2.0.
+    p.set_animation_time(0.5);
+    assert_ne!(start, p.downsample_full(), "zoom animation must change the image");
+    // t = 1.0 s returns to factor 1.0.
+    p.set_animation_time(1.0);
+    assert_eq!(start, p.downsample_full(), "full oscillation returns to 1.0");
+}

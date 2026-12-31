@@ -65,6 +65,8 @@ fn defaults_capture_the_desired_configuration() {
     assert_eq!(spec.gravity_depth, 3.0);
     assert_eq!(spec.gravity_swirl, 1.2);
     assert_eq!(spec.spin_rate, 0.0);
+    assert_eq!(spec.zoom_amplitude, 1.5);
+    assert_eq!(spec.zoom_rate, 0.0);
     assert_eq!(spec.sinusoidal_amplitude, 0.25);
     assert_eq!(spec.sinusoidal_scale, 1.0);
     assert_eq!(spec.sinusoidal_angle, 0.0);
@@ -220,6 +222,39 @@ fn spin_and_hyperbolic_scale_are_clamped() {
     assert_eq!(s.mappings.len(), 2);
     assert_eq!(s.mappings[0].spin_rate, 0.125);
     assert_eq!(s.mappings[1].hyperbolic_scale, 2.0);
+}
+
+#[test]
+fn zoom_parameters_round_trip_and_are_clamped() {
+    let spec = MappingSpec::default();
+    assert_eq!(spec.zoom_amplitude, 1.5);
+    assert_eq!(spec.zoom_rate, 0.0);
+
+    let s = Settings::from_toml_str(
+        "[[mappings]]\nmapping = \"zoom\"\nzoom_amplitude = 2.0\nzoom_rate = 0.5\n",
+    )
+    .unwrap();
+    assert_eq!(s.mappings[0].mapping, Mapping::Zoom);
+    assert_eq!(s.mappings[0].zoom_amplitude, 2.0);
+    assert_eq!(s.mappings[0].zoom_rate, 0.5);
+    let back = Settings::from_toml_str(&s.to_toml_string().unwrap()).unwrap();
+    assert_eq!(back.mappings[0].zoom_amplitude, 2.0);
+    assert_eq!(back.mappings[0].zoom_rate, 0.5);
+
+    let mut spec = MappingSpec::new(Mapping::Zoom);
+    spec.zoom_amplitude = 99.0;
+    spec.zoom_rate = 99.0;
+    spec.clamp();
+    assert_eq!(spec.zoom_amplitude, 2.0);
+    assert_eq!(spec.zoom_rate, 1.0);
+    spec.zoom_amplitude = 0.0;
+    spec.zoom_rate = 0.001;
+    spec.clamp();
+    assert_eq!(spec.zoom_amplitude, 0.5);
+    assert_eq!(spec.zoom_rate, 0.05);
+    spec.zoom_rate = 0.0;
+    spec.clamp();
+    assert_eq!(spec.zoom_rate, 0.0);
 }
 
 #[test]
@@ -435,6 +470,8 @@ gravity_depth = 5.5
 gravity_swirl = -0.8
 hyperbolic_scale = 2.0
 spin_rate = 0.2
+zoom_amplitude = 1.8
+zoom_rate = 0.25
 sinusoidal_amplitude = 0.2
 sinusoidal_scale = 2.5
 sinusoidal_angle = 135.0
@@ -453,6 +490,8 @@ config_version = 1
     assert_eq!(spec.gravity_swirl, -0.8);
     assert_eq!(spec.hyperbolic_scale, 2.0);
     assert_eq!(spec.spin_rate, 0.2);
+    assert_eq!(spec.zoom_amplitude, 1.8);
+    assert_eq!(spec.zoom_rate, 0.25);
     assert_eq!(spec.sinusoidal_amplitude, 0.2);
     assert_eq!(spec.sinusoidal_scale, 2.5);
     assert_eq!(spec.sinusoidal_angle, 135.0);

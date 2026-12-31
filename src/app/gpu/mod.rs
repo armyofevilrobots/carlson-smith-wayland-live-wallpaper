@@ -1750,6 +1750,7 @@ mod tests {
             Mapping::Hyperbolic,
             Mapping::Gravity,
             Mapping::Spin,
+            Mapping::Zoom,
             Mapping::Sinusoidal,
             Mapping::SinusoidalAngle,
             Mapping::PerlinDisplacement,
@@ -1767,6 +1768,8 @@ mod tests {
                     mapping,
                     hyperbolic_scale: 1.5,
                     spin_rate: 0.2,
+                    zoom_amplitude: 1.5,
+                    zoom_rate: 1.0,
                     sinusoidal_amplitude: 0.25,
                     sinusoidal_scale: 1.0,
                     sinusoidal_angle: 45.0,
@@ -1785,6 +1788,7 @@ mod tests {
                     | Mapping::SinusoidalAngle
                     | Mapping::Gravity
                     | Mapping::Spin
+                    | Mapping::Zoom
                     | Mapping::PerlinDisplacement
             ) {
                 0.3

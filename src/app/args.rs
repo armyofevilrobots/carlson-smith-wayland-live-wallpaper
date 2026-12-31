@@ -10,9 +10,10 @@ use crate::settings::{
 };
 use crate::truchet::config::{
     MAX_HYPERBOLIC_SCALE, MAX_PERLIN_AMPLITUDE, MAX_PERLIN_OCTAVES, MAX_PERLIN_RATE,
-    MAX_PERLIN_SCALE, MAX_SINUSOIDAL_AMPLITUDE, MAX_SPIN_RATE, MIN_HYPERBOLIC_SCALE,
-    MIN_PERLIN_AMPLITUDE, MIN_PERLIN_OCTAVES, MIN_PERLIN_RATE, MIN_PERLIN_SCALE,
-    MIN_SINUSOIDAL_AMPLITUDE, MIN_SPIN_RATE,
+    MAX_PERLIN_SCALE, MAX_SINUSOIDAL_AMPLITUDE, MAX_SPIN_RATE, MAX_ZOOM_AMPLITUDE, MAX_ZOOM_RATE,
+    MIN_HYPERBOLIC_SCALE, MIN_PERLIN_AMPLITUDE, MIN_PERLIN_OCTAVES, MIN_PERLIN_RATE,
+    MIN_PERLIN_SCALE, MIN_SINUSOIDAL_AMPLITUDE, MIN_SPIN_RATE, MIN_ZOOM_AMPLITUDE,
+    MIN_ZOOM_RATE,
 };
 use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 
@@ -117,6 +118,35 @@ fn parse_hyperbolic_scale(s: &str) -> Result<f64, String> {
     Ok(value)
 }
 
+/// Parse the zoom amplitude, limited to 0.5..=2.0.
+fn parse_zoom_amplitude(s: &str) -> Result<f64, String> {
+    let value: f64 = s
+        .parse()
+        .map_err(|_| format!("invalid zoom amplitude '{s}' (expected a number)"))?;
+    if !(MIN_ZOOM_AMPLITUDE..=MAX_ZOOM_AMPLITUDE).contains(&value) {
+        return Err(format!(
+            "zoom amplitude {value} must be between {MIN_ZOOM_AMPLITUDE} and {MAX_ZOOM_AMPLITUDE}"
+        ));
+    }
+    Ok(value)
+}
+
+/// Parse the zoom oscillation rate: 0 (apply amplitude directly) or 0.05..=1.0 Hz.
+fn parse_zoom_rate(s: &str) -> Result<f64, String> {
+    let value: f64 = s
+        .parse()
+        .map_err(|_| format!("invalid zoom rate '{s}' (expected a number)"))?;
+    if value == 0.0 {
+        return Ok(0.0);
+    }
+    if !(MIN_ZOOM_RATE..=MAX_ZOOM_RATE).contains(&value) {
+        return Err(format!(
+            "zoom rate {value} must be 0 or between {MIN_ZOOM_RATE} and {MAX_ZOOM_RATE}"
+        ));
+    }
+    Ok(value)
+}
+
 /// Parse the sinusoidal wave cycle rate, limited to ±5 Hz.
 fn parse_sinusoidal_cycle(s: &str) -> Result<f64, String> {
     let value: f64 = s
@@ -204,7 +234,7 @@ pub struct Args {
     #[arg(long, default_value_t = 1080)]
     pub height: usize,
 
-    /// Mapping to apply to the tiles: linear, hyperbolic, gravity, spin,
+    /// Mapping to apply to the tiles: linear, hyperbolic, gravity, spin, zoom,
     /// sinusoidal, sinusoidal-angle or perlin-displacement (default: linear).
     /// Use `--next-mapping` to start another mapping in the chain.
     #[arg(long, value_enum)]
@@ -230,6 +260,14 @@ pub struct Args {
     /// Spin mapping: full rotations per second (0.0-0.25, default: 0 = static).
     #[arg(long, value_name = "ROTATIONS", value_parser = parse_spin_rate, allow_negative_numbers = true)]
     pub spin_rate: Vec<f64>,
+
+    /// Zoom mapping: zoom factor (0.5-2.0, default: 1.5).
+    #[arg(long, value_name = "FACTOR", value_parser = parse_zoom_amplitude)]
+    pub zoom_amplitude: Vec<f64>,
+
+    /// Zoom mapping: oscillation rate in Hz between 1.0 and the amplitude (0 = apply amplitude directly, 0.05-1.0, default: 0).
+    #[arg(long, value_name = "HZ", value_parser = parse_zoom_rate)]
+    pub zoom_rate: Vec<f64>,
 
     /// Sinusoidal mapping: amplitude of the coordinate scaling (-0.25 to 0.25, default: 0.25).
     #[arg(long, value_name = "AMPLITUDE", value_parser = parse_sinusoidal_amplitude, allow_negative_numbers = true)]
@@ -426,6 +464,8 @@ impl Args {
             || !self.gravity_depth.is_empty()
             || !self.gravity_swirl.is_empty()
             || !self.spin_rate.is_empty()
+            || !self.zoom_amplitude.is_empty()
+            || !self.zoom_rate.is_empty()
             || !self.sinusoidal_amplitude.is_empty()
             || !self.sinusoidal_scale.is_empty()
             || !self.sinusoidal_angle.is_empty()
@@ -468,6 +508,12 @@ impl Args {
         }
         if let Some(v) = one(&self.spin_rate, "spin-rate")? {
             spec.spin_rate = v;
+        }
+        if let Some(v) = one(&self.zoom_amplitude, "zoom-amplitude")? {
+            spec.zoom_amplitude = v;
+        }
+        if let Some(v) = one(&self.zoom_rate, "zoom-rate")? {
+            spec.zoom_rate = v;
         }
         if let Some(v) = one(&self.sinusoidal_amplitude, "sinusoidal-amplitude")? {
             spec.sinusoidal_amplitude = v;
@@ -743,6 +789,8 @@ mod tests {
         assert!(args.sinusoidal_amplitude.is_empty());
         assert!(args.sinusoidal_scale.is_empty());
         assert!(args.sinusoidal_angle.is_empty());
+        assert!(args.zoom_amplitude.is_empty());
+        assert!(args.zoom_rate.is_empty());
         assert!(args.perlin_octaves.is_empty());
         assert!(args.perlin_amplitude.is_empty());
         assert!(args.perlin_scale.is_empty());
@@ -956,6 +1004,60 @@ mod tests {
         let mut s = Settings::default();
         parse_apply(&["prog", "--mapping", "sinusoidal"], &mut s).unwrap();
         assert_eq!(s.mappings[0].sinusoidal_cycle, 0.0);
+    }
+
+    #[test]
+    fn zoom_args_parse_and_are_per_segment() {
+        for ok in ["0.5", "1.0", "1.5", "2.0"] {
+            assert!(
+                Args::try_parse_from(["prog", "--zoom-amplitude", ok]).is_ok(),
+                "zoom amplitude {ok} should be accepted"
+            );
+        }
+        for bad in ["0.49", "2.01", "abc"] {
+            assert!(
+                Args::try_parse_from(["prog", "--zoom-amplitude", bad]).is_err(),
+                "zoom amplitude {bad} should be rejected"
+            );
+        }
+        for ok in ["0", "0.05", "0.5", "1.0"] {
+            assert!(
+                Args::try_parse_from(["prog", "--zoom-rate", ok]).is_ok(),
+                "zoom rate {ok} should be accepted"
+            );
+        }
+        for bad in ["-0.1", "0.01", "1.01", "abc"] {
+            assert!(
+                Args::try_parse_from(["prog", "--zoom-rate", bad]).is_err(),
+                "zoom rate {bad} should be rejected"
+            );
+        }
+
+        let mut s = Settings::default();
+        parse_apply(
+            &[
+                "prog",
+                "--mapping",
+                "zoom",
+                "--zoom-amplitude",
+                "2.0",
+                "--zoom-rate",
+                "0.5",
+                "--next-mapping",
+                "--mapping",
+                "zoom",
+                "--zoom-amplitude",
+                "0.5",
+            ],
+            &mut s,
+        )
+        .unwrap();
+        assert_eq!(s.mappings.len(), 2);
+        assert_eq!(s.mappings[0].mapping, Mapping::Zoom);
+        assert_eq!(s.mappings[0].zoom_amplitude, 2.0);
+        assert_eq!(s.mappings[0].zoom_rate, 0.5);
+        assert_eq!(s.mappings[1].zoom_amplitude, 0.5);
+        assert_eq!(s.mappings[1].zoom_rate, 0.0);
     }
 
     #[test]

@@ -202,6 +202,10 @@ pub struct Settings {
     legacy_hyperbolic_scale: Option<f64>,
     #[serde(default, rename = "spin_rate", skip_serializing)]
     legacy_spin_rate: Option<f64>,
+    #[serde(default, rename = "zoom_amplitude", skip_serializing)]
+    legacy_zoom_amplitude: Option<f64>,
+    #[serde(default, rename = "zoom_rate", skip_serializing)]
+    legacy_zoom_rate: Option<f64>,
     #[serde(default, rename = "sinusoidal_amplitude", skip_serializing)]
     legacy_sinusoidal_amplitude: Option<f64>,
     #[serde(default, rename = "sinusoidal_scale", skip_serializing)]
@@ -314,6 +318,8 @@ impl Default for Settings {
             legacy_gravity_swirl: None,
             legacy_hyperbolic_scale: None,
             legacy_spin_rate: None,
+            legacy_zoom_amplitude: None,
+            legacy_zoom_rate: None,
             legacy_sinusoidal_amplitude: None,
             legacy_sinusoidal_scale: None,
             legacy_sinusoidal_angle: None,
@@ -374,6 +380,8 @@ impl Settings {
         self.legacy_gravity_swirl = None;
         self.legacy_hyperbolic_scale = None;
         self.legacy_spin_rate = None;
+        self.legacy_zoom_amplitude = None;
+        self.legacy_zoom_rate = None;
         self.legacy_sinusoidal_amplitude = None;
         self.legacy_sinusoidal_scale = None;
         self.legacy_sinusoidal_angle = None;
@@ -409,6 +417,12 @@ impl Settings {
         }
         if let Some(v) = self.legacy_spin_rate {
             spec.spin_rate = v;
+        }
+        if let Some(v) = self.legacy_zoom_amplitude {
+            spec.zoom_amplitude = v;
+        }
+        if let Some(v) = self.legacy_zoom_rate {
+            spec.zoom_rate = v;
         }
         if let Some(v) = self.legacy_sinusoidal_amplitude {
             spec.sinusoidal_amplitude = v;

@@ -3,10 +3,11 @@
 use bytemuck::{Pod, Zeroable};
 
 use crate::truchet::config::{
-    clamp_spin_rate, MAX_HYPERBOLIC_SCALE, MAX_MAPPINGS, MAX_PERLIN_AMPLITUDE, MAX_PERLIN_OCTAVES,
-    MAX_PERLIN_RATE, MAX_PERLIN_SCALE, MAX_SINUSOIDAL_AMPLITUDE, MAX_SINUSOIDAL_CYCLE,
-    MIN_HYPERBOLIC_SCALE, MIN_PERLIN_AMPLITUDE, MIN_PERLIN_OCTAVES, MIN_PERLIN_RATE,
-    MIN_PERLIN_SCALE, MIN_SINUSOIDAL_AMPLITUDE, MIN_SINUSOIDAL_CYCLE,
+    clamp_spin_rate, clamp_zoom_amplitude, clamp_zoom_rate, MAX_HYPERBOLIC_SCALE, MAX_MAPPINGS,
+    MAX_PERLIN_AMPLITUDE, MAX_PERLIN_OCTAVES, MAX_PERLIN_RATE, MAX_PERLIN_SCALE,
+    MAX_SINUSOIDAL_AMPLITUDE, MAX_SINUSOIDAL_CYCLE, MIN_HYPERBOLIC_SCALE, MIN_PERLIN_AMPLITUDE,
+    MIN_PERLIN_OCTAVES, MIN_PERLIN_RATE, MIN_PERLIN_SCALE, MIN_SINUSOIDAL_AMPLITUDE,
+    MIN_SINUSOIDAL_CYCLE,
 };
 use crate::truchet::warp::GravityProfile;
 use crate::truchet::{Config, Mapping};
@@ -19,6 +20,7 @@ pub const MAPPING_SINUSOIDAL: u32 = 3;
 pub const MAPPING_SINUSOIDAL_ANGLE: u32 = 4;
 pub const MAPPING_PERLIN_DISPLACEMENT: u32 = 5;
 pub const MAPPING_SPIN: u32 = 6;
+pub const MAPPING_ZOOM: u32 = 7;
 
 fn mapping_discriminant(mapping: Mapping) -> u32 {
     match mapping {
@@ -29,10 +31,11 @@ fn mapping_discriminant(mapping: Mapping) -> u32 {
         Mapping::SinusoidalAngle => MAPPING_SINUSOIDAL_ANGLE,
         Mapping::PerlinDisplacement => MAPPING_PERLIN_DISPLACEMENT,
         Mapping::Spin => MAPPING_SPIN,
+        Mapping::Zoom => MAPPING_ZOOM,
     }
 }
 
-/// One mapping in the GPU chain (64 bytes, matches `MappingSpec` in
+/// One mapping in the GPU chain (80 bytes, matches `MappingSpec` in
 /// `mapping.wgsl`; uniform array elements must be 16-byte aligned).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -43,6 +46,8 @@ pub struct GpuMappingSpec {
     pub gravity_swirl: f32,
     pub gravity_step: f32,
     pub spin_rate: f32,
+    pub zoom_amplitude: f32,
+    pub zoom_rate: f32,
     pub sinusoidal_amplitude: f32,
     pub sinusoidal_scale: f32,
     pub sinusoidal_angle: f32,
@@ -51,10 +56,10 @@ pub struct GpuMappingSpec {
     pub perlin_amplitude: f32,
     pub perlin_scale: f32,
     pub perlin_rate: f32,
-    pub _padding: [f32; 2],
+    pub _padding: [f32; 4],
 }
 
-/// Uniform block matching `Params` in `mapping.wgsl` (560 bytes including
+/// Uniform block matching `Params` in `mapping.wgsl` (688 bytes including
 /// WGSL alignment).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -114,6 +119,8 @@ impl MappingUniforms {
                 gravity_swirl: profile.swirl() as f32,
                 gravity_step: profile.step() as f32,
                 spin_rate: clamp_spin_rate(spec.spin_rate) as f32,
+                zoom_amplitude: clamp_zoom_amplitude(spec.zoom_amplitude) as f32,
+                zoom_rate: clamp_zoom_rate(spec.zoom_rate) as f32,
                 sinusoidal_amplitude: spec
                     .sinusoidal_amplitude
                     .clamp(MIN_SINUSOIDAL_AMPLITUDE, MAX_SINUSOIDAL_AMPLITUDE)
@@ -139,7 +146,7 @@ impl MappingUniforms {
                     .perlin_rate
                     .clamp(MIN_PERLIN_RATE, MAX_PERLIN_RATE)
                     as f32,
-                _padding: [0.0; 2],
+                _padding: [0.0; 4],
             };
             let start = i * block;
             for (j, &v) in profile.table().iter().enumerate() {
@@ -169,8 +176,8 @@ mod tests {
 
     #[test]
     fn params_layout_matches_the_shader() {
-        assert_eq!(std::mem::size_of::<GpuMappingSpec>(), 64);
-        assert_eq!(std::mem::size_of::<Params>(), 560);
+        assert_eq!(std::mem::size_of::<GpuMappingSpec>(), 80);
+        assert_eq!(std::mem::size_of::<Params>(), 688);
     }
 
     #[test]
@@ -186,6 +193,8 @@ mod tests {
         assert_eq!(u.params.animation_time, 0.0);
         assert_eq!(u.params.specs[0].hyperbolic_scale, 1.0);
         assert_eq!(u.params.specs[0].spin_rate, 0.0);
+        assert_eq!(u.params.specs[0].zoom_amplitude, 1.5);
+        assert_eq!(u.params.specs[0].zoom_rate, 0.0);
         assert_eq!(u.params.specs[0].sinusoidal_cycle, 0.0);
         assert_eq!(u.params.specs[0].perlin_rate, 0.0);
         assert_eq!(u.gravity.len(), (GravityProfile::SAMPLES + 1) * MAX_MAPPINGS);
@@ -194,6 +203,7 @@ mod tests {
             (Mapping::Hyperbolic, MAPPING_HYPERBOLIC),
             (Mapping::Gravity, MAPPING_GRAVITY),
             (Mapping::Spin, MAPPING_SPIN),
+            (Mapping::Zoom, MAPPING_ZOOM),
             (Mapping::Sinusoidal, MAPPING_SINUSOIDAL),
             (Mapping::SinusoidalAngle, MAPPING_SINUSOIDAL_ANGLE),
             (Mapping::PerlinDisplacement, MAPPING_PERLIN_DISPLACEMENT),

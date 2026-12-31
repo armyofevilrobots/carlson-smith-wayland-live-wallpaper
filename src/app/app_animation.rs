@@ -122,6 +122,7 @@ impl AppAnimation for App {
         self.cfg.mappings.has_sinusoidal_cycle()
             || self.cfg.mappings.has_spin_rate()
             || self.cfg.mappings.has_perlin_rate()
+            || self.cfg.mappings.has_zoom_rate()
     }
 
     fn tick_animation(&mut self) {

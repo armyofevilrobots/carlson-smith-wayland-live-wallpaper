@@ -100,11 +100,12 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   `mapping.wgsl` computes the source coordinate for every output pixel for all six `Mapping` variants (linear uses
   `view`; hyperbolic/gravity/sinusoidal/sinusoidal-angle/Perlin mirror `truchet/src/warp.rs`) and samples the
   mipmapped torus texture with `AddressMode::Repeat`, so mip selection is automatic from coordinate derivatives.
-  Uniform block `uniforms::Params` (560 bytes) carries screen size, period, view, base, hyperbolic radius/k,
-  `animation_time`, `mapping_count`, padding and `specs: [GpuMappingSpec; MAX_MAPPINGS]` (8 entries of 64 bytes:
-  mapping discriminant, hyperbolic scale, gravity rt/swirl/step, spin rate, sinusoidal
-  amplitude/scale/angle/cycle, Perlin octaves/amplitude/scale/rate, padding). The 4097-sample gravity arc-length table is a storage buffer of `MAX_MAPPINGS`
-  blocks (indexed by mapping-spec index), and the 1024-entry Perlin permutation tables are a storage buffer.
+  Uniform block `uniforms::Params` (688 bytes) carries screen size, period, view, base, hyperbolic radius/k,
+  `animation_time`, `mapping_count`, padding and `specs: [GpuMappingSpec; MAX_MAPPINGS]` (8 entries of 80 bytes:
+  mapping discriminant, hyperbolic scale, gravity rt/swirl/step, spin rate, zoom amplitude/rate, sinusoidal
+  amplitude/scale/angle/cycle, Perlin octaves/amplitude/scale/rate, padding).
+  The 4097-sample gravity arc-length table is a storage buffer of `MAX_MAPPINGS` blocks (indexed by mapping-spec
+  index), and the 1024-entry Perlin permutation tables are a storage buffer.
   Debug borders (`border.wgsl`) are a separate GPU pass drawing 2-texel red outlines for
   `Pattern::changed_tile_rects()` into mip 0 after tile content and before mip generation.
   `App::add_background_surface` ignores an output that already has a surface, and `OutputHandler::new_output` ignores
@@ -204,6 +205,17 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   animation_time`; the mapped offset is `(dx·cos - dy·sin, dx·sin + dy·cos)` around the screen centre, so the whole
   rendered tile field rotates around its centre. Rate is clamped by `clamp_spin_rate`; `MappingChain::has_spin_rate`
   activates the 60 Hz animation timer. CPU `Layer::Spin`; GPU `mapping.wgsl` case `6u` (`MAPPING_SPIN = 6`).
+- Zoom mapping (`--mapping zoom`, config `mapping`; parameters `zoom_amplitude` in `0.5..=2.0`, default 1.5,
+  and `zoom_rate` in `0.0..=1.0` where 0 = apply the amplitude directly, otherwise `0.05..=1.0` Hz, default 0.0):
+  scales offsets from the screen centre by dividing by the zoom factor: `source = period/2 + (p - screen_centre) / f`
+  (`f > 1` zooms in, `f < 1` zooms out).
+  With `zoom_rate == 0`, `f = amplitude`.
+  Otherwise `f = 1 + (amplitude - 1) * (1 - cos(2π * zoom_rate * animation_time)) / 2`, which oscillates smoothly
+  between `1.0` (at t = 0) and `amplitude` (at half-periods).
+  Rate 0 is static; a non-zero rate (with amplitude != 1) activates the 60 Hz animation timer
+  (`MappingChain::has_zoom_rate`).
+  CPU: `zoom_factor` + `Layer::Zoom{factor}`, mip level `log2(max(1, 1/f))`; GPU: `mapping.wgsl` case `7u`
+  (`MAPPING_ZOOM = 7`), implicit derivatives handle mips.
 - Sinusoidal mapping (`--mapping sinusoidal`, config `mapping`; parameters `sinusoidal_amplitude`
   (`MIN/MAX_SINUSOIDAL_AMPLITUDE`, limited to ±0.25, default 0.25) and `sinusoidal_scale` (k, radians per largest
   tile, default 1.0)): scales offsets from the screen centre about
@@ -221,7 +233,8 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   `AppAnimation::tick_animation` advances it from wall-clock time and redraws GPU surfaces via
   `GpuSurface::set_animation_time` (one uniform write + draw). `main.rs` runs a `Role::Animation` timerfd at 60 Hz
   only while `AppAnimation::animation_active()` (`MappingChain::has_sinusoidal_cycle()`,
-  `MappingChain::has_spin_rate()` or `MappingChain::has_perlin_rate()`, and not asleep); CPU-fallback patterns are
+  `MappingChain::has_spin_rate()`, `MappingChain::has_perlin_rate()` or `MappingChain::has_zoom_rate()`, and not
+  asleep); CPU-fallback patterns are
   refreshed at most once per
   `WARP_MIN_INTERVAL` (500 ms) via `Pattern::set_animation_time` + full downsample. The shader computes
   `sinusoidal_phase = 2π * spec.sinusoidal_cycle * params.animation_time` per sinusoidal layer.
@@ -247,8 +260,8 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   texture-sampling derivatives.
 - Multiple mappings: `Config.mappings: MappingChain` (`MAX_MAPPINGS = 8`) is a fixed-size Copy array of
   `MappingSpec { mapping, hyperbolic_scale, gravity_radius, gravity_depth, gravity_swirl, spin_rate,
-  sinusoidal_amplitude, sinusoidal_scale, sinusoidal_angle, sinusoidal_cycle, perlin_octaves,
-  perlin_amplitude, perlin_scale, perlin_rate }`. The chain order is **visual pipeline order**:
+  zoom_amplitude, zoom_rate, sinusoidal_amplitude, sinusoidal_scale, sinusoidal_angle, sinusoidal_cycle,
+  perlin_octaves, perlin_amplitude, perlin_scale, perlin_rate }`. The chain order is **visual pipeline order**:
   the first mapping is applied to the tiles, the second to that output, etc. Because all mappings are pullback
   screen->source coordinates, sampling composes them from the end of the list to the start:
   `source = M_0(M_1(...M_n(p)))`; Linear is the identity in centered coordinates (all-linear uses `p + view`).
@@ -343,7 +356,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 ## CLI/config surface (current)
 - Captured defaults (match `Settings::default()` and serde defaults): `theme = "nord-dark"`,
   `subdivision_strategy = "symmetric-out"`, `mapping = "linear"`, `hyperbolic_scale = 1.0`,
-  `gravity_* = 0.2/3.0/1.2`, `spin_rate = 0.0`, `sinusoidal_* = 0.25/1.0/0.0`, `sinusoidal_cycle = 0.0`,
+  `gravity_* = 0.2/3.0/1.2`, `spin_rate = 0.0`, `zoom_* = 1.5/0.0`, `sinusoidal_* = 0.25/1.0/0.0`, `sinusoidal_cycle = 0.0`,
   `perlin_* = 4/0.5/1.0`, `perlin_rate = 0.0`, `probability = 0.9`, `tile_size = 180`, `passes = 3`,
   `rotation/resorption/mutation = 5/3/5` all `continuous`, `exclude = ["+"]`, `debug_tiles = false`,
   `follow_dux_theme = false`, `retry_callback_delay = 30.0`, `show_settings_on_bg_click = true`,

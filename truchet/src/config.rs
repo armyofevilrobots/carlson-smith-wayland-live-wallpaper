@@ -29,6 +29,38 @@ pub const DEFAULT_HYPERBOLIC_SCALE: f64 = 1.0;
 pub const MIN_HYPERBOLIC_SCALE: f64 = 0.1;
 /// Maximum hyperbolic-mapping pole-distance scale.
 pub const MAX_HYPERBOLIC_SCALE: f64 = 10.0;
+
+/// Default zoom-mapping amplitude (zoom factor; 1.0 = no zoom).
+pub const DEFAULT_ZOOM_AMPLITUDE: f64 = 1.5;
+/// Minimum zoom-mapping amplitude.
+pub const MIN_ZOOM_AMPLITUDE: f64 = 0.5;
+/// Maximum zoom-mapping amplitude.
+pub const MAX_ZOOM_AMPLITUDE: f64 = 2.0;
+/// Default zoom-mapping oscillation rate in Hz (0 = apply the amplitude directly).
+pub const DEFAULT_ZOOM_RATE: f64 = 0.0;
+/// Minimum non-zero zoom-mapping oscillation rate in Hz.
+pub const MIN_ZOOM_RATE: f64 = 0.05;
+/// Maximum zoom-mapping oscillation rate in Hz.
+pub const MAX_ZOOM_RATE: f64 = 1.0;
+
+/// Clamp a zoom amplitude to `MIN_ZOOM_AMPLITUDE..=MAX_ZOOM_AMPLITUDE`.
+pub fn clamp_zoom_amplitude(amplitude: f64) -> f64 {
+    if !amplitude.is_finite() {
+        DEFAULT_ZOOM_AMPLITUDE
+    } else {
+        amplitude.clamp(MIN_ZOOM_AMPLITUDE, MAX_ZOOM_AMPLITUDE)
+    }
+}
+
+/// Clamp a zoom oscillation rate: 0 disables oscillation (the amplitude is
+/// applied directly); positive values are limited to `MIN_ZOOM_RATE..=MAX_ZOOM_RATE`.
+pub fn clamp_zoom_rate(rate: f64) -> f64 {
+    if !rate.is_finite() || rate <= 0.0 {
+        0.0
+    } else {
+        rate.clamp(MIN_ZOOM_RATE, MAX_ZOOM_RATE)
+    }
+}
 /// Default sinusoidal-mapping amplitude of the coordinate scaling.
 pub const DEFAULT_SINUSOIDAL_AMPLITUDE: f64 = MAX_SINUSOIDAL_AMPLITUDE;
 /// Minimum sinusoidal-mapping amplitude.
@@ -89,6 +121,10 @@ pub enum Mapping {
     Gravity,
     /// Pure rotation around the screen centre (no other distortion).
     Spin,
+    /// Zoom around the screen centre: coordinates are divided by the zoom
+    /// factor, which is either fixed or oscillates between 1.0 and the
+    /// configured amplitude.
+    Zoom,
     /// Sinusoidal radial ripple: coordinates are scaled about the screen
     /// centre by `1 + amplitude * sin(distance in tiles * scale)`.
     Sinusoidal,
@@ -109,6 +145,7 @@ impl Mapping {
             Mapping::Hyperbolic
                 | Mapping::Gravity
                 | Mapping::Spin
+                | Mapping::Zoom
                 | Mapping::Sinusoidal
                 | Mapping::SinusoidalAngle
                 | Mapping::PerlinDisplacement
@@ -134,6 +171,10 @@ pub struct MappingSpec {
     pub gravity_swirl: f64,
     #[serde(default = "default_spin_rate")]
     pub spin_rate: f64,
+    #[serde(default = "default_zoom_amplitude")]
+    pub zoom_amplitude: f64,
+    #[serde(default = "default_zoom_rate")]
+    pub zoom_rate: f64,
     #[serde(default = "default_sinusoidal_amplitude")]
     pub sinusoidal_amplitude: f64,
     #[serde(default = "default_sinusoidal_scale")]
@@ -161,6 +202,8 @@ impl Default for MappingSpec {
             gravity_depth: DEFAULT_GRAVITY_DEPTH,
             gravity_swirl: DEFAULT_GRAVITY_SWIRL,
             spin_rate: DEFAULT_SPIN_RATE,
+            zoom_amplitude: DEFAULT_ZOOM_AMPLITUDE,
+            zoom_rate: DEFAULT_ZOOM_RATE,
             sinusoidal_amplitude: DEFAULT_SINUSOIDAL_AMPLITUDE,
             sinusoidal_scale: DEFAULT_SINUSOIDAL_SCALE,
             sinusoidal_angle: DEFAULT_SINUSOIDAL_ANGLE,
@@ -188,6 +231,8 @@ impl MappingSpec {
             .hyperbolic_scale
             .clamp(MIN_HYPERBOLIC_SCALE, MAX_HYPERBOLIC_SCALE);
         self.spin_rate = clamp_spin_rate(self.spin_rate);
+        self.zoom_amplitude = clamp_zoom_amplitude(self.zoom_amplitude);
+        self.zoom_rate = clamp_zoom_rate(self.zoom_rate);
         self.sinusoidal_cycle = self
             .sinusoidal_cycle
             .clamp(MIN_SINUSOIDAL_CYCLE, MAX_SINUSOIDAL_CYCLE);
@@ -238,6 +283,12 @@ fn default_gravity_swirl() -> f64 {
 }
 fn default_spin_rate() -> f64 {
     DEFAULT_SPIN_RATE
+}
+fn default_zoom_amplitude() -> f64 {
+    DEFAULT_ZOOM_AMPLITUDE
+}
+fn default_zoom_rate() -> f64 {
+    DEFAULT_ZOOM_RATE
 }
 fn default_sinusoidal_amplitude() -> f64 {
     DEFAULT_SINUSOIDAL_AMPLITUDE
@@ -347,6 +398,15 @@ impl MappingChain {
     pub fn has_perlin_rate(&self) -> bool {
         self.as_slice().iter().any(|s| {
             matches!(s.mapping, Mapping::PerlinDisplacement) && s.perlin_rate > 0.0
+        })
+    }
+
+    /// Whether any mapping in the chain is a zoom that oscillates.
+    pub fn has_zoom_rate(&self) -> bool {
+        self.as_slice().iter().any(|s| {
+            matches!(s.mapping, Mapping::Zoom)
+                && s.zoom_rate > 0.0
+                && (s.zoom_amplitude - 1.0).abs() > 1e-12
         })
     }
 }
