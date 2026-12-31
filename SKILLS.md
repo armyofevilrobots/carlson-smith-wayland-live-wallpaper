@@ -325,6 +325,9 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   RGB when nothing matches. Raw inotify (libc, no crate) watches the dms dir for atomic saves; the fd joins the
   main poll loop. Applied themes clear fg/bg and are persisted. The GUI reloads config.toml when its mtime
   changes externally (guarded by tracking its own saves).
+- Versioning reminder: **increment the MINOR version number every time a new feature is added, and the PATCH
+  version number every time a bug is fixed or an existing feature is modified.** Keep `Cargo.toml`'s `version`
+  and `PKGBUILD`'s `pkgver` in sync.
 - Packaging: `PKGBUILD` builds from the checkout (`$startdir`) with `CARGO_TARGET_DIR=$srcdir/target` and installs via
   `make install PREFIX=$pkgdir/usr`; `make archinstall` runs `makepkg -si`. **Whenever the Cargo version differs from
   the PKGBUILD, update the PKGBUILD to match it** (`pkgver` = `Cargo.toml` `version`, and bump `pkgrel` for repackaging
