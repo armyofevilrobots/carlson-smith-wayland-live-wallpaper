@@ -962,6 +962,7 @@ fn pattern_sinusoidal_phase_updates_the_cpu_render() {
             mapping: Mapping::Sinusoidal,
             sinusoidal_amplitude: 0.25,
             sinusoidal_scale: 1.0,
+            sinusoidal_cycle: 1.0,
             ..MappingSpec::default()
         }),
         base: 128,
@@ -978,19 +979,22 @@ fn pattern_sinusoidal_phase_updates_the_cpu_render() {
                     mapping,
                     sinusoidal_amplitude: 0.25,
                     sinusoidal_scale: 1.0,
+                    sinusoidal_cycle: 1.0,
                     ..MappingSpec::default()
                 }),
                 ..cfg
             },
         );
         let start = p.downsample_full();
-        p.set_sinusoidal_phase(std::f64::consts::FRAC_PI_2);
+        // 0.25 s at 1 cycle/s = π/2 phase.
+        p.set_animation_time(0.25);
         assert_ne!(
             start,
             p.downsample_full(),
-            "{mapping:?}: phase must change the image"
+            "{mapping:?}: animation time must change the image"
         );
-        p.set_sinusoidal_phase(std::f64::consts::TAU);
+        // 1.0 s at 1 cycle/s = 2π, equal to phase 0.
+        p.set_animation_time(1.0);
         assert_eq!(
             start,
             p.downsample_full(),
@@ -1196,4 +1200,50 @@ fn gpu_source_pattern_skips_the_cpu_buffer_but_keeps_tile_state() {
     assert!(p.torus_buffer_bgra().is_empty());
     let after = p.tile_instances();
     assert_ne!(before, after);
+}
+
+#[test]
+fn pattern_spin_updates_the_cpu_render() {
+    use crate::config::{MappingChain, MappingSpec};
+    use crate::Mapping;
+    let cfg = Config {
+        mappings: MappingChain::single(MappingSpec {
+            mapping: Mapping::Spin,
+            spin_rate: 0.25,
+            ..MappingSpec::default()
+        }),
+        base: 128,
+        passes: 2,
+        probability: 0.8,
+        ..Config::default()
+    };
+    let mut p = test_pattern(320, 240, cfg);
+    let start = p.downsample_full();
+    p.set_animation_time(0.25);
+    assert_ne!(start, p.downsample_full(), "animation time must change the image");
+    p.set_animation_time(0.0);
+    assert_eq!(start, p.downsample_full(), "returning to time 0 restores the image");
+}
+
+#[test]
+fn pattern_perlin_rate_updates_the_cpu_render() {
+    use crate::config::{MappingChain, MappingSpec};
+    use crate::Mapping;
+    let cfg = Config {
+        mappings: MappingChain::single(MappingSpec {
+            mapping: Mapping::PerlinDisplacement,
+            perlin_rate: 0.5,
+            ..MappingSpec::default()
+        }),
+        base: 128,
+        passes: 2,
+        probability: 0.8,
+        ..Config::default()
+    };
+    let mut p = test_pattern(320, 240, cfg);
+    let start = p.downsample_full();
+    p.set_animation_time(0.5);
+    assert_ne!(start, p.downsample_full(), "perlin rate time must change the image");
+    p.set_animation_time(0.0);
+    assert_eq!(start, p.downsample_full(), "returning to time 0 restores the image");
 }

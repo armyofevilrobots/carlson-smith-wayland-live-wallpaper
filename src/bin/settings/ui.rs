@@ -5,7 +5,8 @@ use carlson_wallpaper::settings::{
     MAX_MAPPINGS, MAX_SINUSOIDAL_CYCLE, MIN_SINUSOIDAL_CYCLE,
 };
 use carlson_wallpaper::truchet::config::{
-    MAX_PERLIN_AMPLITUDE, MAX_PERLIN_OCTAVES, MAX_PERLIN_SCALE, MAX_SINUSOIDAL_AMPLITUDE,
+    MAX_HYPERBOLIC_SCALE, MAX_PERLIN_AMPLITUDE, MAX_PERLIN_OCTAVES, MAX_PERLIN_RATE,
+    MAX_PERLIN_SCALE, MAX_SINUSOIDAL_AMPLITUDE, MAX_SPIN_RATE, MIN_HYPERBOLIC_SCALE,
     MIN_PERLIN_AMPLITUDE, MIN_PERLIN_OCTAVES, MIN_PERLIN_SCALE, MIN_SINUSOIDAL_AMPLITUDE,
 };
 use eframe::egui;
@@ -36,7 +37,17 @@ pub fn show(
 
     egui::CentralPanel::default().show(ui, |ui| {
         egui::ScrollArea::vertical().show(ui, |ui| {
-            if let Some(open) = heading_accordion(ui, "Appearance", accordion_open(settings, "appearance", true), |ui| {
+            configure_slider_width(ui);
+            let theme_open = accordion_open(settings, "appearance", true);
+            let theme_title = if theme_open {
+                "Theme".to_string()
+            } else {
+                format!(
+                    "Theme ({})",
+                    settings.theme.as_deref().unwrap_or("(default)")
+                )
+            };
+            if let Some(open) = heading_accordion(ui, "appearance", &theme_title, theme_open, |ui| {
 
                 // Theme ---------------------------------------------------------
                 // While following DMS/Dux the selector is disabled, but still shows
@@ -70,10 +81,85 @@ pub fn show(
                     changed = true;
                 }
 
-                // Mappings -----------------------------------------------------
-                // Each mapping is its own sub-accordion with a drag handle and
-                // a trashcan; dragging a handle onto another mapping reorders
-                // the chain.
+                // Foreground / background colors --------------------------------
+                let (fg, bg) = settings
+                    .resolve_colors()
+                    .unwrap_or((0xFF000000, 0xFF22304F));
+                ui.horizontal(|ui| {
+                    ui.label("Foreground");
+                    let mut c = [(fg >> 16) as u8, (fg >> 8) as u8, fg as u8];
+                    if egui::widgets::color_picker::color_edit_button_srgb(ui, &mut c).changed() {
+                        settings.fg = Some(format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]));
+                        changed = true;
+                    }
+                    ui.label("Background");
+                    let mut b = [(bg >> 16) as u8, (bg >> 8) as u8, bg as u8];
+                    if egui::widgets::color_picker::color_edit_button_srgb(ui, &mut b).changed() {
+                        settings.bg = Some(format!("#{:02x}{:02x}{:02x}", b[0], b[1], b[2]));
+                        changed = true;
+                    }
+                });
+
+            }) {
+                settings.accordions.insert("appearance".to_string(), open);
+                changed = true;
+            }
+            ui.separator();
+            // Subdivision ----------------------------------------------------
+            if let Some(open) = heading_accordion(ui, "subdivision", "Subdivision", accordion_open(settings, "subdivision", true), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Subdivision strategy");
+                    let options = [
+                        "none",
+                        "left",
+                        "right",
+                        "radius",
+                        "radius-inv",
+                        "symmetric-in",
+                        "symmetric-out",
+                    ];
+                    let mut sel = settings.subdivision_strategy.clone();
+                    egui::ComboBox::from_id_salt("subdivision_strategy_combo")
+                        .selected_text(sel.clone())
+                        .show_ui(ui, |ui| {
+                            for o in options {
+                                ui.selectable_value(&mut sel, o.to_string(), o);
+                            }
+                        });
+                    if sel != settings.subdivision_strategy {
+                        settings.subdivision_strategy = sel;
+                        changed = true;
+                    }
+                });
+                if ui
+                    .add(egui::Slider::new(&mut settings.probability, 0.0..=1.0).text("Probability"))
+                    .changed()
+                {
+                    changed = true;
+                }
+                if ui
+                    .add(egui::Slider::new(&mut settings.tile_size, 16..=512).text("Tile size"))
+                    .changed()
+                {
+                    changed = true;
+                }
+                if ui
+                    .add(egui::Slider::new(&mut settings.passes, 0..=6).text("Subdivision passes"))
+                    .changed()
+                {
+                    changed = true;
+                }
+            }) {
+                settings.accordions.insert("subdivision".to_string(), open);
+                changed = true;
+            }
+
+            ui.separator();
+            // Mapping ---------------------------------------------------------
+            // Each mapping is its own sub-accordion with a drag handle and
+            // a trashcan; dragging a handle onto another mapping reorders
+            // the chain.
+            if let Some(open) = heading_accordion(ui, "mapping", "Mapping", accordion_open(settings, "mapping", true), |ui| {
                 let mut delete_index: Option<usize> = None;
                 let mut move_from_to: Option<(usize, usize)> = None;
                 let mapping_count = settings.mappings.len();
@@ -157,99 +243,12 @@ pub fn show(
                         changed = true;
                     }
                 });
-                if settings
-                    .mappings
-                    .iter()
-                    .any(|m| matches!(m.mapping, Mapping::Sinusoidal | Mapping::SinusoidalAngle))
-                {
-                    if ui
-                        .add(
-                            egui::Slider::new(
-                                &mut settings.sinusoidal_cycle,
-                                MIN_SINUSOIDAL_CYCLE..=MAX_SINUSOIDAL_CYCLE,
-                            )
-                            .text("Cycle (Hz)"),
-                        )
-                        .on_hover_text(
-                            "Cycles of 2π per second at the screen centre (positive = waves outward, negative = inward, 0 = static)",
-                        )
-                        .changed()
-                    {
-                        changed = true;
-                    }
-                }
-
-                // Foreground / background colors --------------------------------
-                let (fg, bg) = settings
-                    .resolve_colors()
-                    .unwrap_or((0xFF000000, 0xFF22304F));
-                ui.horizontal(|ui| {
-                    ui.label("Foreground");
-                    let mut c = [(fg >> 16) as u8, (fg >> 8) as u8, fg as u8];
-                    if egui::widgets::color_picker::color_edit_button_srgb(ui, &mut c).changed() {
-                        settings.fg = Some(format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]));
-                        changed = true;
-                    }
-                    ui.label("Background");
-                    let mut b = [(bg >> 16) as u8, (bg >> 8) as u8, bg as u8];
-                    if egui::widgets::color_picker::color_edit_button_srgb(ui, &mut b).changed() {
-                        settings.bg = Some(format!("#{:02x}{:02x}{:02x}", b[0], b[1], b[2]));
-                        changed = true;
-                    }
-                });
-
-                // Subdivision strategy -----------------------------------------
-                ui.horizontal(|ui| {
-                    ui.label("Subdivision strategy");
-                    let options = [
-                        "none",
-                        "left",
-                        "right",
-                        "radius",
-                        "radius-inv",
-                        "symmetric-in",
-                        "symmetric-out",
-                    ];
-                    let mut sel = settings.subdivision_strategy.clone();
-                    egui::ComboBox::from_id_salt("subdivision_strategy_combo")
-                        .selected_text(sel.clone())
-                        .show_ui(ui, |ui| {
-                            for o in options {
-                                ui.selectable_value(&mut sel, o.to_string(), o);
-                            }
-                        });
-                    if sel != settings.subdivision_strategy {
-                        settings.subdivision_strategy = sel;
-                        changed = true;
-                    }
-                });
-
-                // Probability / tile size / passes ------------------------------
-                if ui
-                    .add(egui::Slider::new(&mut settings.probability, 0.0..=1.0).text("Probability"))
-                    .changed()
-                {
-                    changed = true;
-                }
-                if ui
-                    .add(egui::Slider::new(&mut settings.tile_size, 16..=512).text("Tile size"))
-                    .changed()
-                {
-                    changed = true;
-                }
-                if ui
-                    .add(egui::Slider::new(&mut settings.passes, 0..=6).text("Subdivision passes"))
-                    .changed()
-                {
-                    changed = true;
-                }
-
             }) {
-                settings.accordions.insert("appearance".to_string(), open);
+                settings.accordions.insert("mapping".to_string(), open);
                 changed = true;
             }
             ui.separator();
-            if let Some(open) = heading_accordion(ui, "Entropy", accordion_open(settings, "entropy", true), |ui| {
+            if let Some(open) = heading_accordion(ui, "entropy", "Entropy", accordion_open(settings, "entropy", true), |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Rotation rate");
                     if ui
@@ -326,7 +325,7 @@ pub fn show(
                 changed = true;
             }
             ui.separator();
-            if let Some(open) = heading_accordion(ui, "Exclude motifs", accordion_open(settings, "exclude", false), |ui| {
+            if let Some(open) = heading_accordion(ui, "exclude", "Exclude motifs", accordion_open(settings, "exclude", false), |ui| {
                 ui.label("Click a tile to exclude it (press again to enable).");
                 ui.label("Excluded tiles appear pressed:");
                 changed |= exclude_grid(ui, settings, tiles);
@@ -335,7 +334,7 @@ pub fn show(
                 changed = true;
             }
             ui.separator();
-            if let Some(open) = heading_accordion(ui, "Advanced", accordion_open(settings, "advanced", false), |ui| {
+            if let Some(open) = heading_accordion(ui, "advanced", "Advanced", accordion_open(settings, "advanced", false), |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Callback retry delay");
                     if ui
@@ -398,6 +397,7 @@ fn mapping_display_name(mapping: Mapping) -> &'static str {
         Mapping::Linear => "Linear",
         Mapping::Hyperbolic => "Hyperbolic",
         Mapping::Gravity => "Gravity",
+        Mapping::Spin => "Spin",
         Mapping::Sinusoidal => "Sinusoidal",
         Mapping::SinusoidalAngle => "Sinusoidal-angle",
         Mapping::PerlinDisplacement => "Perlin-displacement",
@@ -514,6 +514,7 @@ fn mapping_controls(ui: &mut egui::Ui, index: usize, spec: &mut MappingSpec) -> 
                     Mapping::Linear,
                     Mapping::Hyperbolic,
                     Mapping::Gravity,
+                    Mapping::Spin,
                     Mapping::Sinusoidal,
                     Mapping::SinusoidalAngle,
                     Mapping::PerlinDisplacement,
@@ -526,6 +527,23 @@ fn mapping_controls(ui: &mut egui::Ui, index: usize, spec: &mut MappingSpec) -> 
             changed = true;
         }
     });
+
+    // Hyperbolic parameters ------------------------------------------------
+    if spec.mapping == Mapping::Hyperbolic {
+        if ui
+            .add(
+                egui::Slider::new(&mut spec.hyperbolic_scale, MIN_HYPERBOLIC_SCALE..=MAX_HYPERBOLIC_SCALE)
+                    .step_by(0.05)
+                    .text("Pole scale"),
+            )
+            .on_hover_text(
+                "Scales the distance between the two poles (1.0 = default; 2.0 is like a screen twice as wide)",
+            )
+            .changed()
+        {
+            changed = true;
+        }
+    }
 
     // Gravity parameters --------------------------------------------------
     if spec.mapping == Mapping::Gravity {
@@ -558,6 +576,21 @@ fn mapping_controls(ui: &mut egui::Ui, index: usize, spec: &mut MappingSpec) -> 
         }
     }
 
+    // Spin parameters ------------------------------------------------------
+    if spec.mapping == Mapping::Spin {
+        if ui
+            .add(
+                egui::Slider::new(&mut spec.spin_rate, 0.0..=MAX_SPIN_RATE)
+                    .step_by(0.005)
+                    .text("Spin rate (rev/s)"),
+            )
+            .on_hover_text("Full rotations of the tile field per second (0.0 to 0.25; 0 = static)")
+            .changed()
+        {
+            changed = true;
+        }
+    }
+
     // Sinusoidal parameters ------------------------------------------------
     let sinusoidal = matches!(
         spec.mapping,
@@ -582,6 +615,21 @@ fn mapping_controls(ui: &mut egui::Ui, index: usize, spec: &mut MappingSpec) -> 
         if ui
             .add(egui::Slider::new(&mut spec.sinusoidal_scale, 0.0..=10.0).text("Scale (k)"))
             .on_hover_text("Angular scale in radians per largest tile")
+            .changed()
+        {
+            changed = true;
+        }
+        if ui
+            .add(
+                egui::Slider::new(
+                    &mut spec.sinusoidal_cycle,
+                    MIN_SINUSOIDAL_CYCLE..=MAX_SINUSOIDAL_CYCLE,
+                )
+                .text("Cycle (Hz)"),
+            )
+            .on_hover_text(
+                "Cycles of 2π per second at the screen centre (positive = waves outward, negative = inward, 0 = static)",
+            )
             .changed()
         {
             changed = true;
@@ -641,15 +689,72 @@ fn mapping_controls(ui: &mut egui::Ui, index: usize, spec: &mut MappingSpec) -> 
         {
             changed = true;
         }
+        if ui
+            .add(
+                egui::Slider::new(&mut spec.perlin_rate, 0.0..=MAX_PERLIN_RATE)
+                    .step_by(0.01)
+                    .text("Rate (noise/s)"),
+            )
+            .on_hover_text(
+                "Moves the sampling plane through the noise's z axis at this rate (0 = static); gives a crawling noise effect",
+            )
+            .changed()
+        {
+            changed = true;
+        }
     }
 
     changed
+}
+
+/// Give every slider one uniform width that uses the available Settings
+/// window width, reserving enough room for the longest label and value box so
+/// no label wraps onto the next line.
+fn configure_slider_width(ui: &mut egui::Ui) {
+    let indent = ui.spacing().indent;
+    let spacing = ui.spacing().item_spacing.x;
+    // Sliders live at most two indentation levels deep (Mapping accordion ->
+    // mapping entry); leave a little margin for the scrollbar.
+    let available = (ui.available_width() - 2.0 * indent - 12.0).max(120.0);
+    let font = ui.style().text_styles[&egui::TextStyle::Body].clone();
+    const LABELS: &[&str] = &[
+        "Probability",
+        "Tile size",
+        "Subdivision passes",
+        "Pole scale",
+        "Well radius",
+        "Depth",
+        "Swirl",
+        "Spin rate (rev/s)",
+        "Amplitude",
+        "Scale (k)",
+        "Cycle (Hz)",
+        "Angle",
+        "Octaves",
+        "Scale",
+        "Rate (noise/s)",
+    ];
+    let max_label = LABELS
+        .iter()
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap((*label).to_owned(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x
+        })
+        .fold(0.0f32, f32::max);
+    // The numeric value box is at least `interact_size.x`; reserve a bit more
+    // for values like "-0.250", plus two item gaps and a safety margin.
+    let value_box = ui.spacing().interact_size.x.max(64.0);
+    let width = (available - max_label - value_box - 2.0 * spacing - 8.0).max(80.0);
+    ui.spacing_mut().slider_width = width;
 }
 
 /// A collapsing section whose label is as large as the section headings.
 /// `open` is the saved state; returns `Some(new_open)` when the user toggles it.
 fn heading_accordion(
     ui: &mut egui::Ui,
+    id_salt: &str,
     title: &str,
     open: bool,
     body: impl FnOnce(&mut egui::Ui),
@@ -660,6 +765,7 @@ fn heading_accordion(
             .text_styles
             .insert(egui::TextStyle::Button, heading_font);
         egui::CollapsingHeader::new(title)
+            .id_salt(id_salt)
             .default_open(open)
             .show(ui, body)
     });

@@ -638,12 +638,14 @@ fn sinusoidal_phase_changes_the_lut() {
             mapping: Mapping::Sinusoidal,
             sinusoidal_amplitude: 0.25,
             sinusoidal_scale: 1.0,
+            sinusoidal_cycle: 1.0,
             ..MappingSpec::default()
         }),
         ..Config::default()
     };
-    let a = WarpLut::new_with_phase(320, 240, (320, 240), cfg, 0.0);
-    let b = WarpLut::new_with_phase(320, 240, (320, 240), cfg, std::f64::consts::FRAC_PI_2);
+    let a = WarpLut::new_with_animation(320, 240, (320, 240), cfg, 0.0);
+    // 0.25 s at 1 cycle/s = π/2 phase.
+    let b = WarpLut::new_with_animation(320, 240, (320, 240), cfg, 0.25);
     let at = (a.rows / 2) * a.cols + a.cols / 2 + 3;
     assert!(
         (a.sx[at] - b.sx[at]).abs() > 0.1 || (a.sy[at] - b.sy[at]).abs() > 0.1,
@@ -675,7 +677,7 @@ fn mapping_chain_composes_in_visual_order() {
         .unwrap(),
         ..Config::default()
     };
-    let eval = MappingChainEval::new(w, h, &cfg, 0.0);
+    let eval = MappingChainEval::new(w, h, &cfg);
     let (px, py) = (523.0, 271.0);
     let dx = px - cx;
     let dy = py - cy;
@@ -703,7 +705,7 @@ fn mapping_chain_composes_in_visual_order() {
         .unwrap(),
         ..cfg
     };
-    let rev_eval = MappingChainEval::new(w, h, &reversed, 0.0);
+    let rev_eval = MappingChainEval::new(w, h, &reversed);
     let (rox, roy) = rev_eval.offset(dx, dy);
     assert!((ox - rox).abs() > 1e-6 || (oy - roy).abs() > 1e-6);
 
@@ -716,7 +718,129 @@ fn mapping_chain_composes_in_visual_order() {
         .unwrap(),
         ..Config::default()
     };
-    let lin_eval = MappingChainEval::new(w, h, &with_linear, 0.0);
-    let single = MappingChainEval::new(w, h, &Config::with_mapping(Mapping::Hyperbolic), 0.0);
+    let lin_eval = MappingChainEval::new(w, h, &with_linear);
+    let single = MappingChainEval::new(w, h, &Config::with_mapping(Mapping::Hyperbolic));
     assert_eq!(lin_eval.offset(dx, dy), single.offset(dx, dy));
+}
+
+#[test]
+fn spin_rotates_the_whole_field() {
+    use crate::config::{MappingChain, MappingSpec};
+    use crate::warp::MappingChainEval;
+    use crate::Mapping;
+    let (w, h) = (800usize, 600usize);
+    let (cx, cy) = (400.0f64, 300.0f64);
+    let period = (800usize, 600usize);
+    let cfg = Config {
+        mappings: MappingChain::single(MappingSpec {
+            mapping: Mapping::Spin,
+            spin_rate: 0.25, // one quarter turn per second
+            ..MappingSpec::default()
+        }),
+        ..Config::default()
+    };
+    let (px, py) = (610.0f64, 260.0f64);
+    let dx = px - cx;
+    let dy = py - cy;
+    let eval0 = MappingChainEval::new_with_animation(w, h, &cfg, 0.0);
+    let eval_quarter = MappingChainEval::new_with_animation(w, h, &cfg, 1.0);
+    let eval_full = MappingChainEval::new_with_animation(w, h, &cfg, 4.0);
+    let (ox, oy) = eval0.offset(dx, dy);
+    assert_eq!((ox, oy), (dx, dy), "rate 0 / time 0 is the identity");
+    let (qx, qy) = eval_quarter.offset(dx, dy);
+    // 1 s at 0.25 rotations/s = +90 degrees: (ox, oy) -> (-oy, ox).
+    assert!((qx - (-oy)).abs() < 1e-9, "qx {qx} vs {}", -oy);
+    assert!((qy - ox).abs() < 1e-9, "qy {qy} vs {ox}");
+    let (fx, fy) = eval_full.offset(dx, dy);
+    assert!(
+        (fx - ox).abs() < 1e-9 && (fy - oy).abs() < 1e-9,
+        "one full turn is identity"
+    );
+
+    // Pure rotation keeps the Jacobian singular values at 1 (mip level 0).
+    let (_, _, l0) = eval0.source(px, py, cx, cy, period);
+    let (_, _, lq) = eval_quarter.source(px, py, cx, cy, period);
+    assert_eq!(l0, 0.0);
+    assert_eq!(lq, 0.0);
+
+    // A static spin mapping (rate 0) is unaffected by time.
+    let static_cfg = Config {
+        mappings: MappingChain::single(MappingSpec {
+            mapping: Mapping::Spin,
+            spin_rate: 0.0,
+            ..MappingSpec::default()
+        }),
+        ..Config::default()
+    };
+    let a = MappingChainEval::new_with_animation(w, h, &static_cfg, 0.0);
+    let b = MappingChainEval::new_with_animation(w, h, &static_cfg, 0.75);
+    assert_eq!(a.offset(dx, dy), b.offset(dx, dy));
+
+    // Rates above the 0.25 maximum are clamped.
+    let over_cfg = Config {
+        mappings: MappingChain::single(MappingSpec {
+            mapping: Mapping::Spin,
+            spin_rate: 2.0,
+            ..MappingSpec::default()
+        }),
+        ..Config::default()
+    };
+    let clamped = MappingChainEval::new_with_animation(w, h, &over_cfg, 1.0);
+    let (cx_out, cy_out) = clamped.offset(dx, dy);
+    assert!((cx_out - qx).abs() < 1e-9 && (cy_out - qy).abs() < 1e-9);
+}
+
+#[test]
+fn perlin_3d_z_changes_the_noise_and_mapping_offset() {
+    use crate::config::{MappingChain, MappingSpec};
+    use crate::warp::{MappingChainEval, PerlinProfile};
+    use crate::Mapping;
+    let p = PerlinProfile::new(4, 0.5, 1.0, 180);
+    let (a0, b0) = p.displacement_at(37.0, -21.0, 0.0);
+    let (a1, b1) = p.displacement_at(37.0, -21.0, 0.7);
+    assert!(
+        (a0 - a1).abs() > 1e-6 || (b0 - b1).abs() > 1e-6,
+        "z must change the 3D Perlin field"
+    );
+    let cfg = Config {
+        mappings: MappingChain::single(MappingSpec {
+            mapping: Mapping::PerlinDisplacement,
+            perlin_rate: 0.5,
+            ..MappingSpec::default()
+        }),
+        ..Config::default()
+    };
+    let t0 = MappingChainEval::new_with_animation(800, 600, &cfg, 0.0);
+    let t1 = MappingChainEval::new_with_animation(800, 600, &cfg, 0.5);
+    let (x0, y0) = t0.offset(37.0, -21.0);
+    let (x1, y1) = t1.offset(37.0, -21.0);
+    assert!(
+        (x0 - x1).abs() > 1e-6 || (y0 - y1).abs() > 1e-6,
+        "animation time must move the Perlin sampling plane"
+    );
+}
+
+#[test]
+fn hyperbolic_scale_stretches_pole_distance() {
+    use crate::Mapping;
+    let (w, h) = (800usize, 600usize);
+    let base = Config::with_mapping(Mapping::Hyperbolic);
+    let scaled = Config {
+        mappings: crate::config::MappingChain::single(crate::config::MappingSpec {
+            mapping: Mapping::Hyperbolic,
+            hyperbolic_scale: 2.0,
+            ..crate::config::MappingSpec::default()
+        }),
+        ..Config::default()
+    };
+    let a = crate::warp::MappingChainEval::new_with_animation(w, h, &base, 0.0);
+    let b = crate::warp::MappingChainEval::new_with_animation(w, h, &scaled, 0.0);
+    let (ox, oy) = a.offset(300.0, 200.0);
+    let (qx, qy) = b.offset(300.0, 200.0);
+    assert!(
+        (ox - qx).abs() > 1e-6 || (oy - qy).abs() > 1e-6,
+        "hyperbolic_scale must change the mapping"
+    );
+    // The centre stays fixed.
+    assert_eq!(a.offset(0.0, 0.0), b.offset(0.0, 0.0));
 }

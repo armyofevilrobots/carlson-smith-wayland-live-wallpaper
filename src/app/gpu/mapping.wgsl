@@ -17,15 +17,19 @@ const MAX_R: f32 = 0.999;
 
 struct MappingSpec {
     mapping: u32,
+    hyperbolic_scale: f32,
     gravity_rt: f32,
     gravity_swirl: f32,
     gravity_step: f32,
+    spin_rate: f32,
     sinusoidal_amplitude: f32,
     sinusoidal_scale: f32,
     sinusoidal_angle: f32,
+    sinusoidal_cycle: f32,
     perlin_octaves: u32,
     perlin_amplitude: f32,
     perlin_scale: f32,
+    perlin_rate: f32,
     _padding0: f32,
     _padding1: f32,
 };
@@ -37,7 +41,7 @@ struct Params {
     base: f32,
     radius: f32,
     k: f32,
-    sinusoidal_phase: f32,
+    animation_time: f32,
     mapping_count: u32,
     _padding: f32,
     specs: array<MappingSpec, 8>,
@@ -53,54 +57,60 @@ fn perlin_fade(t: f32) -> f32 {
     return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
 }
 
-fn perlin_grad(hash: u32, x: f32, y: f32) -> f32 {
-    switch hash & 7u {
-        case 0u: { return x; }
-        case 1u: { return -x; }
-        case 2u: { return y; }
-        case 3u: { return -y; }
-        case 4u: { return 0.70710678 * (x + y); }
-        case 5u: { return 0.70710678 * (-x + y); }
-        case 6u: { return 0.70710678 * (x - y); }
-        default: { return 0.70710678 * (-x - y); }
-    }
+fn perlin_grad(hash: u32, x: f32, y: f32, z: f32) -> f32 {
+    let h = hash & 15u;
+    let u = select(y, x, h < 8u);
+    let v = select(select(z, x, h == 12u || h == 14u), y, h < 4u);
+    return select(-u, u, (h & 1u) == 0u) + select(-v, v, (h & 2u) == 0u);
 }
 
-// Permutation lookup: `offset` is 0 for the x-displacement table and 512 for
-// the y-displacement table (each 512 entries, values 0..=255).
-fn perlin_hash(x: i32, y: i32, offset: u32) -> u32 {
-    let xi = u32(x & 255);
-    let yi = u32(y & 255);
-    let px = perlin_perm[offset + xi];
-    return perlin_perm[offset + px + yi];
-}
-
-fn perlin2(x: f32, y: f32, offset: u32) -> f32 {
+fn perlin3(x: f32, y: f32, z: f32, offset: u32) -> f32 {
     let x0 = floor(x);
     let y0 = floor(y);
+    let z0 = floor(z);
     let xf = x - x0;
     let yf = y - y0;
-    let xi = i32(x0);
-    let yi = i32(y0);
+    let zf = z - z0;
+    let xi = u32(i32(x0) & 255);
+    let yi = u32(i32(y0) & 255);
+    let zi = u32(i32(z0) & 255);
     let u = perlin_fade(xf);
     let v = perlin_fade(yf);
-    let n00 = perlin_grad(perlin_hash(xi, yi, offset), xf, yf);
-    let n10 = perlin_grad(perlin_hash(xi + 1, yi, offset), xf - 1.0, yf);
-    let n01 = perlin_grad(perlin_hash(xi, yi + 1, offset), xf, yf - 1.0);
-    let n11 = perlin_grad(perlin_hash(xi + 1, yi + 1, offset), xf - 1.0, yf - 1.0);
-    let a = mix(n00, n10, u);
-    let b = mix(n01, n11, u);
-    return mix(a, b, v);
+    let w = perlin_fade(zf);
+
+    let a = perlin_perm[offset + xi] + yi;
+    let aa = perlin_perm[offset + a] + zi;
+    let ab = perlin_perm[offset + a + 1u] + zi;
+    let b = perlin_perm[offset + xi + 1u] + yi;
+    let ba = perlin_perm[offset + b] + zi;
+    let bb = perlin_perm[offset + b + 1u] + zi;
+
+    let n000 = perlin_grad(perlin_perm[offset + aa], xf, yf, zf);
+    let n100 = perlin_grad(perlin_perm[offset + ba], xf - 1.0, yf, zf);
+    let n010 = perlin_grad(perlin_perm[offset + ab], xf, yf - 1.0, zf);
+    let n110 = perlin_grad(perlin_perm[offset + bb], xf - 1.0, yf - 1.0, zf);
+    let n001 = perlin_grad(perlin_perm[offset + aa + 1u], xf, yf, zf - 1.0);
+    let n101 = perlin_grad(perlin_perm[offset + ba + 1u], xf - 1.0, yf, zf - 1.0);
+    let n011 = perlin_grad(perlin_perm[offset + ab + 1u], xf, yf - 1.0, zf - 1.0);
+    let n111 = perlin_grad(perlin_perm[offset + bb + 1u], xf - 1.0, yf - 1.0, zf - 1.0);
+
+    let x00 = mix(n000, n100, u);
+    let x10 = mix(n010, n110, u);
+    let x01 = mix(n001, n101, u);
+    let x11 = mix(n011, n111, u);
+    let y00 = mix(x00, x10, v);
+    let y01 = mix(x01, x11, v);
+    return mix(y00, y01, w);
 }
 
-fn perlin_fbm(pos: vec2<f32>, offset: u32, octaves: u32) -> f32 {
+fn perlin_fbm(pos: vec3<f32>, offset: u32, octaves: u32) -> f32 {
     var sum = 0.0;
     var norm = 0.0;
     var freq = 1.0;
     var amp = 1.0;
     let n = clamp(octaves, 1u, 8u);
     for (var i = 0u; i < n; i = i + 1u) {
-        sum = sum + amp * perlin2(pos.x * freq, pos.y * freq, offset);
+        sum = sum + amp * perlin3(pos.x * freq, pos.y * freq, pos.z * freq, offset);
         norm = norm + amp;
         amp = amp * 0.5;
         freq = freq * 2.0;
@@ -112,9 +122,12 @@ fn perlin_fbm(pos: vec2<f32>, offset: u32, octaves: u32) -> f32 {
 // offset. Linear (0) is the identity in centered coordinates.
 fn map_offset(spec: MappingSpec, q: vec2<f32>, index: u32) -> vec2<f32> {
     switch spec.mapping {
-        // Hyperbolic: conformal strip model of H^2.
+        // Hyperbolic: conformal strip model of H^2. `hyperbolic_scale` scales
+        // the disk radius (the distance between the two ideal poles).
         case 1u: {
-            var w = q / params.radius;
+            let hr = params.radius * spec.hyperbolic_scale;
+            let hk = params.k * spec.hyperbolic_scale;
+            var w = q / hr;
             let rr = length(w);
             if (rr > MAX_R) {
                 w = w * (MAX_R / rr);
@@ -124,7 +137,7 @@ fn map_offset(spec: MappingSpec, q: vec2<f32>, index: u32) -> vec2<f32> {
             let qy = 2.0 * w.y / den;
             let a = log(length(vec2<f32>(qx, qy)));
             let b = atan2(qy, qx);
-            return vec2<f32>(a * params.k, b * params.k);
+            return vec2<f32>(a * hk, b * hk);
         }
         // Gravity well: arc-length table + swirl.
         case 2u: {
@@ -143,23 +156,35 @@ fn map_offset(spec: MappingSpec, q: vec2<f32>, index: u32) -> vec2<f32> {
         // Sinusoidal: radial ripple.
         case 3u: {
             let r = length(q);
-            let f = 1.0 + spec.sinusoidal_amplitude * sin((r / params.base) * spec.sinusoidal_scale - params.sinusoidal_phase);
+            let phase = 6.283185307179586 * spec.sinusoidal_cycle * params.animation_time;
+            let f = 1.0 + spec.sinusoidal_amplitude * sin((r / params.base) * spec.sinusoidal_scale - phase);
             return q * f;
         }
         // Sinusoidal-angle: 1-D ripple along `sinusoidal_angle`.
         case 4u: {
             let u = q.x * cos(spec.sinusoidal_angle) + q.y * sin(spec.sinusoidal_angle);
             let d = abs(u);
-            let f = 1.0 + spec.sinusoidal_amplitude * sin((d / params.base) * spec.sinusoidal_scale - params.sinusoidal_phase);
+            let phase = 6.283185307179586 * spec.sinusoidal_cycle * params.animation_time;
+            let f = 1.0 + spec.sinusoidal_amplitude * sin((d / params.base) * spec.sinusoidal_scale - phase);
             return q * f;
         }
-        // Perlin displacement: independent x and y Perlin noise fields.
+        // Perlin displacement: independent x and y 3D Perlin noise fields;
+        // `perlin_rate` moves the sampling plane through z over time.
         case 5u: {
             let sample = (q / params.base) * spec.perlin_scale;
-            let nx = perlin_fbm(sample, 0u, spec.perlin_octaves);
-            let ny = perlin_fbm(sample, 512u, spec.perlin_octaves);
+            let z = spec.perlin_rate * params.animation_time;
+            let pos = vec3<f32>(sample.x, sample.y, z);
+            let nx = perlin_fbm(pos, 0u, spec.perlin_octaves);
+            let ny = perlin_fbm(pos, 512u, spec.perlin_octaves);
             let displacement = vec2<f32>(nx, ny) * spec.perlin_amplitude * params.base;
             return q + displacement;
+        }
+        // Pure spin: rotate coordinates around the centre, no other distortion.
+        case 6u: {
+            let angle = 6.283185307179586 * spec.spin_rate * params.animation_time;
+            let s = sin(angle);
+            let c = cos(angle);
+            return vec2<f32>(q.x * c - q.y * s, q.x * s + q.y * c);
         }
         // Linear is the identity in centered coordinates.
         default: {

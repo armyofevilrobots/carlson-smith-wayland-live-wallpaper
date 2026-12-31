@@ -28,11 +28,12 @@ pub trait AppAnimation {
     fn apply_animation_ticks(&mut self, expirations: [u64; 3]);
     /// Clear frame pacing state (e.g. after waking from display sleep).
     fn reset_frame_budget(&mut self);
-    /// Whether the sinusoidal wave animation should run (non-zero cycle,
-    /// sinusoidal mapping, and not asleep).
-    fn wave_active(&self) -> bool;
-    /// Advance the sinusoidal wave phase and redraw.
-    fn tick_wave(&mut self);
+    /// Whether the animation timer should run (sinusoidal wave with a
+    /// non-zero cycle, or a gravity field with a non-zero spin rate, and not
+    /// asleep).
+    fn animation_active(&self) -> bool;
+    /// Advance the sinusoidal wave phase / gravity spin time and redraw.
+    fn tick_animation(&mut self);
 
     /// Resorb `count` random tiles (subdivide or rejoin).
     fn tick_resorptions(&mut self, count: usize);
@@ -114,36 +115,38 @@ impl AppAnimation for App {
         self.animation_budget.reset_timing(Instant::now());
     }
 
-    fn wave_active(&self) -> bool {
-        self.wave_rate != 0.0 && !self.asleep && self.cfg.mappings.has_sinusoidal()
+    fn animation_active(&self) -> bool {
+        if self.asleep {
+            return false;
+        }
+        self.cfg.mappings.has_sinusoidal_cycle()
+            || self.cfg.mappings.has_spin_rate()
+            || self.cfg.mappings.has_perlin_rate()
     }
 
-    fn tick_wave(&mut self) {
-        if !self.wave_active() {
+    fn tick_animation(&mut self) {
+        if !self.animation_active() {
             return;
         }
         let now = Instant::now();
         let dt = now
-            .duration_since(self.last_wave_tick)
+            .duration_since(self.last_animation_tick)
             .as_secs_f64()
             .min(0.1);
-        self.last_wave_tick = now;
-        let phase = (self.sinusoidal_phase + std::f64::consts::TAU * self.wave_rate * dt)
-            .rem_euclid(std::f64::consts::TAU);
-        self.sinusoidal_phase = phase;
-        let phase_f = phase as f32;
+        self.last_animation_tick = now;
+        self.animation_time += dt;
 
         // CPU fallback warps the whole canvas: refresh it only at the existing
-        // warp throttle interval. GPU surfaces just get a new uniform value.
+        // warp throttle interval. GPU surfaces just get new uniform values.
         let cpu_due =
-            now.duration_since(self.last_cpu_wave) >= crate::truchet::warp::WARP_MIN_INTERVAL;
+            now.duration_since(self.last_cpu_animation) >= crate::truchet::warp::WARP_MIN_INTERVAL;
         if cpu_due {
-            self.last_cpu_wave = now;
+            self.last_cpu_animation = now;
         }
         for s in &mut self.surfaces {
             if s.gpu.is_some() {
                 if let (Some(renderer), Some(gpu_surface)) = (&self.gpu, s.gpu.as_mut()) {
-                    gpu_surface.set_sinusoidal_phase(renderer, phase_f);
+                    gpu_surface.set_animation_time(renderer, self.animation_time as f32);
                 }
                 s.needs_redraw = true;
                 continue;
@@ -157,7 +160,7 @@ impl AppAnimation for App {
             if s.buffer.is_none() || s.canvas.is_empty() {
                 continue;
             }
-            pattern.set_sinusoidal_phase(phase);
+            pattern.set_animation_time(self.animation_time);
             let full = Rect {
                 x: 0,
                 y: 0,

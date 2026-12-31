@@ -36,10 +36,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::settings::{
-    Config, ScheduleType, Settings, MAX_ANIMATION_RATE, MAX_SINUSOIDAL_CYCLE,
-    MIN_SINUSOIDAL_CYCLE,
-};
+use crate::settings::{Config, ScheduleType, Settings, MAX_ANIMATION_RATE};
 use smithay_client_toolkit::{
     compositor::CompositorState,
     output::OutputState,
@@ -107,15 +104,13 @@ pub struct App {
     /// motif (works like rotation-rate).
     mutation_rate: usize,
     mutation_type: ScheduleType,
-    /// Sinusoidal wave cycle rate (Hz of 2π at the screen centre; negative
-    /// reverses the direction).
-    wave_rate: f64,
-    /// Current sinusoidal wave phase in radians (0..2π).
-    sinusoidal_phase: f64,
-    /// When the wave phase was last advanced.
-    last_wave_tick: Instant,
-    /// When the CPU-fallback sinusoidal image was last refreshed.
-    last_cpu_wave: Instant,
+    /// Elapsed animation time in seconds (drives per-mapping sinusoidal
+    /// cycles and gravity spin).
+    animation_time: f64,
+    /// When the animation time was last advanced.
+    last_animation_tick: Instant,
+    /// When the CPU-fallback animation image was last refreshed.
+    last_cpu_animation: Instant,
     /// Frame pacing for tile-changing animations (8 ms budget, one per frame).
     animation_budget: AnimationBudget,
     /// Time spent this frame blocked waiting for swapchain images.
@@ -166,9 +161,6 @@ impl App {
         let resorption_type = settings.resorption_schedule();
         let mutation_rate = settings.mutation_rate.min(MAX_ANIMATION_RATE);
         let mutation_type = settings.mutation_schedule();
-        let wave_rate = settings
-            .sinusoidal_cycle
-            .clamp(MIN_SINUSOIDAL_CYCLE, MAX_SINUSOIDAL_CYCLE);
         let mut app = Self {
             registry_state,
             compositor_state,
@@ -189,10 +181,9 @@ impl App {
             resorption_type,
             mutation_rate,
             mutation_type,
-            wave_rate,
-            sinusoidal_phase: 0.0,
-            last_wave_tick: Instant::now(),
-            last_cpu_wave: Instant::now(),
+            animation_time: 0.0,
+            last_animation_tick: Instant::now(),
+            last_cpu_animation: Instant::now(),
             animation_budget: AnimationBudget::new(Instant::now()),
             frame_blocked: Duration::ZERO,
             click: ClickShortcut::default(),

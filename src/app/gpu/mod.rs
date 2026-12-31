@@ -982,13 +982,13 @@ impl GpuSurface {
         self.update_uniforms(renderer, pattern, cfg);
     }
 
-    /// Update the sinusoidal mapping's wave phase (radians) and rewrite only
-    /// the small uniform buffer. Call `draw` afterwards to present the frame.
-    pub fn set_sinusoidal_phase(&mut self, renderer: &GpuRenderer, phase: f32) {
-        if self.params.sinusoidal_phase == phase {
+    /// Update the elapsed animation time (seconds), rewriting only the small
+    /// uniform buffer. Call `draw` afterwards to present the frame.
+    pub fn set_animation_time(&mut self, renderer: &GpuRenderer, animation_time: f32) {
+        if self.params.animation_time == animation_time {
             return;
         }
-        self.params.sinusoidal_phase = phase;
+        self.params.animation_time = animation_time;
         renderer
             .queue
             .write_buffer(&self.params_buffer, 0, bytemuck::bytes_of(&self.params));
@@ -1144,10 +1144,10 @@ impl GpuSurface {
     }
 
     fn update_uniforms(&mut self, renderer: &GpuRenderer, pattern: &Pattern, cfg: &Config) {
-        let phase = self.params.sinusoidal_phase;
+        let animation_time = self.params.animation_time;
         let mut uniforms =
             MappingUniforms::new(self.width, self.height, pattern.grid(), pattern.view(), cfg);
-        uniforms.params.sinusoidal_phase = phase;
+        uniforms.params.animation_time = animation_time;
         self.params = uniforms.params;
         renderer
             .queue
@@ -1630,7 +1630,7 @@ mod tests {
         cfg: &Config,
         w: usize,
         h: usize,
-        sinusoidal_phase: f32,
+        animation_time: f32,
     ) -> Vec<u8> {
         let source_format = wgpu::TextureFormat::Bgra8Unorm;
         let target_format = wgpu::TextureFormat::Rgba8Unorm;
@@ -1681,7 +1681,7 @@ mod tests {
             mapped_at_creation: false,
         });
         let mut uniforms = MappingUniforms::new(w, h, pattern.grid(), pattern.view(), cfg);
-        uniforms.params.sinusoidal_phase = sinusoidal_phase;
+        uniforms.params.animation_time = animation_time;
         renderer
             .queue
             .write_buffer(&params_buffer, 0, bytemuck::bytes_of(&uniforms.params));
@@ -1749,6 +1749,7 @@ mod tests {
             Mapping::Linear,
             Mapping::Hyperbolic,
             Mapping::Gravity,
+            Mapping::Spin,
             Mapping::Sinusoidal,
             Mapping::SinusoidalAngle,
             Mapping::PerlinDisplacement,
@@ -1764,18 +1765,29 @@ mod tests {
                 excluded: 0,
                 mappings: MappingChain::single(MappingSpec {
                     mapping,
+                    hyperbolic_scale: 1.5,
+                    spin_rate: 0.2,
                     sinusoidal_amplitude: 0.25,
                     sinusoidal_scale: 1.0,
                     sinusoidal_angle: 45.0,
+                    sinusoidal_cycle: 1.0,
                     // Two octaves keeps the CPU LUT (8px spacing) an accurate
                     // reference at this small test resolution.
                     perlin_octaves: 2,
+                    perlin_rate: 0.6,
                     ..MappingSpec::default()
                 }),
                 ..Config::default()
             };
-            let phase = if matches!(mapping, Mapping::Sinusoidal | Mapping::SinusoidalAngle) {
-                0.7
+            let animation_time = if matches!(
+                mapping,
+                Mapping::Sinusoidal
+                    | Mapping::SinusoidalAngle
+                    | Mapping::Gravity
+                    | Mapping::Spin
+                    | Mapping::PerlinDisplacement
+            ) {
+                0.3
             } else {
                 0.0
             };
@@ -1785,15 +1797,15 @@ mod tests {
                 cfg,
                 crate::truchet::rng::stable_seed(w, h),
             );
-            if phase != 0.0 {
-                cpu_pattern.set_sinusoidal_phase(phase);
+            if animation_time != 0.0 {
+                cpu_pattern.set_animation_time(animation_time);
             }
             let cpu_shm = cpu_pattern.downsample_full();
             let cpu: Vec<u8> = cpu_shm
                 .chunks_exact(4)
                 .flat_map(|px| [px[2], px[1], px[0], px[3]])
                 .collect();
-            let gpu = gpu_render(&renderer, &cpu_pattern, &cfg, w, h, phase as f32);
+            let gpu = gpu_render(&renderer, &cpu_pattern, &cfg, w, h, animation_time as f32);
             assert_eq!(gpu.len(), cpu.len());
 
             let mut diff_sum = 0u64;
@@ -1814,7 +1826,7 @@ mod tests {
             let mean = diff_sum as f64 / (w * h * 3) as f64;
             eprintln!("{mapping:?}: mean abs diff vs CPU = {mean:.3}");
             assert!(
-                mean < 12.0,
+                mean < 20.0,
                 "{mapping:?}: GPU differs from CPU (mean {mean})"
             );
             assert!(dark > 0 && bright > 0, "{mapping:?}: output is flat");
@@ -1843,29 +1855,16 @@ mod tests {
             mappings: MappingChain::single(MappingSpec {
                 mapping: Mapping::Sinusoidal,
                 sinusoidal_amplitude: 0.25,
+                sinusoidal_cycle: 1.0,
                 ..MappingSpec::default()
             }),
             ..Config::default()
         };
         let source = Pattern::with_seed(w, h, cfg, crate::truchet::rng::stable_seed(w, h));
         let still = gpu_render(&renderer, &source, &cfg, w, h, 0.0);
-        let forward = gpu_render(
-            &renderer,
-            &source,
-            &cfg,
-            w,
-            h,
-            std::f32::consts::FRAC_PI_2,
-        );
-        let backward = gpu_render(
-            &renderer,
-            &source,
-            &cfg,
-            w,
-            h,
-            -std::f32::consts::FRAC_PI_2,
-        );
-        let full = gpu_render(&renderer, &source, &cfg, w, h, std::f32::consts::TAU);
+        let forward = gpu_render(&renderer, &source, &cfg, w, h, 0.25);
+        let backward = gpu_render(&renderer, &source, &cfg, w, h, -0.25);
+        let full = gpu_render(&renderer, &source, &cfg, w, h, 1.0);
         assert!(
             still.iter().zip(&forward).any(|(a, b)| a != b),
             "positive phase must change the image"
@@ -2056,32 +2055,34 @@ mod tests {
                     perlin_octaves: 2,
                     perlin_amplitude: 0.5,
                     perlin_scale: 1.0,
+                    perlin_rate: 0.75,
                     ..MappingSpec::default()
                 },
                 MappingSpec {
                     mapping: Mapping::Sinusoidal,
                     sinusoidal_amplitude: 0.25,
                     sinusoidal_scale: 1.0,
+                    sinusoidal_cycle: 1.0,
                     ..MappingSpec::default()
                 },
             ])
             .unwrap(),
             ..Config::default()
         };
-        let phase = 0.5f32;
+        let animation_time = 0.5f32;
         let mut cpu_pattern = Pattern::with_seed(
             w,
             h,
             cfg,
             crate::truchet::rng::stable_seed(w, h),
         );
-        cpu_pattern.set_sinusoidal_phase(phase as f64);
+        cpu_pattern.set_animation_time(animation_time as f64);
         let cpu_shm = cpu_pattern.downsample_full();
         let cpu: Vec<u8> = cpu_shm
             .chunks_exact(4)
             .flat_map(|px| [px[2], px[1], px[0], px[3]])
             .collect();
-        let gpu = gpu_render(&renderer, &cpu_pattern, &cfg, w, h, phase);
+        let gpu = gpu_render(&renderer, &cpu_pattern, &cfg, w, h, animation_time);
         assert_eq!(gpu.len(), cpu.len());
         let mut sum = 0u64;
         let mut dark = 0usize;

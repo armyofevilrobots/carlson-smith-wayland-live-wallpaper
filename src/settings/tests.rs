@@ -41,7 +41,7 @@ fn missing_fields_fall_back_to_defaults() {
     assert_eq!(s.mutation_rate, 5);
     assert_eq!(s.rotation_type, "continuous");
     assert_eq!(s.exclude, vec!["+".to_string()]);
-    assert_eq!(s.gui.size, Some([376.0, 852.0]));
+    assert_eq!(s.gui.size, Some([564.0, 852.0]));
     assert!(s.mappings.is_empty(), "serde defaults wait for migrate to add the default mapping");
     let migrated = Settings::from_toml_str("probability = 0.2\n").unwrap();
     assert_eq!(migrated.mappings, vec![MappingSpec::default()]);
@@ -60,16 +60,18 @@ fn defaults_capture_the_desired_configuration() {
     assert_eq!(s.mappings, vec![MappingSpec::default()]);
     let spec = s.mappings[0];
     assert_eq!(spec.mapping, Mapping::Linear);
+    assert_eq!(spec.hyperbolic_scale, 1.0);
     assert_eq!(spec.gravity_radius, 0.2);
     assert_eq!(spec.gravity_depth, 3.0);
     assert_eq!(spec.gravity_swirl, 1.2);
+    assert_eq!(spec.spin_rate, 0.0);
     assert_eq!(spec.sinusoidal_amplitude, 0.25);
     assert_eq!(spec.sinusoidal_scale, 1.0);
     assert_eq!(spec.sinusoidal_angle, 0.0);
     assert_eq!(spec.perlin_octaves, 4);
     assert_eq!(spec.perlin_amplitude, 0.5);
     assert_eq!(spec.perlin_scale, 1.0);
-    assert_eq!(s.sinusoidal_cycle, 0.0);
+    assert_eq!(spec.sinusoidal_cycle, 0.0);
     assert_eq!(s.probability, 0.9);
     assert_eq!(s.tile_size, 180);
     assert_eq!(s.passes, 3);
@@ -85,7 +87,7 @@ fn defaults_capture_the_desired_configuration() {
     assert_eq!(s.retry_callback_delay, 30.0);
     assert!(s.show_settings_on_bg_click);
     assert!(s.show_taskbar_icon);
-    assert_eq!(s.gui.size, Some([376.0, 852.0]));
+    assert_eq!(s.gui.size, Some([564.0, 852.0]));
     assert_eq!(s.config_version, Settings::CURRENT_VERSION);
 
     // Serde defaults for a config with every key missing agree.
@@ -102,7 +104,7 @@ fn defaults_capture_the_desired_configuration() {
     assert_eq!(serde_defaults.mutation_rate, 5);
     assert_eq!(serde_defaults.mutation_type, "continuous");
     assert_eq!(serde_defaults.exclude, vec!["+".to_string()]);
-    assert_eq!(serde_defaults.gui.size, Some([376.0, 852.0]));
+    assert_eq!(serde_defaults.gui.size, Some([564.0, 852.0]));
     // Migration turns an empty/legacy config into one default mapping.
     let migrated = Settings::from_toml_str("").unwrap();
     assert_eq!(migrated.mappings, vec![MappingSpec::default()]);
@@ -175,6 +177,77 @@ fn gravity_parameters_round_trip_and_default() {
         ),
         (0.35, 5.5, -0.8)
     );
+}
+
+#[test]
+fn spin_and_hyperbolic_scale_are_clamped() {
+    let mut spec = MappingSpec::new(Mapping::Spin);
+    spec.spin_rate = 0.125;
+    spec.clamp();
+    assert_eq!(spec.spin_rate, 0.125);
+    spec.spin_rate = 0.001;
+    spec.clamp();
+    assert_eq!(spec.spin_rate, 0.001);
+    spec.spin_rate = 99.0;
+    spec.clamp();
+    assert_eq!(spec.spin_rate, 0.25);
+    spec.spin_rate = -1.0;
+    spec.clamp();
+    assert_eq!(spec.spin_rate, 0.0);
+
+    let mut spec = MappingSpec::new(Mapping::Hyperbolic);
+    assert_eq!(spec.hyperbolic_scale, 1.0);
+    spec.hyperbolic_scale = 2.0;
+    spec.clamp();
+    assert_eq!(spec.hyperbolic_scale, 2.0);
+    spec.hyperbolic_scale = 0.01;
+    spec.clamp();
+    assert_eq!(spec.hyperbolic_scale, 0.1);
+    spec.hyperbolic_scale = 99.0;
+    spec.clamp();
+    assert_eq!(spec.hyperbolic_scale, 10.0);
+
+    // Loading a legacy flat config clamps the same way.
+    let s = Settings::from_toml_str("mapping = \"spin\"\nspin_rate = 0.5\n").unwrap();
+    assert_eq!(s.mappings[0].spin_rate, 0.25);
+    let s = Settings::from_toml_str("mapping = \"hyperbolic\"\nhyperbolic_scale = 99.0\n").unwrap();
+    assert_eq!(s.mappings[0].hyperbolic_scale, 10.0);
+    // A new [[mappings]] entry can set them per mapping.
+    let s = Settings::from_toml_str(
+        "[[mappings]]\nmapping = \"spin\"\nspin_rate = 0.125\n[[mappings]]\nmapping = \"hyperbolic\"\nhyperbolic_scale = 2.0\n",
+    )
+    .unwrap();
+    assert_eq!(s.mappings.len(), 2);
+    assert_eq!(s.mappings[0].spin_rate, 0.125);
+    assert_eq!(s.mappings[1].hyperbolic_scale, 2.0);
+}
+
+#[test]
+fn perlin_rate_round_trips_and_is_limited() {
+    let spec = MappingSpec::default();
+    assert_eq!(spec.perlin_rate, 0.0);
+    let mut spec = MappingSpec::new(Mapping::PerlinDisplacement);
+    spec.perlin_rate = 99.0;
+    spec.clamp();
+    assert_eq!(spec.perlin_rate, 5.0);
+    spec.perlin_rate = -1.0;
+    spec.clamp();
+    assert_eq!(spec.perlin_rate, 0.0);
+    let s = Settings::from_toml_str(
+        "[[mappings]]\nmapping = \"perlin-displacement\"\nperlin_rate = 1.25\n",
+    )
+    .unwrap();
+    assert_eq!(s.mappings[0].perlin_rate, 1.25);
+    let back = Settings::from_toml_str(&s.to_toml_string().unwrap()).unwrap();
+    assert_eq!(back.mappings[0].perlin_rate, 1.25);
+}
+
+#[test]
+fn old_default_window_size_migrates_to_the_wider_default() {
+    let s = Settings::from_toml_str("config_version = 2\n[gui]\nsize = [376.0, 852.0]\n").unwrap();
+    assert_eq!(s.gui.size, Some([564.0, 852.0]));
+    let s = Settings::from_toml_str("config_version = 2\n[gui]\nsize = [500.0, 700.0]\n").unwrap();
+    assert_eq!(s.gui.size, Some([500.0, 700.0]));
 }
 
 #[test]
@@ -254,23 +327,34 @@ fn sinusoidal_amplitude_is_limited_to_a_quarter() {
 }
 
 #[test]
-fn sinusoidal_cycle_defaults_to_zero_and_is_limited() {
-    assert_eq!(Settings::default().sinusoidal_cycle, 0.0);
-    // Loading clamps to ±MAX_SINUSOIDAL_CYCLE.
-    let s = Settings::from_toml_str("sinusoidal_cycle = 99.0\n").unwrap();
-    assert_eq!(s.sinusoidal_cycle, MAX_SINUSOIDAL_CYCLE);
-    let s = Settings::from_toml_str("sinusoidal_cycle = -99.0\n").unwrap();
-    assert_eq!(s.sinusoidal_cycle, MIN_SINUSOIDAL_CYCLE);
-    let s = Settings::from_toml_str("sinusoidal_cycle = -0.5\n").unwrap();
-    assert_eq!(s.sinusoidal_cycle, -0.5);
-    let s = Settings::from_toml_str("sinusoidal_cycle = 0.25\n").unwrap();
-    assert_eq!(s.sinusoidal_cycle, 0.25);
+fn sinusoidal_cycle_is_per_mapping_and_limited() {
+    assert_eq!(MappingSpec::default().sinusoidal_cycle, 0.0);
+    // Legacy top-level sinusoidal_cycle migrates onto sinusoidal mappings.
+    let s = Settings::from_toml_str("mapping = \"sinusoidal\"\nsinusoidal_cycle = 0.5\n").unwrap();
+    assert_eq!(s.mappings.len(), 1);
+    assert_eq!(s.mappings[0].sinusoidal_cycle, 0.5);
+    // Clamping on load.
+    let s = Settings::from_toml_str("mapping = \"sinusoidal\"\nsinusoidal_cycle = 99.0\n").unwrap();
+    assert_eq!(s.mappings[0].sinusoidal_cycle, MAX_SINUSOIDAL_CYCLE);
+    let s = Settings::from_toml_str("mapping = \"sinusoidal\"\nsinusoidal_cycle = -99.0\n").unwrap();
+    assert_eq!(s.mappings[0].sinusoidal_cycle, MIN_SINUSOIDAL_CYCLE);
+    // A new [[mappings]] entry can set its own cycle.
+    let s = Settings::from_toml_str(
+        "[[mappings]]\nmapping = \"sinusoidal\"\nsinusoidal_cycle = 0.5\n[[mappings]]\nmapping = \"sinusoidal-angle\"\nsinusoidal_cycle = -1.5\n",
+    )
+    .unwrap();
+    assert_eq!(s.mappings.len(), 2);
+    assert_eq!(s.mappings[0].sinusoidal_cycle, 0.5);
+    assert_eq!(s.mappings[1].sinusoidal_cycle, -1.5);
     // Serializing for the GUI clamps too.
     let mut s = Settings::default();
-    s.sinusoidal_cycle = 7.0;
-    let text = s.to_toml_string().unwrap();
-    let back: Settings = toml::from_str(&text).unwrap();
-    assert_eq!(back.sinusoidal_cycle, MAX_SINUSOIDAL_CYCLE);
+    s.mappings[0] = MappingSpec {
+        mapping: Mapping::Sinusoidal,
+        sinusoidal_cycle: 7.0,
+        ..MappingSpec::default()
+    };
+    let back = Settings::from_toml_str(&s.to_toml_string().unwrap()).unwrap();
+    assert_eq!(back.mappings[0].sinusoidal_cycle, MAX_SINUSOIDAL_CYCLE);
 }
 
 #[test]
@@ -349,6 +433,8 @@ mapping = "gravity"
 gravity_radius = 0.35
 gravity_depth = 5.5
 gravity_swirl = -0.8
+hyperbolic_scale = 2.0
+spin_rate = 0.2
 sinusoidal_amplitude = 0.2
 sinusoidal_scale = 2.5
 sinusoidal_angle = 135.0
@@ -365,6 +451,8 @@ config_version = 1
     assert_eq!(spec.gravity_radius, 0.35);
     assert_eq!(spec.gravity_depth, 5.5);
     assert_eq!(spec.gravity_swirl, -0.8);
+    assert_eq!(spec.hyperbolic_scale, 2.0);
+    assert_eq!(spec.spin_rate, 0.2);
     assert_eq!(spec.sinusoidal_amplitude, 0.2);
     assert_eq!(spec.sinusoidal_scale, 2.5);
     assert_eq!(spec.sinusoidal_angle, 135.0);
@@ -424,7 +512,7 @@ fn old_position_fields_are_ignored_gracefully() {
         toml::from_str("[gui]\nlast_output = \"DP-1\"\n\n[gui.positions]\nDP-1 = [1.0, 2.0]\n")
             .unwrap();
     assert_eq!(s.gui.last_output.as_deref(), Some("DP-1"));
-    assert_eq!(s.gui.size, Some([376.0, 852.0]));
+    assert_eq!(s.gui.size, Some([564.0, 852.0]));
 }
 
 /// The mutation_* keys mean tile-shape replacement again; they are

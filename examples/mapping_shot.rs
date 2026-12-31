@@ -62,10 +62,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         mappings: carlson_wallpaper::settings::MappingChain::single(
             carlson_wallpaper::settings::MappingSpec {
                 mapping,
+                spin_rate: if mapping == Mapping::Spin { 0.25 } else { 0.0 },
                 sinusoidal_amplitude: 0.25,
                 sinusoidal_scale: 1.0,
                 sinusoidal_angle: if mapping == Mapping::SinusoidalAngle {
                     45.0
+                } else {
+                    0.0
+                },
+                sinusoidal_cycle: if matches!(
+                    mapping,
+                    Mapping::Sinusoidal | Mapping::SinusoidalAngle
+                ) {
+                    0.5
+                } else {
+                    0.0
+                },
+                perlin_rate: if mapping == Mapping::PerlinDisplacement {
+                    0.5
                 } else {
                     0.0
                 },
@@ -77,6 +91,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(out_dir)?;
     let mut pattern = Pattern::with_seed(w, h, cfg, stable_seed(w, h));
     for i in 0..frames {
+        // Animate the mapping itself (spin, waves, crawling Perlin) in step
+        // with the tile animation (0.1 s per captured frame).
+        pattern.set_animation_time(i as f64 * 0.1);
         // The live animation throttles warp refreshes; offline frames must be
         // current, so force one before capturing.
         pattern.refresh_warp_now();

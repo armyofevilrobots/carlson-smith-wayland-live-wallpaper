@@ -73,7 +73,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   because nextest/cargo otherwise only run the root package's tests.
 - Daemon bin `carlson-smith-wayland-live-wallpaper` (`src/main.rs` poll loop): the application lives in `src/app/`:
   `mod.rs` = `App`/`SurfaceState` structs and constructor; `app_animation.rs` = `AppAnimation` trait (rates, timer
-  dirty flag, `tick`/`tick_resorptions`/`tick_mutations`/`tick_wave`, `flush_redraws`); `app_settings.rs` = `AppSettings` trait (config reload,
+  dirty flag, `tick`/`tick_resorptions`/`tick_mutations`/`tick_animation`, `flush_redraws`); `app_settings.rs` = `AppSettings` trait (config reload,
   `apply_settings`, DMS follow, `poll_dms`); `app_frames.rs` = frame-callback throttle and shm commits
   (`commit_surface_canvas`, `on_frame_done`, `retry_stalled_frames`); `app_surfaces.rs` = background layer surface
   creation and sleep/wake (`is_asleep`, `set_asleep`); `app_input.rs` = pending-click / shortcut glue
@@ -100,11 +100,11 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   `mapping.wgsl` computes the source coordinate for every output pixel for all six `Mapping` variants (linear uses
   `view`; hyperbolic/gravity/sinusoidal/sinusoidal-angle/Perlin mirror `truchet/src/warp.rs`) and samples the
   mipmapped torus texture with `AddressMode::Repeat`, so mip selection is automatic from coordinate derivatives.
-  Uniform block `uniforms::Params` (432 bytes) carries screen size, period, view, base, hyperbolic radius/k,
-  sinusoidal phase, `mapping_count`, padding and `specs: [GpuMappingSpec; MAX_MAPPINGS]` (8 entries of 48 bytes:
-  mapping discriminant, gravity rt/swirl/step, sinusoidal amplitude/scale/angle, Perlin octaves/amplitude/scale,
-  padding). The 4097-sample gravity arc-length table is a storage buffer of `MAX_MAPPINGS` blocks (indexed by
-  mapping-spec index), and the 1024-entry Perlin permutation tables are a storage buffer.
+  Uniform block `uniforms::Params` (560 bytes) carries screen size, period, view, base, hyperbolic radius/k,
+  `animation_time`, `mapping_count`, padding and `specs: [GpuMappingSpec; MAX_MAPPINGS]` (8 entries of 64 bytes:
+  mapping discriminant, hyperbolic scale, gravity rt/swirl/step, spin rate, sinusoidal
+  amplitude/scale/angle/cycle, Perlin octaves/amplitude/scale/rate, padding). The 4097-sample gravity arc-length table is a storage buffer of `MAX_MAPPINGS`
+  blocks (indexed by mapping-spec index), and the 1024-entry Perlin permutation tables are a storage buffer.
   Debug borders (`border.wgsl`) are a separate GPU pass drawing 2-texel red outlines for
   `Pattern::changed_tile_rects()` into mip 0 after tile content and before mip generation.
   `App::add_background_surface` ignores an output that already has a surface, and `OutputHandler::new_output` ignores
@@ -121,8 +121,8 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   acquire wait is excluded from the budget (`GpuSurface::draw` returns the blocked duration, accumulated into
   `App::frame_blocked`). `main.rs` drains the three animation timerfds into `[u64; 3]`, calls
   `App::apply_animation_ticks`, `App::flush_redraws()` and `App::end_frame()` once per poll iteration.
-  `CSW_DEBUG_ANIMATION=1` logs declared bankruptcies. The 60Hz sinusoidal wave timer is never dropped, so wave motion
-  keeps running smoothly while tile changes are dropped.
+  `CSW_DEBUG_ANIMATION=1` logs declared bankruptcies. The 60Hz animation timer (sinusoidal wave / gravity spin) is
+  never dropped, so continuous motion keeps running smoothly while tile changes are dropped.
 - Performance profile (2026-12-30, current sinusoidal config at 5120x1440, rates 50/50/50, cycle 1.0 Hz): before the
   GPU tile renderer, perf showed ~75% of daemon CPU in `truchet::raster::fill` (software tile rasterization on
   animation ticks), ~7% in `rgba_from_u32`, ~3.5% in `mirror_buffer_rect`; duplicate `truchet-bg` surfaces per output
@@ -176,23 +176,34 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   halving - clamping at the edges tears the minified regions at the wrap boundary).
   A null/off-canvas polygon must never be drawn: `fill` clamps its row bounds
   in i64 *before* casting to usize (a negative bound wrapped and spun the row loop forever).
-- Hyperbolic mapping (`--mapping hyperbolic`, config `mapping`, GUI dropdown under Appearance): conformal warp
+- Hyperbolic mapping (`--mapping hyperbolic`, config `mapping`, GUI sub-accordion): conformal warp
   through the strip model of H², `w = tanh(z/2)` (disk -> strip: `q = (1+w)/(1-w) = e^z`, sample at
   `(Re z·k, Im z·k)` wrapped, `k = radius/2` gives 1:1 at the centre). The disk circumscribes the screen
   (radius = half-diagonal), so every pixel is defined; the ideal points sit at the left/right edge midpoints,
-  where the compression (and thus the hyperbolic look) is strongest on wide screens. Anti-aliasing = the
+  where the compression (and thus the hyperbolic look) is strongest on wide screens. `--hyperbolic-scale`
+  (`hyperbolic_scale`, default 1.0, range 0.1..=10.0) scales the pole distance: the effective disk radius is
+  `radius * hyperbolic_scale` and `k = effective_radius / 2`, so 2.0 behaves like a screen twice as wide and
+  the centre stays 1:1. Anti-aliasing = the
   pattern's own 2x supersampling + bilinear sampling of a box-filtered mip chain, with the mip level from the
   analytic footprint `1/|1 - w^2|` (finite differences alias at high minification). LUT of source coords per 8px
   node; warp is throttled (`WARP_MIN_INTERVAL`) and reports a full-canvas dirty rect. Source sampling is
   phase-shifted by half a period so the imperfectly-seamless wrapped edges don't cross the screen centre.
-- Gravity mapping (`--mapping gravity`, config `mapping`, GUI dropdown under Appearance; parameters
+- Gravity mapping (`--mapping gravity`, config `mapping`, GUI sub-accordion; parameters
   `gravity_radius`/`gravity_depth`/`gravity_swirl` = throat as a fraction of min(w,h), slope multiplier at the
-  throat, and swirl radians): Mirenberg's gravity well is the surface of revolution `Z(r) = -C/r` (hyperbola
-  `X·Z = C`, from the banking formula `tan φ = V²/(Rg)` with `V² = GM/R`). The warp samples the surface arc
-  length `rho(r) = ∫₀ʳ √(1 + (C/(r²+r_t²))²) dr` (softened at the throat so it is smooth at the centre; exactly
-  `√(1+C²/r⁴)` outside it), with `C = depth·r_t²`, wound by `Omega(r) = swirl·r_t²/(r²+r_t²)`. rho is a
-  4096-sample 1-D table built per warp; theta uses atan2. Mip level = largest singular value of the polar
-  Jacobian `[[rho', 0], [rho·Omega', rho/r]]` (the `/r` matters: per pixel, not per radian).
+  throat, and swirl radians): Mirenberg's gravity well is the surface
+  of revolution `Z(r) = -C/r` (hyperbola `X·Z = C`, from the banking formula `tan φ = V²/(Rg)` with `V² = GM/R`).
+  The warp samples the surface arc length
+  `rho(r) = ∫₀ʳ √(1 + (C/(r²+r_t²))²) dr` (softened at the throat so it is smooth at the centre; exactly
+  `√(1+C²/r⁴)` outside it), with `C = depth·r_t²`, wound by `Omega(r) = swirl·r_t²/(r²+r_t²)`:
+  `theta = atan2(dy, dx) + Omega(r)`, output `rho·(cos theta, sin theta)`. rho is a 4096-sample 1-D table built
+  per warp; theta uses atan2. Mip level = largest singular value of the polar Jacobian
+  `[[rho', 0], [rho·Omega', rho/r]]` (the `/r` matters: per pixel, not per radian). Gravity no longer spins; use
+  the separate `spin` mapping for rotation.
+- Spin mapping (`--mapping spin`, config `mapping`; parameter `spin_rate` in `0.0..=0.25` full rotations per
+  second, default 0.0 = static): pure rotation without any other distortion. `angle = 2π · spin_rate ·
+  animation_time`; the mapped offset is `(dx·cos - dy·sin, dx·sin + dy·cos)` around the screen centre, so the whole
+  rendered tile field rotates around its centre. Rate is clamped by `clamp_spin_rate`; `MappingChain::has_spin_rate`
+  activates the 60 Hz animation timer. CPU `Layer::Spin`; GPU `mapping.wgsl` case `6u` (`MAPPING_SPIN = 6`).
 - Sinusoidal mapping (`--mapping sinusoidal`, config `mapping`; parameters `sinusoidal_amplitude`
   (`MIN/MAX_SINUSOIDAL_AMPLITUDE`, limited to ±0.25, default 0.25) and `sinusoidal_scale` (k, radians per largest
   tile, default 1.0)): scales offsets from the screen centre about
@@ -203,32 +214,41 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   1.2494 at the second tile's centre (1.5 tiles out), 1.0353 at the outside edge of the third (3 tiles out).
   With negative amplitude the magnified/compressed rings swap. The amplitude is clamped in `SinusoidalProfile`, in
   `Settings::clamp_values`/`to_config`, in `uniforms::MappingUniforms`, and rejected by the CLI above ±0.25.
-  `sinusoidal_cycle` (`--sinusoidal-cycle`, config key `sinusoidal_cycle`, default 0.0, range ±5.0 Hz) advances the
-  wave phase by `2π * cycle * dt`: the sine argument is `(d/base)*scale - phase`, so positive values make crests move
-  outward from the centre and negative values inward. `App` holds `wave_rate`, `sinusoidal_phase`, `last_wave_tick`
-  and `last_cpu_wave`; `AppAnimation::tick_wave` advances the phase from wall-clock time and redraws GPU surfaces via
-  `GpuSurface::set_sinusoidal_phase` (one uniform write + draw). `main.rs` runs a `Role::Wave` timerfd at 60 Hz only
-  while `AppAnimation::wave_active()` (non-zero cycle, sinusoidal mapping, not asleep); CPU-fallback patterns are
-  refreshed at most once per `WARP_MIN_INTERVAL` (500 ms) via `Pattern::set_sinusoidal_phase` + full downsample.
+  Each sinusoidal `MappingSpec` has its own `sinusoidal_cycle` (`--sinusoidal-cycle`, default 0.0, range ±5.0 Hz):
+  it advances that layer's wave phase by `2π * cycle * animation_time`: the sine argument is
+  `(d/base)*scale - phase`, so positive values make crests move outward from the centre and negative values inward.
+  `App` holds one global `animation_time` (seconds), `last_animation_tick` and `last_cpu_animation`;
+  `AppAnimation::tick_animation` advances it from wall-clock time and redraws GPU surfaces via
+  `GpuSurface::set_animation_time` (one uniform write + draw). `main.rs` runs a `Role::Animation` timerfd at 60 Hz
+  only while `AppAnimation::animation_active()` (`MappingChain::has_sinusoidal_cycle()`,
+  `MappingChain::has_spin_rate()` or `MappingChain::has_perlin_rate()`, and not asleep); CPU-fallback patterns are
+  refreshed at most once per
+  `WARP_MIN_INTERVAL` (500 ms) via `Pattern::set_animation_time` + full downsample. The shader computes
+  `sinusoidal_phase = 2π * spec.sinusoidal_cycle * params.animation_time` per sinusoidal layer.
 - Sinusoidal-angle mapping (`--mapping sinusoidal-angle`, config key `mapping`, parameter `sinusoidal_angle` in degrees,
   default 0.0, GUI slider "Angle" 0-360): the same profile and coordinate scaling as `sinusoidal`, but the distance is
   the 1-D absolute projection `d = |(p - centre)·(cos θ, sin θ)|` (0° = X distance, 90° = Y distance, etc.) instead of
   the radial `hypot(dx, dy)`, producing parallel bands. Mip level uses the largest singular value of the general
   Jacobian `J = f I + f'·p·gᵀ` (via `JᵀJ`; for the radial case this is symmetric with eigenvalues `f` and `f + r·f'`).
 - Perlin-displacement mapping (`--mapping perlin-displacement`, config `mapping`; parameters `perlin_octaves`
-  (1..=8, default 4), `perlin_amplitude` (largest-tile widths, -1..=1, default 0.5) and `perlin_scale`
-  (noise cells per largest tile, 0.01..=8.0, default 1.0)): two independent 2D Perlin noise fields displace
-  coordinates: `sample = ((p - screen_centre) / base) * scale`, `f = 1 + amplitude_sum` via fBm over
-  `perlin_octaves` (each octave doubles frequency and halves amplitude, normalised by the amplitude sum), then
-  `source = period/2 + (p - screen_centre) + base * amplitude * (fbm_x(sample), fbm_y(sample))`. The x and y fields
-  use the same parameters but different fixed seeds (`PERLIN_SEED_X`, `PERLIN_SEED_Y`) mixed with one time-sourced nonce; their 512-entry permutation
-  tables are built once per process with `Rng::from_seed` and cached in a `OnceLock`, then uploaded to the shader as one 1024-entry `u32` storage buffer (x table at
-  offset 0, y table at offset 512). CPU implementation: `PerlinProfile::source`/`perlin2`/`perlin_fbm` in
-  `truchet/src/warp.rs`; GPU implementation: `mapping.wgsl` (`perlin2`/`perlin_fbm`, case `5u`). CPU mip level
-  uses a finite-difference Jacobian; GPU uses texture-sampling derivatives.
+  (1..=8, default 4), `perlin_amplitude` (largest-tile widths, -1..=1, default 0.5), `perlin_scale`
+  (noise cells per largest tile, 0.01..=8.0, default 1.0) and `perlin_rate` (noise z-cells per second, 0.0..=5.0,
+  default 0.0 = static)): two independent **3D** Perlin noise fields displace coordinates:
+  `sample = ((p - screen_centre) / base) * scale`, `z = perlin_rate * animation_time`,
+  `f = 1 + amplitude_sum` via 3D fBm over `perlin_octaves` (each octave doubles frequency and halves amplitude,
+  normalised by the amplitude sum), then
+  `source = period/2 + (p - screen_centre) + base * amplitude * (fbm_x(sample, z), fbm_y(sample, z))`. Moving z over
+  time gives a "crawling noise" effect. The x and y fields use the same parameters but different fixed seeds
+  (`PERLIN_SEED_X`, `PERLIN_SEED_Y`) mixed with one time-sourced nonce; their 512-entry permutation tables are built
+  once per process with `Rng::from_seed` and cached in a `OnceLock`, then uploaded to the shader as one 1024-entry
+  `u32` storage buffer (x table at offset 0, y table at offset 512). CPU implementation:
+  `PerlinProfile::source_at`/`perlin3`/`perlin_fbm3` in `truchet/src/warp.rs`; GPU implementation:
+  `mapping.wgsl` (`perlin3`/`perlin_fbm`, case `5u`). CPU mip level uses a finite-difference Jacobian; GPU uses
+  texture-sampling derivatives.
 - Multiple mappings: `Config.mappings: MappingChain` (`MAX_MAPPINGS = 8`) is a fixed-size Copy array of
-  `MappingSpec { mapping, gravity_radius, gravity_depth, gravity_swirl, sinusoidal_amplitude, sinusoidal_scale,
-  sinusoidal_angle, perlin_octaves, perlin_amplitude, perlin_scale }`. The chain order is **visual pipeline order**:
+  `MappingSpec { mapping, hyperbolic_scale, gravity_radius, gravity_depth, gravity_swirl, spin_rate,
+  sinusoidal_amplitude, sinusoidal_scale, sinusoidal_angle, sinusoidal_cycle, perlin_octaves,
+  perlin_amplitude, perlin_scale, perlin_rate }`. The chain order is **visual pipeline order**:
   the first mapping is applied to the tiles, the second to that output, etc. Because all mappings are pullback
   screen->source coordinates, sampling composes them from the end of the list to the start:
   `source = M_0(M_1(...M_n(p)))`; Linear is the identity in centered coordinates (all-linear uses `p + view`).
@@ -240,14 +260,21 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   `Settings::CURRENT_VERSION = 2`; `Settings::migrate` accepts legacy flat keys (`mapping`, `gravity_*`,
   `sinusoidal_*`, `perlin_*`, captured in private `legacy_*` fields) and turns them into a single-element
   `mappings` when none are present. `Settings::clamp_values` clamps every spec; `Settings::to_config` builds
-  `MappingChain::try_from_slice` (1..=8 entries). `sinusoidal_cycle` is still a global setting for all sinusoidal
-  entries. `MappingSpec::default()` is Linear with the captured defaults; `Config::default()` is a one-entry chain.
-- GUI (`src/bin/settings/ui.rs`): inside Appearance each mapping is a sub-accordion built with
+  `MappingChain::try_from_slice` (1..=8 entries). `sinusoidal_cycle` is a per-`MappingSpec` field: a legacy
+  top-level `sinusoidal_cycle` is applied to all sinusoidal mappings during migration. `MappingSpec::default()` is
+  Linear with the captured defaults; `Config::default()` is a one-entry chain.
+- GUI (`src/bin/settings/ui.rs`): the outer accordion is titled **Theme** (state key `appearance`), with
+  **Subdivision** (strategy, probability, tile size, passes) and **Mapping** (mapping list + "Add another mapping")
+  sub-accordions. Inside Mapping each entry is its own sub-accordion built with
   `CollapsingState::load_with_default_open(...).show_header(...).body(...)`, showing the mapping combo and only
-  that entry's parameters. Header has a painted 6-dot drag handle wrapped in `ui.dnd_drag_source` and a painted
-  trashcan (`trash_button`); each accordion is wrapped in `ui.dnd_drop_zone::<usize, _>` and dropping reorders
-  `settings.mappings`. The last mapping cannot be deleted. "Add another mapping" appends `MappingSpec::default()`
-  (disabled at `MAX_MAPPINGS`). The global Cycle (Hz) slider appears once below the list when any entry is sinusoidal.
+  that entry's parameters (including Cycle (Hz) for sinusoidal / sinusoidal-angle). The header has a painted 6-dot
+  drag handle wrapped in `ui.dnd_drag_source` and a painted trashcan (`trash_button`); each accordion is wrapped in
+  `ui.dnd_drop_zone::<usize, _>` with a `panel_fill` frame (so it matches the parent background instead of egui's
+  inactive widget fill) and dropping reorders `settings.mappings`. The last mapping cannot be deleted. "Add another
+  mapping" appends `MappingSpec::default()` (disabled at `MAX_MAPPINGS`). The default window size is 564x852
+  (50% wider than the old 376x852; version-3 configs with the old default migrate), and `configure_slider_width`
+  sets one uniform `spacing.slider_width` for all sliders from the available width minus the longest label/value
+  box so labels don't wrap.
 - CLI: mapping flags are repeatable (`Vec`) and `--next-mapping` (`ArgAction::Count`) separates segments.
   `Args::parse_with_mappings_from` pre-splits raw argv at the literal `--next-mapping`, parses each segment
   independently (duplicate options within one segment are rejected), builds one `MappingSpec` per segment starting
@@ -304,11 +331,12 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 
 ## CLI/config surface (current)
 - Captured defaults (match `Settings::default()` and serde defaults): `theme = "nord-dark"`,
-  `subdivision_strategy = "symmetric-out"`, `mapping = "linear"`, `gravity_* = 0.2/3.0/1.2`,
-  `sinusoidal_* = 0.25/1.0/0.0`, `sinusoidal_cycle = 0.0`, `perlin_* = 4/0.5/1.0`, `probability = 0.9`, `tile_size = 180`, `passes = 3`,
+  `subdivision_strategy = "symmetric-out"`, `mapping = "linear"`, `hyperbolic_scale = 1.0`,
+  `gravity_* = 0.2/3.0/1.2`, `spin_rate = 0.0`, `sinusoidal_* = 0.25/1.0/0.0`, `sinusoidal_cycle = 0.0`,
+  `perlin_* = 4/0.5/1.0`, `perlin_rate = 0.0`, `probability = 0.9`, `tile_size = 180`, `passes = 3`,
   `rotation/resorption/mutation = 5/3/5` all `continuous`, `exclude = ["+"]`, `debug_tiles = false`,
   `follow_dux_theme = false`, `retry_callback_delay = 30.0`, `show_settings_on_bg_click = true`,
-  `show_taskbar_icon = true`, `gui.size = [376.0, 852.0]`. `truchet::Config::default()` matches (`base` 180,
+  `show_taskbar_icon = true`, `gui.size = [564.0, 852.0]`. `truchet::Config::default()` matches (`base` 180,
   `probability` 0.9, `subdivision_strategy` SymmetricOut, `excluded` bit for `+`). The default mapping chain is
   one `MappingSpec::default()` (Linear); `Settings.mappings` (TOML `[[mappings]]`) holds 1..=8 entries.
 - `--subdivision-strategy` (alias `--gradient`), `--probability`, `--tile-size`, `--passes`
@@ -324,9 +352,11 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - `--exclude <LIST>`: comma-separated contact-sheet tile names to omit from the shuffled deck (and their inverses); the captured default is `+`; a leading comma is ignored so `--exclude ,-` excludes only `-`
 - `--mapping` plus `--gravity-*` / `--sinusoidal-amplitude|scale|angle` / `--perlin-*` are repeatable; separate mappings with `--next-mapping` (e.g. `--mapping hyperbolic --next-mapping --mapping perlin-displacement --perlin-octaves 5`). Up to `MAX_MAPPINGS` (8) mappings. `--mapping` defaults to Linear per segment; `--perlin-octaves` (1-8), `--perlin-amplitude` (-1..=1), `--perlin-scale` (0.01-8)
 - `--sinusoidal-amplitude` is limited to ±0.25; `--sinusoidal-cycle` is limited to ±5 Hz (positive outward, negative
-  inward); `--perlin-octaves`/`--perlin-amplitude`/`--perlin-scale` are validated by clap, clamped by
-  `Settings::clamp_values`/`to_config`, and updated live from the config file. `--sinusoidal-cycle` is handled by
-  `AppAnimation::tick_wave` on a 60 Hz timerfd, so changing it starts/stops the wave timer via `timers_dirty`.
+  inward); `--spin-rate` is 0.0-0.25 full rotations per second; `--hyperbolic-scale` is 0.1-10.0;
+  `--perlin-octaves`/`--perlin-amplitude`/`--perlin-scale`/`--perlin-rate` are validated by clap, clamped by
+  `Settings::clamp_values`/`to_config`, and updated live from the config file. `--sinusoidal-cycle`, `--spin-rate`
+  and `--perlin-rate` are driven by `AppAnimation::tick_animation` on a 60 Hz timerfd, so changing them starts/stops
+  the animation timer via `timers_dirty`.
 - `--debug-tiles`, `--dump`/`--sheet` (`--width`/`--height` for dump)
 - `--gui-show` / `--gui-hide`: D-Bus client to show/hide the Settings window on a running daemon, then exit
 - `--settings-bin <PATH>`: where the daemon finds the Settings GUI binary (default: sibling of the daemon binary; install both together)

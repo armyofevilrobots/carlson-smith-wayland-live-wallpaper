@@ -7,6 +7,28 @@ pub const DEFAULT_GRAVITY_RADIUS: f64 = 0.2;
 pub const DEFAULT_GRAVITY_DEPTH: f64 = 3.0;
 /// Default gravity-well swirl at the well centre (radians).
 pub const DEFAULT_GRAVITY_SWIRL: f64 = 1.2;
+/// Default spin-mapping rate (full rotations per second; 0 = static).
+pub const DEFAULT_SPIN_RATE: f64 = 0.0;
+/// Minimum spin-mapping rate (full rotations per second).
+pub const MIN_SPIN_RATE: f64 = 0.0;
+/// Maximum spin-mapping rate (full rotations per second).
+pub const MAX_SPIN_RATE: f64 = 0.25;
+
+/// Clamp a spin rate to `MIN_SPIN_RATE..=MAX_SPIN_RATE` (0 = static).
+pub fn clamp_spin_rate(rate: f64) -> f64 {
+    if !rate.is_finite() {
+        0.0
+    } else {
+        rate.clamp(MIN_SPIN_RATE, MAX_SPIN_RATE)
+    }
+}
+
+/// Default hyperbolic-mapping pole-distance scale.
+pub const DEFAULT_HYPERBOLIC_SCALE: f64 = 1.0;
+/// Minimum hyperbolic-mapping pole-distance scale.
+pub const MIN_HYPERBOLIC_SCALE: f64 = 0.1;
+/// Maximum hyperbolic-mapping pole-distance scale.
+pub const MAX_HYPERBOLIC_SCALE: f64 = 10.0;
 /// Default sinusoidal-mapping amplitude of the coordinate scaling.
 pub const DEFAULT_SINUSOIDAL_AMPLITUDE: f64 = MAX_SINUSOIDAL_AMPLITUDE;
 /// Minimum sinusoidal-mapping amplitude.
@@ -15,6 +37,12 @@ pub const MIN_SINUSOIDAL_AMPLITUDE: f64 = -0.25;
 pub const MAX_SINUSOIDAL_AMPLITUDE: f64 = 0.25;
 /// Default sinusoidal-mapping angular scale (radians per largest tile).
 pub const DEFAULT_SINUSOIDAL_SCALE: f64 = 1.0;
+/// Default sinusoidal wave cycle rate (cycles of 2π per second; 0 = static).
+pub const DEFAULT_SINUSOIDAL_CYCLE: f64 = 0.0;
+/// Minimum sinusoidal wave cycle rate (negative reverses the wave direction).
+pub const MIN_SINUSOIDAL_CYCLE: f64 = -5.0;
+/// Maximum sinusoidal wave cycle rate.
+pub const MAX_SINUSOIDAL_CYCLE: f64 = 5.0;
 /// Default sinusoidal-angle mapping direction, in degrees (0 = X axis).
 pub const DEFAULT_SINUSOIDAL_ANGLE: f64 = 0.0;
 
@@ -36,6 +64,12 @@ pub const DEFAULT_PERLIN_SCALE: f64 = 1.0;
 pub const MIN_PERLIN_SCALE: f64 = 0.01;
 /// Maximum Perlin-displacement noise scale.
 pub const MAX_PERLIN_SCALE: f64 = 8.0;
+/// Default Perlin-displacement z-plane rate (noise cells per second; 0 = static).
+pub const DEFAULT_PERLIN_RATE: f64 = 0.0;
+/// Minimum Perlin-displacement z-plane rate.
+pub const MIN_PERLIN_RATE: f64 = 0.0;
+/// Maximum Perlin-displacement z-plane rate.
+pub const MAX_PERLIN_RATE: f64 = 5.0;
 
 /// How the planar pattern is mapped onto the screen.
 #[derive(
@@ -53,6 +87,8 @@ pub enum Mapping {
     /// Gravity-well warp: the pattern is stretched along the surface of a
     /// 1/R potential funnel and wound around it by an orbital swirl.
     Gravity,
+    /// Pure rotation around the screen centre (no other distortion).
+    Spin,
     /// Sinusoidal radial ripple: coordinates are scaled about the screen
     /// centre by `1 + amplitude * sin(distance in tiles * scale)`.
     Sinusoidal,
@@ -72,6 +108,7 @@ impl Mapping {
             self,
             Mapping::Hyperbolic
                 | Mapping::Gravity
+                | Mapping::Spin
                 | Mapping::Sinusoidal
                 | Mapping::SinusoidalAngle
                 | Mapping::PerlinDisplacement
@@ -87,39 +124,51 @@ pub const MAX_MAPPINGS: usize = 8;
 pub struct MappingSpec {
     #[serde(default)]
     pub mapping: Mapping,
+    #[serde(default = "default_hyperbolic_scale")]
+    pub hyperbolic_scale: f64,
     #[serde(default = "default_gravity_radius")]
     pub gravity_radius: f64,
     #[serde(default = "default_gravity_depth")]
     pub gravity_depth: f64,
     #[serde(default = "default_gravity_swirl")]
     pub gravity_swirl: f64,
+    #[serde(default = "default_spin_rate")]
+    pub spin_rate: f64,
     #[serde(default = "default_sinusoidal_amplitude")]
     pub sinusoidal_amplitude: f64,
     #[serde(default = "default_sinusoidal_scale")]
     pub sinusoidal_scale: f64,
     #[serde(default = "default_sinusoidal_angle")]
     pub sinusoidal_angle: f64,
+    #[serde(default = "default_sinusoidal_cycle")]
+    pub sinusoidal_cycle: f64,
     #[serde(default = "default_perlin_octaves")]
     pub perlin_octaves: usize,
     #[serde(default = "default_perlin_amplitude")]
     pub perlin_amplitude: f64,
     #[serde(default = "default_perlin_scale")]
     pub perlin_scale: f64,
+    #[serde(default = "default_perlin_rate")]
+    pub perlin_rate: f64,
 }
 
 impl Default for MappingSpec {
     fn default() -> Self {
         Self {
             mapping: Mapping::Linear,
+            hyperbolic_scale: DEFAULT_HYPERBOLIC_SCALE,
             gravity_radius: DEFAULT_GRAVITY_RADIUS,
             gravity_depth: DEFAULT_GRAVITY_DEPTH,
             gravity_swirl: DEFAULT_GRAVITY_SWIRL,
+            spin_rate: DEFAULT_SPIN_RATE,
             sinusoidal_amplitude: DEFAULT_SINUSOIDAL_AMPLITUDE,
             sinusoidal_scale: DEFAULT_SINUSOIDAL_SCALE,
             sinusoidal_angle: DEFAULT_SINUSOIDAL_ANGLE,
+            sinusoidal_cycle: DEFAULT_SINUSOIDAL_CYCLE,
             perlin_octaves: DEFAULT_PERLIN_OCTAVES,
             perlin_amplitude: DEFAULT_PERLIN_AMPLITUDE,
             perlin_scale: DEFAULT_PERLIN_SCALE,
+            perlin_rate: DEFAULT_PERLIN_RATE,
         }
     }
 }
@@ -135,6 +184,13 @@ impl MappingSpec {
 
     /// Clamp parameters with hard limits.
     pub fn clamp(&mut self) {
+        self.hyperbolic_scale = self
+            .hyperbolic_scale
+            .clamp(MIN_HYPERBOLIC_SCALE, MAX_HYPERBOLIC_SCALE);
+        self.spin_rate = clamp_spin_rate(self.spin_rate);
+        self.sinusoidal_cycle = self
+            .sinusoidal_cycle
+            .clamp(MIN_SINUSOIDAL_CYCLE, MAX_SINUSOIDAL_CYCLE);
         self.sinusoidal_amplitude = self
             .sinusoidal_amplitude
             .clamp(MIN_SINUSOIDAL_AMPLITUDE, MAX_SINUSOIDAL_AMPLITUDE);
@@ -147,6 +203,11 @@ impl MappingSpec {
         self.perlin_scale = self
             .perlin_scale
             .clamp(MIN_PERLIN_SCALE, MAX_PERLIN_SCALE);
+        self.perlin_rate = if self.perlin_rate.is_finite() {
+            self.perlin_rate.clamp(MIN_PERLIN_RATE, MAX_PERLIN_RATE)
+        } else {
+            DEFAULT_PERLIN_RATE
+        };
     }
 
     /// Whether this mapping warps the pattern through a sampling LUT.
@@ -163,6 +224,9 @@ impl MappingSpec {
     }
 }
 
+fn default_hyperbolic_scale() -> f64 {
+    DEFAULT_HYPERBOLIC_SCALE
+}
 fn default_gravity_radius() -> f64 {
     DEFAULT_GRAVITY_RADIUS
 }
@@ -171,6 +235,9 @@ fn default_gravity_depth() -> f64 {
 }
 fn default_gravity_swirl() -> f64 {
     DEFAULT_GRAVITY_SWIRL
+}
+fn default_spin_rate() -> f64 {
+    DEFAULT_SPIN_RATE
 }
 fn default_sinusoidal_amplitude() -> f64 {
     DEFAULT_SINUSOIDAL_AMPLITUDE
@@ -181,6 +248,9 @@ fn default_sinusoidal_scale() -> f64 {
 fn default_sinusoidal_angle() -> f64 {
     DEFAULT_SINUSOIDAL_ANGLE
 }
+fn default_sinusoidal_cycle() -> f64 {
+    DEFAULT_SINUSOIDAL_CYCLE
+}
 fn default_perlin_octaves() -> usize {
     DEFAULT_PERLIN_OCTAVES
 }
@@ -189,6 +259,9 @@ fn default_perlin_amplitude() -> f64 {
 }
 fn default_perlin_scale() -> f64 {
     DEFAULT_PERLIN_SCALE
+}
+fn default_perlin_rate() -> f64 {
+    DEFAULT_PERLIN_RATE
 }
 
 /// Ordered chain of one or more screen mappings.
@@ -251,9 +324,30 @@ impl MappingChain {
         self.as_slice().iter().any(|s| s.is_warped())
     }
 
-    /// Whether any mapping in the chain is sinusoidal (uses the wave phase).
+    /// Whether any mapping in the chain is sinusoidal.
     pub fn has_sinusoidal(&self) -> bool {
         self.as_slice().iter().any(|s| s.is_sinusoidal())
+    }
+
+    /// Whether any sinusoidal mapping in the chain has a non-zero cycle rate.
+    pub fn has_sinusoidal_cycle(&self) -> bool {
+        self.as_slice()
+            .iter()
+            .any(|s| s.is_sinusoidal() && s.sinusoidal_cycle != 0.0)
+    }
+
+    /// Whether any mapping in the chain is a Spin mapping with a non-zero rate.
+    pub fn has_spin_rate(&self) -> bool {
+        self.as_slice().iter().any(|s| {
+            matches!(s.mapping, Mapping::Spin) && s.spin_rate > 0.0
+        })
+    }
+
+    /// Whether any mapping in the chain is a Perlin field moving through z.
+    pub fn has_perlin_rate(&self) -> bool {
+        self.as_slice().iter().any(|s| {
+            matches!(s.mapping, Mapping::PerlinDisplacement) && s.perlin_rate > 0.0
+        })
     }
 }
 

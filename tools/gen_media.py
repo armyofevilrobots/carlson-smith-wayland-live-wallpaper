@@ -43,6 +43,7 @@ MAPPINGS = [
     ("linear", "Linear"),
     ("hyperbolic", "Hyperbolic"),
     ("gravity", "Gravity"),
+    ("spin", "Spin"),
     ("sinusoidal", "Sinusoidal"),
     ("sinusoidal-angle", "Sinusoidal-angle (45°)"),
     ("perlin-displacement", "Perlin-displacement"),

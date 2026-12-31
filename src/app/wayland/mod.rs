@@ -188,7 +188,7 @@ impl LayerShellHandler for App {
                     surface.committed_at = None;
                     surface.pending_damage.clear();
                     if let Some(gpu_surface) = surface.gpu.as_mut() {
-                        gpu_surface.set_sinusoidal_phase(renderer, self.sinusoidal_phase as f32);
+                        gpu_surface.set_animation_time(renderer, self.animation_time as f32);
                         let _ = gpu_surface.draw(renderer);
                     }
                     return;
@@ -213,8 +213,8 @@ impl LayerShellHandler for App {
                 }
             };
         let mut pattern = Pattern::new(w, h, self.cfg);
-        if self.sinusoidal_phase != 0.0 {
-            pattern.set_sinusoidal_phase(self.sinusoidal_phase);
+        if self.animation_time != 0.0 {
+            pattern.set_animation_time(self.animation_time);
         }
         let full = pattern.downsample_full();
         canvas.copy_from_slice(&full);

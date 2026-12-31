@@ -47,24 +47,24 @@ impl WarpLut {
     const LUT_STEP: usize = 8;
 
     pub(crate) fn new(w: usize, h: usize, period: (usize, usize), cfg: Config) -> Self {
-        Self::new_with_phase(w, h, period, cfg, 0.0)
+        Self::new_with_animation(w, h, period, cfg, 0.0)
     }
 
-    /// Like [`WarpLut::new`], with an initial wave phase for the sinusoidal
-    /// mappings (radians; see [`SinusoidalProfile::with_phase`]).
-    pub(crate) fn new_with_phase(
+    /// Like [`WarpLut::new`], with the elapsed animation time in seconds
+    /// (drives each sinusoidal mapping's cycle and each gravity field's spin).
+    pub(crate) fn new_with_animation(
         w: usize,
         h: usize,
         period: (usize, usize),
         cfg: Config,
-        phase: f64,
+        animation_time: f64,
     ) -> Self {
         let step = Self::LUT_STEP;
         let cols = w.div_ceil(step) + 1;
         let rows = h.div_ceil(step) + 1;
         let cx = w as f64 / 2.0;
         let cy = h as f64 / 2.0;
-        let eval = MappingChainEval::new(w, h, &cfg, phase);
+        let eval = MappingChainEval::new_with_animation(w, h, &cfg, animation_time);
 
         let mut sx = Vec::with_capacity(cols * rows);
         let mut sy = Vec::with_capacity(cols * rows);
@@ -174,7 +174,13 @@ impl GravityProfile {
             let b = i as f64 * step;
             rho.push(rho[i - 1] + 0.5 * (slope(a) + slope(b)) * step);
         }
-        Self { step, rho, c, rt, swirl }
+        Self {
+            step,
+            rho,
+            c,
+            rt,
+            swirl,
+        }
     }
 
     /// `(rho, d rho / dr)` at radius `r`.
@@ -434,18 +440,6 @@ pub const PERLIN_SEED_X: u64 = 0x1357_9BDF_2468_ACE0;
 /// Seed for the y-displacement Perlin noise field.
 pub const PERLIN_SEED_Y: u64 = 0x0FED_CBA9_8765_4321;
 
-/// Eight gradient directions shared by the CPU and WGSL Perlin noise.
-const PERLIN_GRADIENTS: [(f64, f64); 8] = [
-    (1.0, 0.0),
-    (-1.0, 0.0),
-    (0.0, 1.0),
-    (0.0, -1.0),
-    (0.707_106_78, 0.707_106_78),
-    (-0.707_106_78, 0.707_106_78),
-    (0.707_106_78, -0.707_106_78),
-    (-0.707_106_78, -0.707_106_78),
-];
-
 /// Build a 512-entry permutation table from an explicit seed.
 fn perlin_permutation(seed: u64) -> [u8; 512] {
     let mut rng = crate::rng::Rng::from_seed(seed);
@@ -481,49 +475,74 @@ fn perlin_fade(t: f64) -> f64 {
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
-fn perlin_grad(hash: u8, x: f64, y: f64) -> f64 {
-    let g = PERLIN_GRADIENTS[(hash & 7) as usize];
-    g.0 * x + g.1 * y
+/// Classic improved-Perlin 3D gradient dot product.
+fn perlin_grad3(hash: u8, x: f64, y: f64, z: f64) -> f64 {
+    let h = hash & 15;
+    let u = if h < 8 { x } else { y };
+    let v = if h < 4 {
+        y
+    } else if h == 12 || h == 14 {
+        x
+    } else {
+        z
+    };
+    (if h & 1 == 0 { u } else { -u }) + (if h & 2 == 0 { v } else { -v })
 }
 
-fn perlin_hash(x: i32, y: i32, perm: &[u8; 512]) -> u8 {
-    let xi = (x & 255) as usize;
-    let yi = (y & 255) as usize;
-    perm[perm[xi] as usize + yi]
-}
-
-/// Classic 2D Perlin gradient noise in roughly [-1, 1].
-pub fn perlin2(x: f64, y: f64, perm: &[u8; 512]) -> f64 {
+/// Classic 3D Perlin gradient noise in roughly [-1, 1].
+pub fn perlin3(x: f64, y: f64, z: f64, perm: &[u8; 512]) -> f64 {
     let x0 = x.floor();
     let y0 = y.floor();
+    let z0 = z.floor();
     let xf = x - x0;
     let yf = y - y0;
-    let xi = x0 as i32;
-    let yi = y0 as i32;
+    let zf = z - z0;
+    let xi = (x0 as i32 & 255) as usize;
+    let yi = (y0 as i32 & 255) as usize;
+    let zi = (z0 as i32 & 255) as usize;
     let u = perlin_fade(xf);
     let v = perlin_fade(yf);
-    let h00 = perlin_hash(xi, yi, perm);
-    let h10 = perlin_hash(xi + 1, yi, perm);
-    let h01 = perlin_hash(xi, yi + 1, perm);
-    let h11 = perlin_hash(xi + 1, yi + 1, perm);
-    let n00 = perlin_grad(h00, xf, yf);
-    let n10 = perlin_grad(h10, xf - 1.0, yf);
-    let n01 = perlin_grad(h01, xf, yf - 1.0);
-    let n11 = perlin_grad(h11, xf - 1.0, yf - 1.0);
-    let a = n00 + (n10 - n00) * u;
-    let b = n01 + (n11 - n01) * u;
-    a + (b - a) * v
+    let w = perlin_fade(zf);
+
+    let a = perm[xi] as usize + yi;
+    let aa = perm[a] as usize + zi;
+    let ab = perm[a + 1] as usize + zi;
+    let b = perm[xi + 1] as usize + yi;
+    let ba = perm[b] as usize + zi;
+    let bb = perm[b + 1] as usize + zi;
+
+    let n000 = perlin_grad3(perm[aa], xf, yf, zf);
+    let n100 = perlin_grad3(perm[ba], xf - 1.0, yf, zf);
+    let n010 = perlin_grad3(perm[ab], xf, yf - 1.0, zf);
+    let n110 = perlin_grad3(perm[bb], xf - 1.0, yf - 1.0, zf);
+    let n001 = perlin_grad3(perm[aa + 1], xf, yf, zf - 1.0);
+    let n101 = perlin_grad3(perm[ba + 1], xf - 1.0, yf, zf - 1.0);
+    let n011 = perlin_grad3(perm[ab + 1], xf, yf - 1.0, zf - 1.0);
+    let n111 = perlin_grad3(perm[bb + 1], xf - 1.0, yf - 1.0, zf - 1.0);
+
+    let x00 = n000 + (n100 - n000) * u;
+    let x10 = n010 + (n110 - n010) * u;
+    let x01 = n001 + (n101 - n001) * u;
+    let x11 = n011 + (n111 - n011) * u;
+    let y0 = x00 + (x10 - x00) * v;
+    let y1 = x01 + (x11 - x01) * v;
+    y0 + (y1 - y0) * w
 }
 
-/// Fractal Brownian motion over `octaves` octaves of [`perlin2`], normalised
+/// 2D convenience wrapper for [`perlin3`] at z = 0.
+pub fn perlin2(x: f64, y: f64, perm: &[u8; 512]) -> f64 {
+    perlin3(x, y, 0.0, perm)
+}
+
+/// Fractal Brownian motion over `octaves` octaves of [`perlin3`], normalised
 /// by the sum of the octave amplitudes.
-pub fn perlin_fbm(x: f64, y: f64, perm: &[u8; 512], octaves: usize) -> f64 {
+pub fn perlin_fbm3(x: f64, y: f64, z: f64, perm: &[u8; 512], octaves: usize) -> f64 {
     let mut sum = 0.0;
     let mut norm = 0.0;
     let mut freq = 1.0;
     let mut amp = 1.0;
     for _ in 0..octaves {
-        sum += amp * perlin2(x * freq, y * freq, perm);
+        sum += amp * perlin3(x * freq, y * freq, z * freq, perm);
         norm += amp;
         amp *= 0.5;
         freq *= 2.0;
@@ -535,12 +554,18 @@ pub fn perlin_fbm(x: f64, y: f64, perm: &[u8; 512], octaves: usize) -> f64 {
     }
 }
 
+/// 2D convenience wrapper for [`perlin_fbm3`] at z = 0.
+pub fn perlin_fbm(x: f64, y: f64, perm: &[u8; 512], octaves: usize) -> f64 {
+    perlin_fbm3(x, y, 0.0, perm, octaves)
+}
+
 /// Perlin-noise displacement profile for `Mapping::PerlinDisplacement`.
 ///
-/// The noise is sampled at `((p - screen_centre) / base) * scale`, i.e. in
-/// largest-tile units multiplied by `scale` (so `scale = 1` means one noise
-/// lattice cell per tile). The x and y displacement fields use the same
-/// parameters but different seeds ([`PERLIN_SEED_X`], [`PERLIN_SEED_Y`]).
+/// The noise is sampled at `((p - screen_centre) / base) * scale` in the XY
+/// plane, with a third coordinate `z` (in noise cells) that can move with
+/// animation time for a "crawling" effect. The x and y displacement fields use
+/// the same parameters but different seeds ([`PERLIN_SEED_X`],
+/// [`PERLIN_SEED_Y`]).
 ///
 /// The displacement (in output pixels) is `amplitude * base * (fbm_x, fbm_y)`,
 /// where the fBm is normalised by the sum of its octave amplitudes. Source
@@ -586,41 +611,49 @@ impl PerlinProfile {
         (&self.perm_x, &self.perm_y)
     }
 
-    /// Displacement in output pixels at `(x, y)`.
+    /// Displacement in output pixels at `(x, y)` with the noise plane at z = 0.
     pub fn displacement(&self, x: f64, y: f64, cx: f64, cy: f64) -> (f64, f64) {
-        let nx = ((x - cx) / self.base) * self.scale;
-        let ny = ((y - cy) / self.base) * self.scale;
-        let dx = perlin_fbm(nx, ny, &self.perm_x, self.octaves);
-        let dy = perlin_fbm(nx, ny, &self.perm_y, self.octaves);
-        let amp = self.amplitude * self.base;
-        (dx * amp, dy * amp)
+        self.displacement_at(x - cx, y - cy, 0.0)
     }
 
-    /// Apply the Perlin displacement to an offset from the screen centre.
-    pub(crate) fn offset(&self, dx: f64, dy: f64) -> (f64, f64) {
-        let (ox, oy) = self.displacement(dx, dy, 0.0, 0.0);
+    /// Displacement in output pixels at offset `(dx, dy)` and noise plane `z`
+    /// (both in noise-cell units for `z`).
+    pub fn displacement_at(&self, dx: f64, dy: f64, z: f64) -> (f64, f64) {
+        let nx = (dx / self.base) * self.scale;
+        let ny = (dy / self.base) * self.scale;
+        let ox = perlin_fbm3(nx, ny, z, &self.perm_x, self.octaves);
+        let oy = perlin_fbm3(nx, ny, z, &self.perm_y, self.octaves);
+        let amp = self.amplitude * self.base;
+        (ox * amp, oy * amp)
+    }
+
+    /// Apply the Perlin displacement to an offset from the screen centre at
+    /// noise-plane `z`.
+    pub(crate) fn offset_at(&self, dx: f64, dy: f64, z: f64) -> (f64, f64) {
+        let (ox, oy) = self.displacement_at(dx, dy, z);
         (dx + ox, dy + oy)
     }
 
-    /// Map an output pixel to source coordinates.
+    /// Map an output pixel to source coordinates with the noise plane at `z`.
     ///
     /// Returns `(source_x, source_y, mip_level)`. The mip level comes from the
     /// largest singular value of the displacement Jacobian, estimated with
     /// finite differences (the GPU uses the sampling derivatives instead).
-    pub(crate) fn source(
+    pub(crate) fn source_at(
         &self,
         x: f64,
         y: f64,
         cx: f64,
         cy: f64,
         period: (usize, usize),
+        z: f64,
     ) -> (f64, f64, f32) {
         let dx = x - cx;
         let dy = y - cy;
-        let (ox, oy) = self.displacement(x, y, cx, cy);
+        let (ox, oy) = self.displacement_at(dx, dy, z);
         let h = 1.0;
-        let (oxx, oyx) = self.displacement(x + h, y, cx, cy);
-        let (oxy, oyy) = self.displacement(x, y + h, cx, cy);
+        let (oxx, oyx) = self.displacement_at(dx + h, dy, z);
+        let (oxy, oyy) = self.displacement_at(dx, dy + h, z);
         let a = 1.0 + (oxx - ox) / h;
         let b = (oxy - ox) / h;
         let c = (oyx - oy) / h;
@@ -636,14 +669,16 @@ impl PerlinProfile {
             level,
         )
     }
+
 }
 
 /// One prepared layer of the CPU mapping chain.
 enum Layer {
-    Hyperbolic,
+    Hyperbolic { radius: f64, k: f64 },
     Gravity(GravityProfile),
+    Spin(f64),
     Sinusoidal(SinusoidalProfile),
-    Perlin(PerlinProfile),
+    Perlin(PerlinProfile, f64),
 }
 
 /// Prepared mapping chain for the CPU warp LUT.
@@ -655,32 +690,61 @@ enum Layer {
 /// centered coordinates and are omitted.
 pub(crate) struct MappingChainEval {
     layers: Vec<Layer>,
-    radius: f64,
-    k: f64,
+    screen_radius: f64,
 }
 
 impl MappingChainEval {
-    pub(crate) fn new(w: usize, h: usize, cfg: &Config, phase: f64) -> Self {
+    #[cfg(test)]
+    pub(crate) fn new(w: usize, h: usize, cfg: &Config) -> Self {
+        Self::new_with_animation(w, h, cfg, 0.0)
+    }
+
+    pub(crate) fn new_with_animation(
+        w: usize,
+        h: usize,
+        cfg: &Config,
+        animation_time: f64,
+    ) -> Self {
         let cx = w as f64 / 2.0;
         let cy = h as f64 / 2.0;
-        let radius = (cx * cx + cy * cy).sqrt();
-        let k = radius / 2.0;
+        let screen_radius = (cx * cx + cy * cy).sqrt();
         let base = cfg.base.max(1);
         let mut layers = Vec::new();
         for spec in cfg.mappings.as_slice().iter().rev() {
+            let sinusoidal_cycle = spec
+                .sinusoidal_cycle
+                .clamp(crate::config::MIN_SINUSOIDAL_CYCLE, crate::config::MAX_SINUSOIDAL_CYCLE);
+            let sinusoidal_phase = std::f64::consts::TAU * sinusoidal_cycle * animation_time;
+            let spin_angle = std::f64::consts::TAU
+                * crate::config::clamp_spin_rate(spec.spin_rate)
+                * animation_time;
+            let perlin_z = spec
+                .perlin_rate
+                .clamp(crate::config::MIN_PERLIN_RATE, crate::config::MAX_PERLIN_RATE)
+                * animation_time;
             match spec.mapping {
                 Mapping::Linear => {}
-                Mapping::Hyperbolic => layers.push(Layer::Hyperbolic),
+                Mapping::Hyperbolic => {
+                    let scale = spec
+                        .hyperbolic_scale
+                        .clamp(crate::config::MIN_HYPERBOLIC_SCALE, crate::config::MAX_HYPERBOLIC_SCALE);
+                    let radius = screen_radius * scale;
+                    layers.push(Layer::Hyperbolic {
+                        radius,
+                        k: radius / 2.0,
+                    });
+                }
                 Mapping::Gravity => layers.push(Layer::Gravity(GravityProfile::new(
-                    radius,
+                    screen_radius,
                     spec.gravity_radius,
                     spec.gravity_depth,
                     spec.gravity_swirl,
                     w.min(h) as f64,
                 ))),
+                Mapping::Spin => layers.push(Layer::Spin(spin_angle)),
                 Mapping::Sinusoidal => layers.push(Layer::Sinusoidal(
                     SinusoidalProfile::new(spec.sinusoidal_amplitude, spec.sinusoidal_scale, base)
-                        .with_phase(phase),
+                        .with_phase(sinusoidal_phase),
                 )),
                 Mapping::SinusoidalAngle => layers.push(Layer::Sinusoidal(
                     SinusoidalProfile::with_angle(
@@ -689,17 +753,20 @@ impl MappingChainEval {
                         base,
                         spec.sinusoidal_angle,
                     )
-                    .with_phase(phase),
+                    .with_phase(sinusoidal_phase),
                 )),
-                Mapping::PerlinDisplacement => layers.push(Layer::Perlin(PerlinProfile::new(
-                    spec.perlin_octaves,
-                    spec.perlin_amplitude,
-                    spec.perlin_scale,
-                    base,
-                ))),
+                Mapping::PerlinDisplacement => layers.push(Layer::Perlin(
+                    PerlinProfile::new(
+                        spec.perlin_octaves,
+                        spec.perlin_amplitude,
+                        spec.perlin_scale,
+                        base,
+                    ),
+                    perlin_z,
+                )),
             }
         }
-        Self { layers, radius, k }
+        Self { layers, screen_radius }
     }
 
     pub(crate) fn offset(&self, dx: f64, dy: f64) -> (f64, f64) {
@@ -707,13 +774,17 @@ impl MappingChainEval {
         let mut y = dy;
         for layer in &self.layers {
             let (nx, ny) = match layer {
-                Layer::Hyperbolic => {
-                    let (ox, oy, _) = hyperbolic_map(x, y, self.radius, self.k);
+                Layer::Hyperbolic { radius, k } => {
+                    let (ox, oy, _) = hyperbolic_map(x, y, *radius, *k);
                     (ox, oy)
                 }
-                Layer::Gravity(profile) => gravity_offset(x, y, self.radius, profile),
+                Layer::Gravity(profile) => gravity_offset(x, y, self.screen_radius, profile),
+                Layer::Spin(angle) => {
+                    let (sin, cos) = angle.sin_cos();
+                    (x * cos - y * sin, x * sin + y * cos)
+                }
                 Layer::Sinusoidal(profile) => profile.offset(x, y),
-                Layer::Perlin(profile) => profile.offset(x, y),
+                Layer::Perlin(profile, z) => profile.offset_at(x, y, *z),
             };
             x = nx;
             y = ny;
@@ -721,16 +792,37 @@ impl MappingChainEval {
         (x, y)
     }
 
-    pub(crate) fn source(&self, x: f64, y: f64, cx: f64, cy: f64, period: (usize, usize)) -> (f64, f64, f32) {
+    pub(crate) fn source(
+        &self,
+        x: f64,
+        y: f64,
+        cx: f64,
+        cy: f64,
+        period: (usize, usize),
+    ) -> (f64, f64, f32) {
         if self.layers.is_empty() {
             return (x, y, 0.0);
         }
         if self.layers.len() == 1 {
             return match &self.layers[0] {
-                Layer::Hyperbolic => hyperbolic_source(x, y, cx, cy, self.radius, self.k, period),
-                Layer::Gravity(profile) => gravity_source(x, y, cx, cy, self.radius, period, profile),
+                Layer::Hyperbolic { radius, k } => {
+                    hyperbolic_source(x, y, cx, cy, *radius, *k, period)
+                }
+                Layer::Gravity(profile) => {
+                    gravity_source(x, y, cx, cy, self.screen_radius, period, profile)
+                }
+                Layer::Spin(angle) => {
+                    let dx = x - cx;
+                    let dy = y - cy;
+                    let (sin, cos) = angle.sin_cos();
+                    (
+                        period.0 as f64 / 2.0 + dx * cos - dy * sin,
+                        period.1 as f64 / 2.0 + dx * sin + dy * cos,
+                        0.0,
+                    )
+                }
                 Layer::Sinusoidal(profile) => profile.source(x, y, cx, cy, period),
-                Layer::Perlin(profile) => profile.source(x, y, cx, cy, period),
+                Layer::Perlin(profile, z) => profile.source_at(x, y, cx, cy, period, *z),
             };
         }
         let dx = x - cx;

@@ -7,16 +7,17 @@ Animated wallpaper for Wayland/Niri/etc. Displays Carlson-Smith truchets with a 
 ## Mappings
 Choose with `--mapping` (or the Mapping dropdown in the Settings GUI). The same pattern under each screen mapping:
 
-<a href="media/mapping-linear.gif?raw=1"><img src="media/mapping-linear.gif" alt="Linear" width="256"></a> <a href="media/mapping-hyperbolic.gif?raw=1"><img src="media/mapping-hyperbolic.gif" alt="Hyperbolic" width="256"></a> <a href="media/mapping-gravity.gif?raw=1"><img src="media/mapping-gravity.gif" alt="Gravity" width="256"></a> <a href="media/mapping-sinusoidal.gif?raw=1"><img src="media/mapping-sinusoidal.gif" alt="Sinusoidal" width="256"></a> <a href="media/mapping-sinusoidal-angle.gif?raw=1"><img src="media/mapping-sinusoidal-angle.gif" alt="Sinusoidal-angle (45°)" width="256"></a> <a href="media/mapping-perlin-displacement.gif?raw=1"><img src="media/mapping-perlin-displacement.gif" alt="Perlin-displacement" width="256"></a>
+<a href="media/mapping-linear.gif?raw=1"><img src="media/mapping-linear.gif" alt="Linear" width="256"></a> <a href="media/mapping-hyperbolic.gif?raw=1"><img src="media/mapping-hyperbolic.gif" alt="Hyperbolic" width="256"></a> <a href="media/mapping-gravity.gif?raw=1"><img src="media/mapping-gravity.gif" alt="Gravity" width="256"></a> <a href="media/mapping-spin.gif?raw=1"><img src="media/mapping-spin.gif" alt="Spin" width="256"></a> <a href="media/mapping-sinusoidal.gif?raw=1"><img src="media/mapping-sinusoidal.gif" alt="Sinusoidal" width="256"></a> <a href="media/mapping-sinusoidal-angle.gif?raw=1"><img src="media/mapping-sinusoidal-angle.gif" alt="Sinusoidal-angle (45°)" width="256"></a> <a href="media/mapping-perlin-displacement.gif?raw=1"><img src="media/mapping-perlin-displacement.gif" alt="Perlin-displacement" width="256"></a>
 
 - **Linear** (default) — straight Euclidean tiling.
-- **Hyperbolic** — conformal hyperbolic warp; cells shrink toward two opposite ideal points, like hyperbolic graph paper in the Poincaré disk.
+- **Hyperbolic** — conformal hyperbolic warp; cells shrink toward two opposite ideal points, like hyperbolic graph paper in the Poincaré disk. `--hyperbolic-scale` scales the pole distance (default 1.0; 2.0 is calculated as if the screen were twice as wide).
 - **Gravity** — gravity-well warp; the pattern is stretched along the surface of a `1/R` potential funnel and wound around it by an orbital swirl (`--gravity-radius`, `--gravity-depth`, `--gravity-swirl`).
-- **Sinusoidal** — radial ripple; coordinates are scaled about the screen centre by `1 + amplitude · sin(distance in tiles · scale − phase)` (`--sinusoidal-amplitude`, limited to ±0.25; `--sinusoidal-scale`; `--sinusoidal-cycle` cycles the phase through 2π per second at the centre, default 0 = static, positive moves waves outward, negative inward).
+- **Spin** — pure rotation of the whole tile field around the centre (`--spin-rate`, 0.0–0.25 full rotations per second, default 0 = static).
+- **Sinusoidal** — radial ripple; coordinates are scaled about the screen centre by `1 + amplitude · sin(distance in tiles · scale − phase)` (`--sinusoidal-amplitude`, limited to ±0.25; `--sinusoidal-scale`; `--sinusoidal-cycle`, per sinusoidal mapping, cycles the phase through 2π per second at the centre, default 0 = static, positive moves waves outward, negative inward).
 - **Sinusoidal-angle** — one-dimensional ripple along `--sinusoidal-angle` degrees (0° = X axis, 90° = Y axis; the preview uses 45°), otherwise the same as Sinusoidal (including `--sinusoidal-cycle`).
-- **Perlin-displacement** — smooth wavy displacement by two independent Perlin noise fields (one for x, one for y with different seeds), configured with `--perlin-octaves`, `--perlin-amplitude` and `--perlin-scale`.
+- **Perlin-displacement** — smooth wavy displacement by two independent 3D Perlin noise fields (one for x, one for y with different seeds), configured with `--perlin-octaves`, `--perlin-amplitude`, `--perlin-scale` and `--perlin-rate` (moves the sampling plane through z for a crawling-noise effect).
 
-Mappings can be chained. In the Settings GUI each mapping is its own accordion inside **Appearance** (drag the grip to reorder, use the trashcan to remove, and "Add another mapping" appends one). On the command line, separate mappings with `--next-mapping`; each segment starts from the defaults, and the list order is the visual pipeline order (the first mapping is applied to the tiles, the second to that output, and so on):
+Mappings can be chained. In the Settings GUI, the **Subdivision** accordion and the **Mapping** accordion appear below **Theme**; each mapping is its own accordion inside Mapping (drag the grip to reorder, use the trashcan to remove, and "Add another mapping" appends one, with every mapping option including Cycle (Hz) inside its accordion). On the command line, separate mappings with `--next-mapping`; each segment starts from the defaults, and the list order is the visual pipeline order (the first mapping is applied to the tiles, the second to that output, and so on):
 
 ```sh
 carlson-smith-wayland-live-wallpaper \
@@ -89,15 +90,19 @@ Options:
           [default: 1080]
 
       --mapping <MAPPING>
-          Mapping to apply to the tiles: linear, hyperbolic, gravity, sinusoidal, sinusoidal-angle or perlin-displacement (default: linear). Use `--next-mapping` to start another mapping in the chain
+          Mapping to apply to the tiles: linear, hyperbolic, gravity, spin, sinusoidal, sinusoidal-angle or perlin-displacement (default: linear). Use `--next-mapping` to start another mapping in the chain
 
           Possible values:
           - linear:              Straight Euclidean tiling (default)
           - hyperbolic:          Conformal hyperbolic warp: cells shrink toward two opposite ideal points, like hyperbolic graph paper in the Poincare disk
           - gravity:             Gravity-well warp: the pattern is stretched along the surface of a 1/R potential funnel and wound around it by an orbital swirl
+          - spin:                Pure rotation around the screen centre (no other distortion)
           - sinusoidal:          Sinusoidal radial ripple: coordinates are scaled about the screen centre by `1 + amplitude * sin(distance in tiles * scale)`
           - sinusoidal-angle:    One-dimensional sinusoidal ripple: like `Sinusoidal`, but the distance is measured along the direction given by `sinusoidal_angle` (0 degrees = X axis, 90 degrees = Y axis) instead of radially
           - perlin-displacement: Perlin-noise displacement: coordinates are displaced by two independent Perlin noise fields (one for x, one for y) with different seeds
+
+      --hyperbolic-scale <SCALE>
+          Hyperbolic mapping: scales the pole distance (1.0 = current default; 2.0 is like a screen twice as wide, 0.1-10.0)
 
       --gravity-radius <FACTOR>
           Gravity mapping: throat radius as a fraction of the shorter screen side (default: 0.2)
@@ -107,6 +112,9 @@ Options:
 
       --gravity-swirl <RADIANS>
           Gravity mapping: swirl angle at the well centre, in radians (default: 1.2)
+
+      --spin-rate <ROTATIONS>
+          Spin mapping: full rotations per second (0.0-0.25, default: 0 = static)
 
       --sinusoidal-amplitude <AMPLITUDE>
           Sinusoidal mapping: amplitude of the coordinate scaling (-0.25 to 0.25, default: 0.25)
@@ -120,10 +128,8 @@ Options:
       --next-mapping...
           Start another mapping in the chain; mapping options after it belong to that mapping
 
-      --sinusoidal-cycle <SINUSOIDAL_CYCLE>
-          Sinusoidal mappings: cycles of 2π per second at the display centre (-5.0 to 5.0; 0 = static, positive moves waves outward, negative inward)
-          
-          [default: 0]
+      --sinusoidal-cycle <HZ>
+          Sinusoidal mapping: cycles of 2π per second at the display centre (-5.0 to 5.0, default: 0 = static; positive moves waves outward, negative inward)
 
       --perlin-octaves <N>
           Perlin-displacement mapping: number of noise octaves (1-8, default: 4)
@@ -133,6 +139,9 @@ Options:
 
       --perlin-scale <SCALE>
           Perlin-displacement mapping: noise scale in noise cells per largest tile (0.01-8.0, default: 1.0)
+
+      --perlin-rate <RATE>
+          Perlin-displacement mapping: z-plane movement in noise cells per second (0.0-5.0, default: 0 = static)
 
       --subdivision-strategy <SUBDIVISION_STRATEGY>
           Subdivision strategy controlling how the subdivision probability varies across the screen: uniform (none), horizontal (left/right), radial (radius/radius-inv) or mirrored quadrants (symmetric-in/symmetric-out)

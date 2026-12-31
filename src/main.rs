@@ -37,7 +37,7 @@ const POOL_SIZE: usize = 16 * 1024 * 1024;
 const CONFIG_POLL_PERIOD: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Timer rate for the sinusoidal wave animation (frames per second).
-const WAVE_FPS: usize = 60;
+const ANIMATION_FPS: usize = 60;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Role {
@@ -45,7 +45,7 @@ enum Role {
     Rotation,
     Resorption,
     Mutation,
-    Wave,
+    Animation,
     Config,
     Dms,
     Power,
@@ -183,8 +183,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut rotation_timer = make_timerfd(app.rotation_rate(), app.rotation_type());
     let mut resorption_timer = make_timerfd(app.resorption_rate(), app.resorption_type());
     let mut mutation_timer = make_timerfd(app.mutation_rate(), app.mutation_type());
-    let mut wave_timer = if app.wave_active() {
-        make_timerfd(WAVE_FPS, ScheduleType::Continuous)
+    let mut animation_timer = if app.animation_active() {
+        make_timerfd(ANIMATION_FPS, ScheduleType::Continuous)
     } else {
         None
     };
@@ -200,13 +200,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 rotation_timer = None;
                 resorption_timer = None;
                 mutation_timer = None;
-                wave_timer = None;
+                animation_timer = None;
             } else {
                 rotation_timer = make_timerfd(app.rotation_rate(), app.rotation_type());
                 resorption_timer = make_timerfd(app.resorption_rate(), app.resorption_type());
                 mutation_timer = make_timerfd(app.mutation_rate(), app.mutation_type());
-                wave_timer = if app.wave_active() {
-                    make_timerfd(WAVE_FPS, ScheduleType::Continuous)
+                animation_timer = if app.animation_active() {
+                    make_timerfd(ANIMATION_FPS, ScheduleType::Continuous)
                 } else {
                     None
                 };
@@ -238,8 +238,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(t) = &mutation_timer {
             push(t.as_raw_fd(), Role::Mutation);
         }
-        if let Some(t) = &wave_timer {
-            push(t.as_raw_fd(), Role::Wave);
+        if let Some(t) = &animation_timer {
+            push(t.as_raw_fd(), Role::Animation);
         }
         if let Some(t) = &config_timer {
             push(t.as_raw_fd(), Role::Config);
@@ -313,10 +313,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         animation_expirations[2] = drain_timerfd(t);
                     }
                 }
-                Role::Wave => {
-                    if let Some(t) = &wave_timer {
+                Role::Animation => {
+                    if let Some(t) = &animation_timer {
                         if drain_timerfd(t) > 0 {
-                            app.tick_wave();
+                            app.tick_animation();
                         }
                     }
                 }

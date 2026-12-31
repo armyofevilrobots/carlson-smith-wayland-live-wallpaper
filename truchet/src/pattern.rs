@@ -33,9 +33,10 @@ pub struct Pattern {
     pub(crate) warp: Option<WarpLut>,
     /// When the warp was last refreshed (animation updates are throttled).
     last_warp: Option<std::time::Instant>,
-    /// Current sinusoidal wave phase in radians (CPU warp path; the GPU path
-    /// carries it in its uniform instead).
-    sinusoidal_phase: f64,
+    /// Elapsed animation time in seconds (drives per-mapping sinusoidal cycles
+    /// and gravity spin on the CPU warp path; the GPU path carries it in its
+    /// uniform instead).
+    animation_time: f64,
     /// The tile grid's extent (ncx*base, ncy*base): the pattern's true period
     /// for wrapping. The screen may be smaller (the grid is rounded up).
     pub(crate) grid: (usize, usize),
@@ -412,7 +413,7 @@ impl Pattern {
             warped: None,
             warp: None,
             last_warp: None,
-            sinusoidal_phase: 0.0,
+            animation_time: 0.0,
             grid,
             view,
             torus_dirty: Vec::new(),
@@ -1155,23 +1156,23 @@ impl Pattern {
         }
     }
 
-    /// Set the sinusoidal mapping's wave phase in radians. For CPU warped
-    /// patterns this rebuilds the sampling LUT and refreshes the warped image
+    /// Set the elapsed animation time in seconds (drives each sinusoidal
+    /// mapping's cycle and each gravity field's spin). For CPU warped patterns
+    /// this rebuilds the sampling LUT and refreshes the warped image
     /// immediately; GPU-rendered patterns keep a linear source and receive the
-    /// phase through their uniform instead (so this only stores the value).
-    pub fn set_sinusoidal_phase(&mut self, phase: f64) {
-        let phase = phase.rem_euclid(std::f64::consts::TAU);
-        if self.sinusoidal_phase == phase {
+    /// time through their uniform instead (so this only stores the value).
+    pub fn set_animation_time(&mut self, animation_time: f64) {
+        if self.animation_time == animation_time {
             return;
         }
-        self.sinusoidal_phase = phase;
-        if self.warp.is_some() && self.cfg.mappings.has_sinusoidal() {
-            self.warp = Some(WarpLut::new_with_phase(
+        self.animation_time = animation_time;
+        if self.warp.is_some() && self.cfg.mappings.is_warped() {
+            self.warp = Some(WarpLut::new_with_animation(
                 self.w,
                 self.h,
                 self.grid,
                 self.cfg,
-                phase,
+                animation_time,
             ));
             let _ = self.refresh_warp_now();
         }

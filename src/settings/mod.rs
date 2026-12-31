@@ -32,21 +32,12 @@ pub enum ScheduleType {
 /// per second). Higher values burn CPU without a visible improvement.
 pub const MAX_ANIMATION_RATE: usize = 50;
 
-/// Default sinusoidal wave cycle rate (cycles of 2π per second at the screen
-/// centre; 0 = static).
-pub const DEFAULT_SINUSOIDAL_CYCLE: f64 = 0.0;
-/// Maximum absolute sinusoidal wave cycle rate (cycles of 2π per second at
-/// the screen centre). Positive values move the waves outward, negative
-/// values inward.
-pub const MAX_SINUSOIDAL_CYCLE: f64 = 5.0;
-/// Minimum sinusoidal wave cycle rate (negative reverses the wave direction).
-pub const MIN_SINUSOIDAL_CYCLE: f64 = -MAX_SINUSOIDAL_CYCLE;
-
 // Re-exported from the `truchet` library crate so `carlson_wallpaper::settings`
 // stays the shared contract for both the daemon and the Settings GUI.
 pub use truchet::config::{
-    Config, Mapping, MappingChain, MappingSpec, SubdivisionStrategy, DEFAULT_BG, DEFAULT_FG,
-    MAX_MAPPINGS,
+    Config, Mapping, MappingChain, MappingSpec, SubdivisionStrategy, DEFAULT_BG,
+    DEFAULT_SINUSOIDAL_CYCLE, DEFAULT_FG, MAX_MAPPINGS, MAX_SINUSOIDAL_CYCLE,
+    MIN_SINUSOIDAL_CYCLE,
 };
 pub use truchet::motifs::{
     motif_display_order, motif_index, ALL_MOTIFS_MASK, BLANK_MOTIF_BIT, BLANK_MOTIF_INDEX,
@@ -97,7 +88,9 @@ pub fn parse_color(s: &str) -> Result<u32, String> {
 }
 
 /// Default Settings window size in logical pixels.
-pub const DEFAULT_GUI_SIZE: [f32; 2] = [376.0, 852.0];
+pub const DEFAULT_GUI_SIZE: [f32; 2] = [564.0, 852.0];
+/// Previous default Settings window size, migrated to [`DEFAULT_GUI_SIZE`].
+const OLD_GUI_SIZE: [f32; 2] = [376.0, 852.0];
 
 /// Where the Settings window was last placed, per output, plus last-used output.
 ///
@@ -138,10 +131,6 @@ pub struct Settings {
     /// the old `gradient` key is still accepted.
     #[serde(default = "default_subdivision_strategy", alias = "gradient")]
     pub subdivision_strategy: String,
-    /// Sinusoidal mappings: cycles of 2π per second at the screen centre
-    /// (-5.0..=5.0; 0 = static, positive = waves move outward, negative = inward).
-    #[serde(default = "default_sinusoidal_cycle")]
-    pub sinusoidal_cycle: f64,
     #[serde(default = "default_probability")]
     pub probability: f64,
     #[serde(default = "default_tile_size")]
@@ -207,18 +196,26 @@ pub struct Settings {
     legacy_gravity_depth: Option<f64>,
     #[serde(default, rename = "gravity_swirl", skip_serializing)]
     legacy_gravity_swirl: Option<f64>,
+    #[serde(default, rename = "hyperbolic_scale", skip_serializing)]
+    legacy_hyperbolic_scale: Option<f64>,
+    #[serde(default, rename = "spin_rate", skip_serializing)]
+    legacy_spin_rate: Option<f64>,
     #[serde(default, rename = "sinusoidal_amplitude", skip_serializing)]
     legacy_sinusoidal_amplitude: Option<f64>,
     #[serde(default, rename = "sinusoidal_scale", skip_serializing)]
     legacy_sinusoidal_scale: Option<f64>,
     #[serde(default, rename = "sinusoidal_angle", skip_serializing)]
     legacy_sinusoidal_angle: Option<f64>,
+    #[serde(default, rename = "sinusoidal_cycle", skip_serializing)]
+    legacy_sinusoidal_cycle: Option<f64>,
     #[serde(default, rename = "perlin_octaves", skip_serializing)]
     legacy_perlin_octaves: Option<usize>,
     #[serde(default, rename = "perlin_amplitude", skip_serializing)]
     legacy_perlin_amplitude: Option<f64>,
     #[serde(default, rename = "perlin_scale", skip_serializing)]
     legacy_perlin_scale: Option<f64>,
+    #[serde(default, rename = "perlin_rate", skip_serializing)]
+    legacy_perlin_rate: Option<f64>,
 }
 
 fn default_theme() -> Option<String> {
@@ -260,9 +257,6 @@ fn default_retry_callback_delay() -> f64 {
 fn default_true() -> bool {
     true
 }
-fn default_sinusoidal_cycle() -> f64 {
-    DEFAULT_SINUSOIDAL_CYCLE
-}
 
 /// Parse a duration like `30s`, `500ms`, `2m` (or a bare number of seconds)
 /// into seconds.
@@ -293,7 +287,6 @@ impl Default for Settings {
             fg: None,
             bg: None,
             subdivision_strategy: default_subdivision_strategy(),
-            sinusoidal_cycle: default_sinusoidal_cycle(),
             probability: default_probability(),
             tile_size: default_tile_size(),
             passes: default_passes(),
@@ -317,12 +310,16 @@ impl Default for Settings {
             legacy_gravity_radius: None,
             legacy_gravity_depth: None,
             legacy_gravity_swirl: None,
+            legacy_hyperbolic_scale: None,
+            legacy_spin_rate: None,
             legacy_sinusoidal_amplitude: None,
             legacy_sinusoidal_scale: None,
             legacy_sinusoidal_angle: None,
+            legacy_sinusoidal_cycle: None,
             legacy_perlin_octaves: None,
             legacy_perlin_amplitude: None,
             legacy_perlin_scale: None,
+            legacy_perlin_rate: None,
         }
     }
 }
@@ -339,7 +336,7 @@ pub fn config_path() -> Option<PathBuf> {
 
 impl Settings {
     /// Current config schema version (see `Settings::migrate`).
-    pub const CURRENT_VERSION: u32 = 2;
+    pub const CURRENT_VERSION: u32 = 4;
 
     /// Upgrade a deserialized config in memory. Version 1 added the blank
     /// `0` motif, which is opt-in: older configs get it added to `exclude` so
@@ -356,16 +353,33 @@ impl Settings {
         if self.mappings.is_empty() {
             self.mappings.push(self.legacy_mapping_spec());
         }
+        // A legacy top-level sinusoidal_cycle applied to all sinusoidal
+        // mappings; new configs carry it per mapping.
+        if let Some(cycle) = self.legacy_sinusoidal_cycle {
+            for spec in &mut self.mappings {
+                if spec.is_sinusoidal() {
+                    spec.sinusoidal_cycle = cycle;
+                }
+            }
+        }
+        // Version 3 widened the default Settings window by 50%.
+        if self.config_version < 3 && self.gui.size == Some(OLD_GUI_SIZE) {
+            self.gui.size = Some(DEFAULT_GUI_SIZE);
+        }
         self.legacy_mapping = None;
         self.legacy_gravity_radius = None;
         self.legacy_gravity_depth = None;
         self.legacy_gravity_swirl = None;
+        self.legacy_hyperbolic_scale = None;
+        self.legacy_spin_rate = None;
         self.legacy_sinusoidal_amplitude = None;
         self.legacy_sinusoidal_scale = None;
         self.legacy_sinusoidal_angle = None;
+        self.legacy_sinusoidal_cycle = None;
         self.legacy_perlin_octaves = None;
         self.legacy_perlin_amplitude = None;
         self.legacy_perlin_scale = None;
+        self.legacy_perlin_rate = None;
         if self.config_version < Self::CURRENT_VERSION {
             self.config_version = Self::CURRENT_VERSION;
         }
@@ -388,6 +402,12 @@ impl Settings {
         if let Some(v) = self.legacy_gravity_swirl {
             spec.gravity_swirl = v;
         }
+        if let Some(v) = self.legacy_hyperbolic_scale {
+            spec.hyperbolic_scale = v;
+        }
+        if let Some(v) = self.legacy_spin_rate {
+            spec.spin_rate = v;
+        }
         if let Some(v) = self.legacy_sinusoidal_amplitude {
             spec.sinusoidal_amplitude = v;
         }
@@ -397,6 +417,9 @@ impl Settings {
         if let Some(v) = self.legacy_sinusoidal_angle {
             spec.sinusoidal_angle = v;
         }
+        if let Some(v) = self.legacy_sinusoidal_cycle {
+            spec.sinusoidal_cycle = v;
+        }
         if let Some(v) = self.legacy_perlin_octaves {
             spec.perlin_octaves = v;
         }
@@ -405,6 +428,9 @@ impl Settings {
         }
         if let Some(v) = self.legacy_perlin_scale {
             spec.perlin_scale = v;
+        }
+        if let Some(v) = self.legacy_perlin_rate {
+            spec.perlin_rate = v;
         }
         spec
     }
@@ -425,9 +451,6 @@ impl Settings {
         for spec in &mut self.mappings {
             spec.clamp();
         }
-        self.sinusoidal_cycle = self
-            .sinusoidal_cycle
-            .clamp(MIN_SINUSOIDAL_CYCLE, MAX_SINUSOIDAL_CYCLE);
     }
 
     /// Load from disk, falling back to defaults if missing or unreadable.

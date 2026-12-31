@@ -9,8 +9,10 @@ use crate::settings::{
     MAX_MAPPINGS, MAX_SINUSOIDAL_CYCLE, MIN_SINUSOIDAL_CYCLE,
 };
 use crate::truchet::config::{
-    MAX_PERLIN_AMPLITUDE, MAX_PERLIN_OCTAVES, MAX_PERLIN_SCALE, MAX_SINUSOIDAL_AMPLITUDE,
-    MIN_PERLIN_AMPLITUDE, MIN_PERLIN_OCTAVES, MIN_PERLIN_SCALE, MIN_SINUSOIDAL_AMPLITUDE,
+    MAX_HYPERBOLIC_SCALE, MAX_PERLIN_AMPLITUDE, MAX_PERLIN_OCTAVES, MAX_PERLIN_RATE,
+    MAX_PERLIN_SCALE, MAX_SINUSOIDAL_AMPLITUDE, MAX_SPIN_RATE, MIN_HYPERBOLIC_SCALE,
+    MIN_PERLIN_AMPLITUDE, MIN_PERLIN_OCTAVES, MIN_PERLIN_RATE, MIN_PERLIN_SCALE,
+    MIN_SINUSOIDAL_AMPLITUDE, MIN_SPIN_RATE,
 };
 use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 
@@ -89,6 +91,32 @@ fn parse_sinusoidal_amplitude(s: &str) -> Result<f64, String> {
     Ok(value)
 }
 
+/// Parse the spin rate, limited to 0.0..=0.25 full rotations per second.
+fn parse_spin_rate(s: &str) -> Result<f64, String> {
+    let value: f64 = s
+        .parse()
+        .map_err(|_| format!("invalid spin rate '{s}' (expected a number)"))?;
+    if !(MIN_SPIN_RATE..=MAX_SPIN_RATE).contains(&value) {
+        return Err(format!(
+            "spin rate {value} must be between {MIN_SPIN_RATE} and {MAX_SPIN_RATE}"
+        ));
+    }
+    Ok(value)
+}
+
+/// Parse the hyperbolic pole-distance scale, limited to 0.1..=10.0.
+fn parse_hyperbolic_scale(s: &str) -> Result<f64, String> {
+    let value: f64 = s
+        .parse()
+        .map_err(|_| format!("invalid hyperbolic scale '{s}' (expected a number)"))?;
+    if !(MIN_HYPERBOLIC_SCALE..=MAX_HYPERBOLIC_SCALE).contains(&value) {
+        return Err(format!(
+            "hyperbolic scale {value} must be between {MIN_HYPERBOLIC_SCALE} and {MAX_HYPERBOLIC_SCALE}"
+        ));
+    }
+    Ok(value)
+}
+
 /// Parse the sinusoidal wave cycle rate, limited to ±5 Hz.
 fn parse_sinusoidal_cycle(s: &str) -> Result<f64, String> {
     let value: f64 = s
@@ -130,6 +158,19 @@ fn parse_perlin_amplitude(s: &str) -> Result<f64, String> {
     Ok(value)
 }
 
+/// Parse the Perlin z-plane rate, limited to 0.0..=5.0 noise cells per second.
+fn parse_perlin_rate(s: &str) -> Result<f64, String> {
+    let value: f64 = s
+        .parse()
+        .map_err(|_| format!("invalid rate '{s}' (expected a number)"))?;
+    if !(MIN_PERLIN_RATE..=MAX_PERLIN_RATE).contains(&value) {
+        return Err(format!(
+            "rate {value} must be between {MIN_PERLIN_RATE} and {MAX_PERLIN_RATE}"
+        ));
+    }
+    Ok(value)
+}
+
 /// Parse the Perlin noise scale (noise cells per largest tile).
 fn parse_perlin_scale(s: &str) -> Result<f64, String> {
     let value: f64 = s
@@ -163,11 +204,16 @@ pub struct Args {
     #[arg(long, default_value_t = 1080)]
     pub height: usize,
 
-    /// Mapping to apply to the tiles: linear, hyperbolic, gravity, sinusoidal,
-    /// sinusoidal-angle or perlin-displacement (default: linear). Use
-    /// `--next-mapping` to start another mapping in the chain.
+    /// Mapping to apply to the tiles: linear, hyperbolic, gravity, spin,
+    /// sinusoidal, sinusoidal-angle or perlin-displacement (default: linear).
+    /// Use `--next-mapping` to start another mapping in the chain.
     #[arg(long, value_enum)]
     pub mapping: Vec<Mapping>,
+
+    /// Hyperbolic mapping: scales the pole distance (1.0 = current default;
+    /// 2.0 is like a screen twice as wide, 0.1-10.0).
+    #[arg(long, value_name = "SCALE", value_parser = parse_hyperbolic_scale)]
+    pub hyperbolic_scale: Vec<f64>,
 
     /// Gravity mapping: throat radius as a fraction of the shorter screen side (default: 0.2).
     #[arg(long, value_name = "FACTOR")]
@@ -180,6 +226,10 @@ pub struct Args {
     /// Gravity mapping: swirl angle at the well centre, in radians (default: 1.2).
     #[arg(long, value_name = "RADIANS", allow_negative_numbers = true)]
     pub gravity_swirl: Vec<f64>,
+
+    /// Spin mapping: full rotations per second (0.0-0.25, default: 0 = static).
+    #[arg(long, value_name = "ROTATIONS", value_parser = parse_spin_rate, allow_negative_numbers = true)]
+    pub spin_rate: Vec<f64>,
 
     /// Sinusoidal mapping: amplitude of the coordinate scaling (-0.25 to 0.25, default: 0.25).
     #[arg(long, value_name = "AMPLITUDE", value_parser = parse_sinusoidal_amplitude, allow_negative_numbers = true)]
@@ -198,10 +248,11 @@ pub struct Args {
     #[arg(long, action = clap::ArgAction::Count)]
     pub next_mapping: u8,
 
-    /// Sinusoidal mappings: cycles of 2π per second at the display centre
-    /// (-5.0 to 5.0; 0 = static, positive moves waves outward, negative inward).
-    #[arg(long, default_value_t = 0.0, value_parser = parse_sinusoidal_cycle, allow_negative_numbers = true)]
-    pub sinusoidal_cycle: f64,
+    /// Sinusoidal mapping: cycles of 2π per second at the display centre
+    /// (-5.0 to 5.0, default: 0 = static; positive moves waves outward,
+    /// negative inward).
+    #[arg(long, value_name = "HZ", value_parser = parse_sinusoidal_cycle, allow_negative_numbers = true)]
+    pub sinusoidal_cycle: Vec<f64>,
 
     /// Perlin-displacement mapping: number of noise octaves (1-8, default: 4).
     #[arg(long, value_name = "N", value_parser = parse_perlin_octaves)]
@@ -214,6 +265,10 @@ pub struct Args {
     /// Perlin-displacement mapping: noise scale in noise cells per largest tile (0.01-8.0, default: 1.0).
     #[arg(long, value_name = "SCALE", value_parser = parse_perlin_scale)]
     pub perlin_scale: Vec<f64>,
+
+    /// Perlin-displacement mapping: z-plane movement in noise cells per second (0.0-5.0, default: 0 = static).
+    #[arg(long, value_name = "RATE", value_parser = parse_perlin_rate)]
+    pub perlin_rate: Vec<f64>,
 
     /// Subdivision strategy controlling how the subdivision probability varies across the
     /// screen: uniform (none), horizontal (left/right), radial (radius/radius-inv) or
@@ -366,15 +421,19 @@ impl Args {
     /// Whether any mapping-related option was set in this parsed segment.
     fn has_mapping_fields(&self) -> bool {
         !self.mapping.is_empty()
+            || !self.hyperbolic_scale.is_empty()
             || !self.gravity_radius.is_empty()
             || !self.gravity_depth.is_empty()
             || !self.gravity_swirl.is_empty()
+            || !self.spin_rate.is_empty()
             || !self.sinusoidal_amplitude.is_empty()
             || !self.sinusoidal_scale.is_empty()
             || !self.sinusoidal_angle.is_empty()
+            || !self.sinusoidal_cycle.is_empty()
             || !self.perlin_octaves.is_empty()
             || !self.perlin_amplitude.is_empty()
             || !self.perlin_scale.is_empty()
+            || !self.perlin_rate.is_empty()
     }
 
     /// Build one `MappingSpec` from a single parsed command-line segment.
@@ -395,6 +454,9 @@ impl Args {
         if let Some(v) = one(&self.mapping, "mapping")? {
             spec.mapping = v;
         }
+        if let Some(v) = one(&self.hyperbolic_scale, "hyperbolic-scale")? {
+            spec.hyperbolic_scale = v;
+        }
         if let Some(v) = one(&self.gravity_radius, "gravity-radius")? {
             spec.gravity_radius = v;
         }
@@ -403,6 +465,9 @@ impl Args {
         }
         if let Some(v) = one(&self.gravity_swirl, "gravity-swirl")? {
             spec.gravity_swirl = v;
+        }
+        if let Some(v) = one(&self.spin_rate, "spin-rate")? {
+            spec.spin_rate = v;
         }
         if let Some(v) = one(&self.sinusoidal_amplitude, "sinusoidal-amplitude")? {
             spec.sinusoidal_amplitude = v;
@@ -413,6 +478,9 @@ impl Args {
         if let Some(v) = one(&self.sinusoidal_angle, "sinusoidal-angle")? {
             spec.sinusoidal_angle = v;
         }
+        if let Some(v) = one(&self.sinusoidal_cycle, "sinusoidal-cycle")? {
+            spec.sinusoidal_cycle = v;
+        }
         if let Some(v) = one(&self.perlin_octaves, "perlin-octaves")? {
             spec.perlin_octaves = v;
         }
@@ -421,6 +489,9 @@ impl Args {
         }
         if let Some(v) = one(&self.perlin_scale, "perlin-scale")? {
             spec.perlin_scale = v;
+        }
+        if let Some(v) = one(&self.perlin_rate, "perlin-rate")? {
+            spec.perlin_rate = v;
         }
         Ok(spec)
     }
@@ -532,9 +603,6 @@ impl Args {
         }
         if let Some(mappings) = cli_mappings {
             s.mappings = mappings.to_vec();
-        }
-        if explicit("sinusoidal_cycle") {
-            s.sinusoidal_cycle = self.sinusoidal_cycle;
         }
         if explicit("subdivision_strategy") {
             s.subdivision_strategy = subdivision_strategy_name(self.subdivision_strategy.into());
@@ -679,7 +747,7 @@ mod tests {
         assert!(args.perlin_amplitude.is_empty());
         assert!(args.perlin_scale.is_empty());
         assert_eq!(args.next_mapping, 0);
-        assert_eq!(args.sinusoidal_cycle, 0.0);
+        assert!(args.sinusoidal_cycle.is_empty());
         assert!(!args.debug_tiles);
         assert!(!args.follow_dux_theme);
         assert!(args.show_settings_on_bg_click);
@@ -768,6 +836,71 @@ mod tests {
     }
 
     #[test]
+    fn spin_rate_and_hyperbolic_scale_args_parse_and_are_per_segment() {
+        for ok in ["0", "0.001", "0.125", "0.25"] {
+            assert!(
+                Args::try_parse_from(["prog", "--spin-rate", ok]).is_ok(),
+                "spin {ok} should be accepted"
+            );
+        }
+        for bad in ["-0.01", "0.26", "1.0", "abc"] {
+            assert!(
+                Args::try_parse_from(["prog", "--spin-rate", bad]).is_err(),
+                "spin {bad} should be rejected"
+            );
+        }
+        for ok in ["0.1", "1.0", "2.0", "10.0"] {
+            assert!(
+                Args::try_parse_from(["prog", "--hyperbolic-scale", ok]).is_ok(),
+                "scale {ok} should be accepted"
+            );
+        }
+        for bad in ["0.09", "10.1", "0", "abc"] {
+            assert!(
+                Args::try_parse_from(["prog", "--hyperbolic-scale", bad]).is_err(),
+                "scale {bad} should be rejected"
+            );
+        }
+
+        let mut s = Settings::default();
+        parse_apply(
+            &[
+                "prog",
+                "--mapping",
+                "spin",
+                "--spin-rate",
+                "0.125",
+                "--next-mapping",
+                "--mapping",
+                "hyperbolic",
+                "--hyperbolic-scale",
+                "2.0",
+                "--next-mapping",
+                "--mapping",
+                "spin",
+                "--spin-rate",
+                "0.25",
+            ],
+            &mut s,
+        )
+        .unwrap();
+        assert_eq!(s.mappings.len(), 3);
+        assert_eq!(s.mappings[0].mapping, Mapping::Spin);
+        assert_eq!(s.mappings[0].spin_rate, 0.125);
+        assert_eq!(s.mappings[1].mapping, Mapping::Hyperbolic);
+        assert_eq!(s.mappings[1].hyperbolic_scale, 2.0);
+        assert_eq!(s.mappings[2].spin_rate, 0.25);
+
+        // Defaults: spin rate 0 (static), hyperbolic scale 1.
+        let mut s = Settings::default();
+        parse_apply(&["prog", "--mapping", "spin"], &mut s).unwrap();
+        assert_eq!(s.mappings[0].spin_rate, 0.0);
+        let mut s = Settings::default();
+        parse_apply(&["prog", "--mapping", "hyperbolic"], &mut s).unwrap();
+        assert_eq!(s.mappings[0].hyperbolic_scale, 1.0);
+    }
+
+    #[test]
     fn sinusoidal_amplitude_is_limited_to_a_quarter() {
         for ok in ["0.25", "-0.25", "0", "0.1"] {
             assert!(
@@ -784,7 +917,7 @@ mod tests {
     }
 
     #[test]
-    fn sinusoidal_cycle_args_parse_and_override_only_when_explicit() {
+    fn sinusoidal_cycle_args_parse_and_are_per_segment() {
         for ok in ["-5.0", "-0.25", "0", "0.5", "5.0"] {
             assert!(
                 Args::try_parse_from(["prog", "--sinusoidal-cycle", ok]).is_ok(),
@@ -799,18 +932,30 @@ mod tests {
         }
 
         let mut s = Settings::default();
-        s.sinusoidal_cycle = 0.25;
-        let matches = Args::command().get_matches_from(["prog", "--sinusoidal-cycle", "-0.5"]);
-        let args = Args::from_arg_matches(&matches).unwrap();
-        apply_plain(&args, &mut s, &matches).unwrap();
-        assert_eq!(s.sinusoidal_cycle, -0.5);
+        parse_apply(
+            &[
+                "prog",
+                "--mapping",
+                "sinusoidal",
+                "--sinusoidal-cycle",
+                "-0.5",
+                "--next-mapping",
+                "--mapping",
+                "sinusoidal",
+                "--sinusoidal-cycle",
+                "1.5",
+            ],
+            &mut s,
+        )
+        .unwrap();
+        assert_eq!(s.mappings.len(), 2);
+        assert_eq!(s.mappings[0].sinusoidal_cycle, -0.5);
+        assert_eq!(s.mappings[1].sinusoidal_cycle, 1.5);
 
+        // Default cycle is 0 (static).
         let mut s = Settings::default();
-        s.sinusoidal_cycle = 1.5;
-        let matches = Args::command().get_matches_from(["prog"]);
-        let args = Args::from_arg_matches(&matches).unwrap();
-        apply_plain(&args, &mut s, &matches).unwrap();
-        assert_eq!(s.sinusoidal_cycle, 1.5, "CLI default must not clobber config");
+        parse_apply(&["prog", "--mapping", "sinusoidal"], &mut s).unwrap();
+        assert_eq!(s.mappings[0].sinusoidal_cycle, 0.0);
     }
 
     #[test]
@@ -819,6 +964,7 @@ mod tests {
         assert!(args.perlin_octaves.is_empty());
         assert!(args.perlin_amplitude.is_empty());
         assert!(args.perlin_scale.is_empty());
+        assert!(args.perlin_rate.is_empty());
 
         for ok in [
             ["--perlin-octaves", "1"],
@@ -827,6 +973,8 @@ mod tests {
             ["--perlin-amplitude", "1.0"],
             ["--perlin-scale", "0.01"],
             ["--perlin-scale", "8.0"],
+            ["--perlin-rate", "0"],
+            ["--perlin-rate", "5.0"],
         ] {
             assert!(
                 Args::try_parse_from(["prog", ok[0], ok[1]]).is_ok(),
@@ -840,6 +988,8 @@ mod tests {
             ["--perlin-amplitude", "-1.1"],
             ["--perlin-scale", "0"],
             ["--perlin-scale", "9"],
+            ["--perlin-rate", "-0.1"],
+            ["--perlin-rate", "5.1"],
         ] {
             assert!(
                 Args::try_parse_from(["prog", bad[0], bad[1]]).is_err(),
@@ -857,6 +1007,8 @@ mod tests {
                 "6",
                 "--perlin-scale",
                 "2.5",
+                "--perlin-rate",
+                "1.25",
             ],
             &mut s,
         )
@@ -865,6 +1017,7 @@ mod tests {
         assert_eq!(s.mappings[0].perlin_octaves, 6);
         assert_eq!(s.mappings[0].perlin_scale, 2.5);
         assert_eq!(s.mappings[0].perlin_amplitude, 0.5);
+        assert_eq!(s.mappings[0].perlin_rate, 1.25);
     }
 
     #[test]
