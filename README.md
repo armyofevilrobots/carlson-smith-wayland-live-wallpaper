@@ -282,6 +282,7 @@ next to itself (override with `--settings-bin`).
   ```
 - It is themed from the selected theme's **full registry palette** (surface, containers, primary, outline,
   error/warning — not just the fg/bg pair the pattern uses), so controls stay legible on every theme.
+- **Presets**: the **Presets** accordion (between Exclude motifs and Advanced) lists saved named presets; clicking one restores the Theme, Subdivision, Mapping, Entropy and Exclude motifs sections. Each preset button is followed by a tiny circular-arrow overwrite button and a tiny trashcan icon. The overwrite button opens a confirmation dialog asking “Overwrite preset <name> with current state?” and, when confirmed, replaces that preset with the current state. The trashcan opens a confirmation dialog and deletes the preset and its TOML file when confirmed. Type a name and press **Save Preset** to store the current state as `csw-preset-<name>.toml` in `~/.config/carlson-smith-wayland-live-wallpaper/` (names starting with `csw-preset` or unusable as filenames are rejected; saving with an existing name overwrites it).
 - It matches the daemon's effective config (including CLI overrides); every edit is
   written to `~/.config/carlson-smith-wayland-live-wallpaper/config.toml` and the daemon
   live-applies it within a second. After an external config edit the file becomes the source of

@@ -263,9 +263,20 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   `MappingChain::try_from_slice` (1..=8 entries). `sinusoidal_cycle` is a per-`MappingSpec` field: a legacy
   top-level `sinusoidal_cycle` is applied to all sinusoidal mappings during migration. `MappingSpec::default()` is
   Linear with the captured defaults; `Config::default()` is a one-entry chain.
-- GUI (`src/bin/settings/ui.rs`): the outer accordion is titled **Theme** (state key `appearance`), with
-  **Subdivision** (strategy, probability, tile size, passes) and **Mapping** (mapping list + "Add another mapping")
-  sub-accordions. Inside Mapping each entry is its own sub-accordion built with
+- Presets (`src/settings/presets.rs`, GUI **Presets** accordion between Exclude motifs and Advanced): files are
+  `csw-preset-<name>.toml` in `settings::config_dir()`. `Preset` captures the Theme (`theme`, `fg`, `bg`,
+  `follow_dux_theme`), Subdivision (`subdivision_strategy`, `probability`, `tile_size`, `passes`), Mapping
+  (`mappings`), Entropy (`rotation_*`, `resorption_*`, `mutation_*`) and Exclude motifs (`exclude`) sections; it
+  does not capture Advanced, GUI or accordion state. `validate_preset_name` trims the name and rejects empty names,
+  names whose lowercase form starts with `csw-preset`, `.`/`..`, `/`, `\`, NUL/control characters, and names longer
+  than 200 bytes. `list_preset_names` scans/sorts matching files, `save_preset` writes atomically via temp+rename
+  (overwrites an existing preset of the same name), `load_preset` parses TOML, and `Preset::apply_to` replaces only
+  the preset fields then calls `Settings::clamp_values`. The GUI keeps the text input/status in egui temp data; Save
+  Preset is disabled while the name is empty/invalid. Each preset button is followed by a tiny painted circular-arrow overwrite button (`overwrite_icon_button(ui, PRESET_ICON_SIZE, …)`) and a tiny painted trashcan (`trash_icon_button(ui, PRESET_ICON_SIZE, …)`); `PRESET_ICON_SIZE = 14.0`, and each button+icons group gets an extra `2 * PRESET_ICON_SIZE` gap before the next preset. Clicking either icon stores that preset name in egui temp data and shows an `egui::Modal` on a following frame (the first frame of a new egui Area is a sizing pass, so a repaint is requested while pending): the overwrite modal shows exactly `Overwrite preset <name> with current state?` with Cancel/Overwrite and on confirm calls `presets::save_preset` (atomic overwrite); the delete modal shows `Delete preset?` / `Delete preset '<name>' and its file?` with Cancel/Delete and on confirm calls `presets::delete_preset` (removes `csw-preset-<name>.toml`; a missing file is treated as already deleted). Backdrop/Escape cancels both.
+- GUI (`src/bin/settings/ui.rs`): top-level accordions in order are **Theme** (state key `appearance`; theme
+  selector, follow DMS/Dux, fg/bg colors; closed header shows `Theme (<name>)`), **Subdivision** (strategy,
+  probability, tile size, passes), **Mapping** (mapping list + "Add another mapping"), **Entropy**, **Exclude
+  motifs**, **Presets** and **Advanced**. Inside Mapping each entry is its own sub-accordion built with
   `CollapsingState::load_with_default_open(...).show_header(...).body(...)`, showing the mapping combo and only
   that entry's parameters (including Cycle (Hz) for sinusoidal / sinusoidal-angle). The header has a painted 6-dot
   drag handle wrapped in `ui.dnd_drag_source` and a painted trashcan (`trash_button`); each accordion is wrapped in

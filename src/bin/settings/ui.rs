@@ -1,5 +1,8 @@
 //! The Settings window UI, drawn inside the eframe root viewport.
 
+use carlson_wallpaper::settings::presets::{
+    delete_preset, list_preset_names, load_preset, save_preset, validate_preset_name,
+};
 use carlson_wallpaper::settings::{
     Mapping, MappingSpec, Settings, CARLSON_MOTIF_GROUPS, CARLSON_MOTIF_NAMES, MAX_ANIMATION_RATE,
     MAX_MAPPINGS, MAX_SINUSOIDAL_CYCLE, MIN_SINUSOIDAL_CYCLE,
@@ -334,6 +337,13 @@ pub fn show(
                 changed = true;
             }
             ui.separator();
+            if let Some(open) = heading_accordion(ui, "presets", "Presets", accordion_open(settings, "presets", false), |ui| {
+                changed |= presets_section(ui, settings);
+            }) {
+                settings.accordions.insert("presets".to_string(), open);
+                changed = true;
+            }
+            ui.separator();
             if let Some(open) = heading_accordion(ui, "advanced", "Advanced", accordion_open(settings, "advanced", false), |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Callback retry delay");
@@ -392,6 +402,225 @@ pub fn show(
     (changed, close)
 }
 
+/// Size of the tiny preset action icons (overwrite / delete).
+const PRESET_ICON_SIZE: f32 = 14.0;
+
+/// The Presets accordion body: saved preset buttons plus the name input and
+/// Save Preset button. Returns true if a preset was applied to `settings`.
+fn presets_section(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
+    let mut changed = false;
+    let input_id = ui.make_persistent_id("csw_preset_name_input");
+    let status_id = ui.make_persistent_id("csw_preset_status");
+    let pending_delete_id = ui.make_persistent_id("csw_preset_pending_delete");
+    let pending_overwrite_id = ui.make_persistent_id("csw_preset_pending_overwrite");
+    let mut preset_name: String = ui.ctx().data(|d| d.get_temp(input_id).unwrap_or_default());
+    let previous_name = preset_name.clone();
+    // `get_temp` is typed: store `Option<T>` and read `Option<T>` (then flatten).
+    let mut status: Option<(bool, String)> = ui
+        .ctx()
+        .data(|d| d.get_temp::<Option<(bool, String)>>(status_id))
+        .flatten();
+    let mut pending_delete: Option<String> = ui
+        .ctx()
+        .data(|d| d.get_temp::<Option<String>>(pending_delete_id))
+        .flatten();
+    let mut pending_overwrite: Option<String> = ui
+        .ctx()
+        .data(|d| d.get_temp::<Option<String>>(pending_overwrite_id))
+        .flatten();
+    // Show the confirmation modals on the frame after the icon click.
+    let show_delete_modal = pending_delete.is_some();
+    let show_overwrite_modal = pending_overwrite.is_some();
+
+    match list_preset_names() {
+        Ok(names) if names.is_empty() => {
+            ui.label("No saved presets.");
+        }
+        Ok(names) => {
+            ui.horizontal_wrapped(|ui| {
+                for name in &names {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if ui.button(name).clicked() {
+                            match load_preset(name) {
+                                Ok(preset) => {
+                                    preset.apply_to(settings);
+                                    changed = true;
+                                    status = Some((true, format!("Applied preset '{name}'")));
+                                }
+                                Err(e) => {
+                                    status = Some((
+                                        false,
+                                        format!("Could not load preset '{name}': {e}"),
+                                    ));
+                                }
+                            }
+                        }
+                        if overwrite_icon_button(
+                            ui,
+                            PRESET_ICON_SIZE,
+                            true,
+                            "Overwrite preset with current state",
+                        )
+                        .clicked()
+                        {
+                            pending_overwrite = Some(name.clone());
+                            pending_delete = None;
+                            ui.ctx().request_repaint();
+                        }
+                        if trash_icon_button(ui, PRESET_ICON_SIZE, true, "Delete preset").clicked() {
+                            pending_delete = Some(name.clone());
+                            pending_overwrite = None;
+                            ui.ctx().request_repaint();
+                        }
+                        // Extra gap (2x the trashcan width) so the next preset
+                        // button is clearly separated from this button + icons.
+                        ui.add_space(PRESET_ICON_SIZE * 2.0);
+                    });
+                }
+            });
+        }
+        Err(e) => {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("Could not list presets: {e}"),
+            );
+        }
+    }
+
+    ui.separator();
+    let mut save_clicked = false;
+    ui.horizontal(|ui| {
+        let input = ui.add(
+            egui::TextEdit::singleline(&mut preset_name)
+                .hint_text("Preset name")
+                .desired_width(240.0),
+        );
+        let valid = validate_preset_name(&preset_name).is_ok();
+        let button = ui.add_enabled(valid, egui::Button::new("Save Preset"));
+        save_clicked = button.clicked()
+            || (valid && input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+    });
+    if !preset_name.trim().is_empty() {
+        if let Err(e) = validate_preset_name(&preset_name) {
+            ui.colored_label(ui.visuals().warn_fg_color, e);
+        }
+    }
+    if save_clicked {
+        let name = preset_name.trim().to_string();
+        match save_preset(&name, settings) {
+            Ok(_) => {
+                preset_name.clear();
+                status = Some((true, format!("Saved preset '{name}'")));
+                ui.ctx().request_repaint();
+            }
+            Err(e) => {
+                status = Some((false, format!("Could not save preset: {e}")));
+            }
+        }
+    } else if preset_name != previous_name {
+        status = None;
+    }
+    if let Some((ok, msg)) = &status {
+        if *ok {
+            ui.label(msg);
+        } else {
+            ui.colored_label(ui.visuals().error_fg_color, msg);
+        }
+    }
+
+    // Confirmation dialog for overwriting a preset.
+    if show_overwrite_modal {
+        ui.ctx().request_repaint();
+        if let Some(name) = pending_overwrite.clone() {
+            let mut confirmed = false;
+            let mut cancelled = false;
+            let modal = egui::Modal::new(ui.make_persistent_id("csw_preset_overwrite_modal"))
+                .show(ui.ctx(), |ui| {
+                    ui.set_width(360.0);
+                    ui.heading(format!("Overwrite preset {name} with current state?"));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked() {
+                            cancelled = true;
+                        }
+                        if ui.button("Overwrite").clicked() {
+                            confirmed = true;
+                        }
+                    });
+                });
+            if modal.should_close() || cancelled {
+                pending_overwrite = None;
+            } else if confirmed {
+                match save_preset(&name, settings) {
+                    Ok(_) => {
+                        status = Some((true, format!("Overwrote preset '{name}'")));
+                        pending_overwrite = None;
+                        ui.ctx().request_repaint();
+                    }
+                    Err(e) => {
+                        status = Some((
+                            false,
+                            format!("Could not overwrite preset '{name}': {e}"),
+                        ));
+                        pending_overwrite = None;
+                    }
+                }
+            }
+        }
+    }
+
+    // Confirmation dialog for deleting a preset.
+    if show_delete_modal {
+        // The first frame of a new egui Area is a sizing pass; make sure the
+        // next frame is painted so the modal becomes visible immediately.
+        ui.ctx().request_repaint();
+        if let Some(name) = pending_delete.clone() {
+            let mut confirmed = false;
+            let mut cancelled = false;
+            let modal = egui::Modal::new(ui.make_persistent_id("csw_preset_delete_modal"))
+                .show(ui.ctx(), |ui| {
+                    ui.set_width(320.0);
+                    ui.heading("Delete preset?");
+                    ui.add_space(6.0);
+                    ui.label(format!("Delete preset '{name}' and its file?"));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked() {
+                            cancelled = true;
+                        }
+                        if ui.button("Delete").clicked() {
+                            confirmed = true;
+                        }
+                    });
+                });
+            if modal.should_close() || cancelled {
+                pending_delete = None;
+            } else if confirmed {
+                match delete_preset(&name) {
+                    Ok(_) => {
+                        status = Some((true, format!("Deleted preset '{name}'")));
+                        pending_delete = None;
+                        ui.ctx().request_repaint();
+                    }
+                    Err(e) => {
+                        status = Some((false, format!("Could not delete preset '{name}': {e}")));
+                        pending_delete = None;
+                    }
+                }
+            }
+        }
+    }
+
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(input_id, preset_name);
+        d.insert_temp(status_id, status);
+        d.insert_temp(pending_delete_id, pending_delete);
+        d.insert_temp(pending_overwrite_id, pending_overwrite);
+    });
+    changed
+}
+
 fn mapping_display_name(mapping: Mapping) -> &'static str {
     match mapping {
         Mapping::Linear => "Linear",
@@ -423,10 +652,15 @@ fn drag_handle(ui: &mut egui::Ui) {
     }
 }
 
-/// A small painted trashcan button.
-fn trash_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
+/// A small painted circular-arrow button (overwrite / re-apply preset).
+fn overwrite_icon_button(
+    ui: &mut egui::Ui,
+    size: f32,
+    enabled: bool,
+    hover_text: &str,
+) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(20.0, 20.0),
+        egui::vec2(size, size),
         if enabled {
             egui::Sense::click()
         } else {
@@ -440,65 +674,124 @@ fn trash_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
     };
     if enabled && response.hovered() {
         ui.painter()
-            .rect_filled(rect, 4.0, ui.visuals().widgets.hovered.bg_fill);
+            .rect_filled(rect, size * 0.2, ui.visuals().widgets.hovered.bg_fill);
     }
     let painter = ui.painter();
-    let stroke = egui::Stroke::new(1.5, color);
-    let lid_y = rect.top() + 5.0;
-    painter.line_segment(
-        [
-            egui::pos2(rect.left() + 4.0, lid_y),
-            egui::pos2(rect.right() - 4.0, lid_y),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            egui::pos2(rect.left() + 8.0, lid_y - 3.0),
-            egui::pos2(rect.right() - 8.0, lid_y - 3.0),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            egui::pos2(rect.left() + 6.0, lid_y),
-            egui::pos2(rect.left() + 7.0, rect.bottom() - 4.0),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            egui::pos2(rect.right() - 6.0, lid_y),
-            egui::pos2(rect.right() - 7.0, rect.bottom() - 4.0),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            egui::pos2(rect.left() + 7.0, rect.bottom() - 4.0),
-            egui::pos2(rect.right() - 7.0, rect.bottom() - 4.0),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            egui::pos2(rect.center().x - 2.0, lid_y + 3.0),
-            egui::pos2(rect.center().x - 2.0, rect.bottom() - 7.0),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            egui::pos2(rect.center().x + 2.0, lid_y + 3.0),
-            egui::pos2(rect.center().x + 2.0, rect.bottom() - 7.0),
-        ],
-        stroke,
-    );
-    if enabled {
-        response.on_hover_text("Remove mapping")
-    } else {
-        response.on_hover_text("At least one mapping is required")
+    let stroke = egui::Stroke::new((size * 0.085).max(1.0), color);
+    let center = rect.center();
+    let radius = size * 0.30;
+    let start = -std::f32::consts::FRAC_PI_2;
+    let sweep = std::f32::consts::TAU * 0.80;
+    let steps = 18usize;
+    let mut points = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let a = start + sweep * (i as f32 / steps as f32);
+        points.push(egui::pos2(
+            center.x + radius * a.cos(),
+            center.y + radius * a.sin(),
+        ));
     }
+    let end = *points.last().unwrap();
+    let prev = points[steps - 3];
+    painter.add(egui::Shape::line(points, stroke));
+    let dir = (end - prev).normalized();
+    let normal = egui::vec2(-dir.y, dir.x);
+    let head = size * 0.26;
+    painter.line_segment([end, end - dir * head + normal * head], stroke);
+    painter.line_segment([end, end - dir * head - normal * head], stroke);
+    response.on_hover_text(hover_text)
+}
+
+/// The painted trashcan button used on mapping accordions.
+fn trash_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
+    let hover = if enabled {
+        "Remove mapping"
+    } else {
+        "At least one mapping is required"
+    };
+    trash_icon_button(ui, 20.0, enabled, hover)
+}
+
+/// A small painted trashcan icon button.
+fn trash_icon_button(
+    ui: &mut egui::Ui,
+    size: f32,
+    enabled: bool,
+    hover_text: &str,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(size, size),
+        if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    let color = if enabled {
+        ui.visuals().text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    if enabled && response.hovered() {
+        ui.painter()
+            .rect_filled(rect, size * 0.2, ui.visuals().widgets.hovered.bg_fill);
+    }
+    let painter = ui.painter();
+    let stroke = egui::Stroke::new((size * 0.075).max(1.0), color);
+    let lid_y = rect.top() + size * 0.28;
+    // Lid and handle.
+    painter.line_segment(
+        [
+            egui::pos2(rect.left() + size * 0.18, lid_y),
+            egui::pos2(rect.right() - size * 0.18, lid_y),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(rect.left() + size * 0.36, lid_y - size * 0.12),
+            egui::pos2(rect.right() - size * 0.36, lid_y - size * 0.12),
+        ],
+        stroke,
+    );
+    // Body.
+    painter.line_segment(
+        [
+            egui::pos2(rect.left() + size * 0.28, lid_y),
+            egui::pos2(rect.left() + size * 0.34, rect.bottom() - size * 0.18),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(rect.right() - size * 0.28, lid_y),
+            egui::pos2(rect.right() - size * 0.34, rect.bottom() - size * 0.18),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(rect.left() + size * 0.34, rect.bottom() - size * 0.18),
+            egui::pos2(rect.right() - size * 0.34, rect.bottom() - size * 0.18),
+        ],
+        stroke,
+    );
+    // Inner ribs.
+    painter.line_segment(
+        [
+            egui::pos2(rect.center().x - size * 0.09, lid_y + size * 0.16),
+            egui::pos2(rect.center().x - size * 0.09, rect.bottom() - size * 0.34),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(rect.center().x + size * 0.09, lid_y + size * 0.16),
+            egui::pos2(rect.center().x + size * 0.09, rect.bottom() - size * 0.34),
+        ],
+        stroke,
+    );
+    response.on_hover_text(hover_text)
 }
 
 /// Controls for one mapping entry in the chain. Returns true if changed.
@@ -816,6 +1109,104 @@ fn exclude_grid(ui: &mut egui::Ui, settings: &mut Settings, tiles: &[egui::Textu
 mod tests {
     use super::*;
     use carlson_wallpaper::settings::Settings;
+
+    fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+            egui::Shape::Vec(v) => {
+                for sh in v {
+                    collect_text(sh, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn pending_delete_shows_confirmation_modal() {
+        let ctx = egui::Context::default();
+        let mut settings = Settings::default();
+        for pass in 0..2 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 800.0),
+                )),
+                ..Default::default()
+            };
+            ctx.begin_pass(raw);
+            let mut root =
+                egui::Ui::new(ctx.clone(), egui::Id::unique("root"), egui::UiBuilder::new());
+            if pass == 0 {
+                let pending_id = root.make_persistent_id("csw_preset_pending_delete");
+                ctx.data_mut(|d| d.insert_temp(pending_id, Some("Test".to_string())));
+            }
+            let _ = presets_section(&mut root, &mut settings);
+            let mut out = ctx.end_pass();
+            // No renderer here to apply font/texture uploads.
+            out.textures_delta.clear();
+            if pass == 1 {
+                let mut texts = Vec::new();
+                for cs in &out.shapes {
+                    collect_text(&cs.shape, &mut texts);
+                }
+                assert!(
+                    texts.iter().any(|t| t.contains("Delete preset?")),
+                    "modal heading missing; got {texts:?}"
+                );
+                assert!(
+                    texts
+                        .iter()
+                        .any(|t| t.contains("Delete preset 'Test' and its file?")),
+                    "modal body missing; got {texts:?}"
+                );
+                assert!(texts.iter().any(|t| t == "Cancel"), "Cancel button missing");
+                assert!(texts.iter().any(|t| t == "Delete"), "Delete button missing");
+            }
+        }
+    }
+
+    #[test]
+    fn pending_overwrite_shows_confirmation_modal() {
+        let ctx = egui::Context::default();
+        let mut settings = Settings::default();
+        for pass in 0..2 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 800.0),
+                )),
+                ..Default::default()
+            };
+            ctx.begin_pass(raw);
+            let mut root =
+                egui::Ui::new(ctx.clone(), egui::Id::unique("root"), egui::UiBuilder::new());
+            if pass == 0 {
+                let pending_id = root.make_persistent_id("csw_preset_pending_overwrite");
+                ctx.data_mut(|d| d.insert_temp(pending_id, Some("Test".to_string())));
+            }
+            let _ = presets_section(&mut root, &mut settings);
+            let mut out = ctx.end_pass();
+            out.textures_delta.clear();
+            if pass == 1 {
+                let mut texts = Vec::new();
+                for cs in &out.shapes {
+                    collect_text(&cs.shape, &mut texts);
+                }
+                assert!(
+                    texts
+                        .iter()
+                        .any(|t| t.contains("Overwrite preset Test with current state?")),
+                    "overwrite modal wording missing; got {texts:?}"
+                );
+                assert!(texts.iter().any(|t| t == "Cancel"), "Cancel button missing");
+                assert!(
+                    texts.iter().any(|t| t == "Overwrite"),
+                    "Overwrite button missing"
+                );
+            }
+        }
+    }
 
     /// The exclusion thumbnails must be laid out one tile family per row:
     /// four frowns, four T-junctions, slash/backslash, bar pairs, the

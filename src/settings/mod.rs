@@ -19,6 +19,8 @@ use self::theme::theme_from_name;
 pub mod theme;
 pub mod theme_palette;
 
+pub mod presets;
+
 /// Animation scheduling: everything per second in one batch, or spread evenly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduleType {
