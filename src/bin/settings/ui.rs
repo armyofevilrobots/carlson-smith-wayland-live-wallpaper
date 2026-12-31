@@ -86,37 +86,44 @@ pub fn show(
                     );
                     let section_id = ui.make_persistent_id(("mapping_section", index));
                     let drag_id = ui.make_persistent_id(("mapping_drag", index));
-                    let (_, dropped) = ui.dnd_drop_zone::<usize, _>(egui::Frame::NONE, |ui| {
-                        let header = egui::collapsing_header::CollapsingState::load_with_default_open(
-                            ui.ctx(),
-                            section_id,
-                            true,
-                        )
-                        .show_header(ui, |ui| {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if trash_button(ui, can_delete).clicked() {
-                                        delete_index = Some(index);
-                                    }
+                    let (_, dropped) = ui.dnd_drop_zone::<usize, _>(
+                        // Match the parent panel background: `dnd_drop_zone`
+                        // otherwise paints the inactive widget fill when given
+                        // an unstyled frame.
+                        egui::Frame::NONE.fill(ui.visuals().panel_fill),
+                        |ui| {
+                            let header =
+                                egui::collapsing_header::CollapsingState::load_with_default_open(
+                                    ui.ctx(),
+                                    section_id,
+                                    true,
+                                )
+                                .show_header(ui, |ui| {
                                     ui.with_layout(
-                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            ui.dnd_drag_source(drag_id, index, |ui| {
-                                                drag_handle(ui);
-                                            });
-                                            ui.strong(&title);
+                                            if trash_button(ui, can_delete).clicked() {
+                                                delete_index = Some(index);
+                                            }
+                                            ui.with_layout(
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                |ui| {
+                                                    ui.dnd_drag_source(drag_id, index, |ui| {
+                                                        drag_handle(ui);
+                                                    });
+                                                    ui.strong(&title);
+                                                },
+                                            );
                                         },
                                     );
-                                },
-                            );
-                        });
-                        let _ = header.body(|ui| {
-                            if mapping_controls(ui, index, &mut settings.mappings[index]) {
-                                changed = true;
-                            }
-                        });
-                    });
+                                });
+                            let _ = header.body(|ui| {
+                                if mapping_controls(ui, index, &mut settings.mappings[index]) {
+                                    changed = true;
+                                }
+                            });
+                        },
+                    );
                     if let Some(from) = dropped {
                         move_from_to = Some((*from, index));
                     }
