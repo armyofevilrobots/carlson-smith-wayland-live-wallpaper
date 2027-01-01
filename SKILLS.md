@@ -86,7 +86,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   `app` because the daemon binary is a separate crate from the `carlson_wallpaper` library (they are internal to the
   daemon in practice). With `src/gui_manager.rs` and `src/integration/{dbus,dms,power,tray}.rs` alongside. The daemon
   crate links wgpu but no egui/eframe.
-- GPU renderer (`src/app/gpu/{mod.rs,uniforms.rs,mapping.wgsl,mip.wgsl,tiles.wgsl,border.wgsl}`):
+- GPU renderer (`src/app/gpu/`: `mod.rs` = `GpuRenderer`/`GpuSurface` core; `pipelines.rs` = shaders, bind-group layouts, samplers, pipeline factories and Perlin buffer; `tiles.rs` = motif atlas, tile params/instances and tile pass; `borders.rs` = debug-border pass; `mapping.rs` = mapping pass; `mips.rs` = mip views/bind groups/downsampling; `surface.rs` = format selection and source textures; `uniforms.rs` = mapping uniforms; `tests.rs` = GPU tests; shaders in `wgsl/`: `mapping.wgsl`, `mip.wgsl`, `tiles.wgsl`, `border.wgsl`):
   the live daemon presents each background layer surface through a `wgpu::Surface` (Vulkan first, GLES fallback)
   created from the Wayland `wl_surface` via `Instance::create_surface_unsafe` (`RawDisplayHandle::Wayland` from
   `connection.backend().display_ptr()`, `RawWindowHandle::Wayland` from `layer.wl_surface().id().as_ptr()`).
