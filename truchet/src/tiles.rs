@@ -36,6 +36,7 @@ pub struct HexTileInstance {
     pub design: u8,
     pub shape_rotation: u8,
     pub design_rotation: u8,
+    pub mirror: u8,
     pub invert: bool,
     pub depth: usize,
 }

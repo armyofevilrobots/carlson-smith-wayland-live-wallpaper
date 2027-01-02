@@ -9,9 +9,10 @@ use carlson_wallpaper::settings::{
 };
 use carlson_wallpaper::truchet::config::{
     MAX_HYPERBOLIC_SCALE, MAX_PERLIN_AMPLITUDE, MAX_PERLIN_OCTAVES, MAX_PERLIN_RATE,
-    MAX_PERLIN_SCALE, MAX_SINUSOIDAL_AMPLITUDE, MAX_SPIN_RATE, MAX_ZOOM_AMPLITUDE, MAX_ZOOM_RATE,
-    MIN_HYPERBOLIC_SCALE, MIN_PERLIN_AMPLITUDE, MIN_PERLIN_OCTAVES, MIN_PERLIN_SCALE,
-    MIN_SINUSOIDAL_AMPLITUDE, MIN_ZOOM_AMPLITUDE,
+    MAX_PERLIN_SCALE, MAX_SINUSOIDAL_AMPLITUDE, MAX_SPIN_RATE, MAX_TRI_MIRROR_RADIUS,
+    MAX_ZOOM_AMPLITUDE, MAX_ZOOM_RATE, MIN_HYPERBOLIC_SCALE, MIN_PERLIN_AMPLITUDE,
+    MIN_PERLIN_OCTAVES, MIN_PERLIN_SCALE, MIN_SINUSOIDAL_AMPLITUDE, MIN_TRI_MIRROR_RADIUS,
+    MIN_ZOOM_AMPLITUDE,
 };
 use eframe::egui;
 
@@ -41,6 +42,9 @@ pub fn show(
 
     egui::CentralPanel::default().show(ui, |ui| {
         egui::ScrollArea::vertical().show(ui, |ui| {
+            // Keep controls clear of the vertical scrollbar on the right.
+            let content_width = (ui.available_width() - 16.0).max(0.0);
+            ui.set_max_width(content_width);
             configure_slider_width(ui);
             let theme_open = accordion_open(settings, "appearance", true);
             let theme_title = if theme_open {
@@ -131,6 +135,14 @@ pub fn show(
                             });
                         if selected != settings.tiling {
                             settings.tiling = selected;
+                            if selected == Tiling::CarlsonSmith
+                                && matches!(
+                                    settings.subdivision_strategy.as_str(),
+                                    "tri-mirror" | "tri-mirror-radius"
+                                )
+                            {
+                                settings.subdivision_strategy = "symmetric-in".to_string();
+                            }
                             changed = true;
                         }
                     });
@@ -144,7 +156,7 @@ pub fn show(
             if let Some(open) = heading_accordion(ui, "subdivision", "Subdivision", accordion_open(settings, "subdivision", true), |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Subdivision strategy");
-                    let options = [
+                    let mut options = vec![
                         "none",
                         "left",
                         "right",
@@ -153,6 +165,10 @@ pub fn show(
                         "symmetric-in",
                         "symmetric-out",
                     ];
+                    if settings.tiling == Tiling::HexagonalCarlsonSmith {
+                        options.push("tri-mirror");
+                        options.push("tri-mirror-radius");
+                    }
                     let mut sel = settings.subdivision_strategy.clone();
                     egui::ComboBox::from_id_salt("subdivision_strategy_combo")
                         .selected_text(sel.clone())
@@ -166,6 +182,19 @@ pub fn show(
                         changed = true;
                     }
                 });
+                if settings.subdivision_strategy == "tri-mirror-radius"
+                    && ui
+                        .add(
+                            egui::Slider::new(
+                                &mut settings.tri_mirror_radius,
+                                MIN_TRI_MIRROR_RADIUS..=MAX_TRI_MIRROR_RADIUS,
+                            )
+                            .text("Radius"),
+                        )
+                        .changed()
+                {
+                    changed = true;
+                }
                 if ui
                     .add(egui::Slider::new(&mut settings.probability, 0.0..=1.0).text("Probability"))
                     .changed()
@@ -196,6 +225,7 @@ pub fn show(
             // the chain.
             if let Some(open) = heading_accordion(ui, "mapping", "Mapping", accordion_open(settings, "mapping", true), |ui| {
                 let mut delete_index: Option<usize> = None;
+                let mut toggle_disabled: Option<usize> = None;
                 let mut move_from_to: Option<(usize, usize)> = None;
                 let mapping_count = settings.mappings.len();
                 for index in 0..mapping_count {
@@ -225,6 +255,18 @@ pub fn show(
                                         |ui| {
                                             if trash_button(ui, can_delete).clicked() {
                                                 delete_index = Some(index);
+                                            }
+                                            if ui
+                                                .selectable_label(
+                                                    !settings.mappings[index].enabled,
+                                                    "Disabled",
+                                                )
+                                                .on_hover_text(
+                                                    "Ignore this mapping when rendering without deleting its settings",
+                                                )
+                                                .clicked()
+                                            {
+                                                toggle_disabled = Some(index);
                                             }
                                             ui.with_layout(
                                                 egui::Layout::left_to_right(egui::Align::Center),
@@ -256,6 +298,12 @@ pub fn show(
                     {
                         let item = settings.mappings.remove(from);
                         settings.mappings.insert(to, item);
+                        changed = true;
+                    }
+                }
+                if let Some(index) = toggle_disabled {
+                    if index < settings.mappings.len() {
+                        settings.mappings[index].enabled = !settings.mappings[index].enabled;
                         changed = true;
                     }
                 }
@@ -397,6 +445,13 @@ pub fn show(
                 });
                 if ui
                     .checkbox(&mut settings.debug_tiles, "Debug tile borders")
+                    .changed()
+                {
+                    changed = true;
+                }
+                if ui
+                    .checkbox(&mut settings.outline_hex_tiles, "Outline hex tiles")
+                    .on_hover_text("Draw a red outline around every hexagonal tile's notional boundary (hexagonal tiling only)")
                     .changed()
                 {
                     changed = true;

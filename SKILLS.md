@@ -19,11 +19,13 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   Subdivision; CLI `--tiling`. Presets include `tiling`.
 - Reference source: `/home/derek/workspace/creative/aoe_art_sketches`, `src/hexrecur/hextile.rs` and
   `tilecache.rs` (commit a2f7a5e). Ten motif families (6 hex, 2 diamond, 2 triangle), each with ink and inverse
-  geometry; canonical r-0 outlines are baked into `truchet/src/hex/motif_data.rs` (20 cells, 62 exterior polygons,
-  6867 exterior vertices + 90 hole vertices, 3 holes). Reference names: `hex-longdiv`, `hex-shortdiv`,
+  geometry; canonical r-0 outlines are baked into `truchet/src/hex/motif_data.rs` (20 cells, 63 exterior polygons,
+  6855 exterior vertices + 90 hole vertices, 3 holes). Reference names: `hex-longdiv`, `hex-shortdiv`,
   `hex-sixdotsdonut`, `hex-foureyes`, `hex-sextopus`, `hex-sextopusback`; `diamond-shortarcs`, `diamond-joinall`;
   `tri-joinall`, `tri-threedots`. The reference's pre-rotated geometry and its double-rotated invert loop are not
-  copied; we bake r-0 and rotate canonical outlines cleanly.
+  copied; we bake r-0 and rotate canonical outlines cleanly. `hex-foureyes` is corrected from the reference: four eye
+  circles sit on edges p1-p2, p2-p3, p3-p4 and p4-p5, with the arc around p0 between the remaining edges (the
+  reference's fourth point was on p5-p0 and merged into the arc, omitting the bottom eye).
 - Shapes (normalized, size = circumradius for hex/tri, side for diamond; raw orientation matches `hextile.rs`):
   hex vertices `0°,60°,…,300°`; diamond vertices `(±0.5,0),(0,±√3/2)`; triangle vertices `0°,120°,240°`.
   Six equal-area decomposition rules (parent local frame, size 1):
@@ -47,20 +49,76 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   Top-level cells straddle the period edges, so GPU and CPU render wrapped copies at ±grid_w/±grid_h.
 - Per-cell state (`HexCell`): centre, `(rx,ry)` pixels per normalized unit, shape, design family, shape rotation
   (30° steps, fixed by decomposition), design rotation (30° steps, adds to shape rotation for ink), invert
-  (depth parity), depth, group id/parent snapshot for resorption. Shape rotation top-level is always 0; rotation
-  animation changes only the design angle (+60° per tick), so the cell partition stays exact.
+  (rule-based child polarity, see below), depth, group id/parent snapshot for resorption. Shape rotation top-level is
+  always 0; rotation animation changes only the design angle, stepping by the shape's valid symmetry rotation
+  (60° hex, 180° diamond, 120° triangle), so the cell partition and inverse-base alignment stay exact.
 - Motif selection: per-shape shuffled design decks (6/2/2 families), random design rotation from the reference set
   (`0..5` 60° steps for hex, `0,180°` for diamond, `0,120,240°` for triangle, stored in 30° units as
-  `[0,2,4,6,8,10]`, `[0,6]`, `[0,4,8]`), inverse by odd depth. Square `exclude` does not apply to hex mode.
-- Marching margin: `OVERFLOW_SCALE = 0.6` of the cell radius (reference invert bases reach ~1.6), used for bounds,
+  `[0,2,4,6,8,10]`, `[0,6]`, `[0,4,8]`). Square `exclude` does not apply to hex mode.
+- Round decorations / diameter collision check: every cell exposes a list of `CircleDecoration { x, y, radius }`
+  (`truchet/src/hex/decorations.rs::cell_decorations`). Non-inverse cells have circles at all **edge midpoints**;
+  inverse cells have circles at all **corners**. Normalized radii: Hex/Diamond ink `1/6` (diameter `1/3`), Hex/Diamond
+  inverse `1/3` (diameter `2/3`); Triangle ink `√3/6` (diameter `1/√3`), Triangle inverse `1/√3` (diameter `2/√3`);
+  the inverse radius is always exactly twice the ink radius, and triangle radii are expressed in triangle circumradius
+  units so a hex's depth-1 children all have the same diameter at a given parent scale. `DecorationSet` keeps a
+  toroidal multiset of circles for the whole pattern; `HexPattern::new_seeded` and `HexPattern::resorb` test every
+  candidate decomposition's children against the circles of the cells that will remain and among the new children
+  themselves. If two circles share a centre within `POSITION_TOLERANCE = 0.05px` but their radii differ by more than
+  `RADIUS_TOLERANCE = 1e-3px`, that decomposition is skipped (another legal decomposition is chosen; if none is legal
+  the cell stays undecomposed). Joining children back into a parent is checked the same way. This prevents e.g. a
+  `triangle -> hex + 3 triangles` from replacing a large parent edge circle with the hex's three-times-smaller edge
+  circle where a neighbour still has the large circle.
+- Polarity: non-inverse motifs always have ink at every edge midpoint and no ink at vertices; inverse motifs have ink
+  at every vertex and no ink at edge midpoints. A decomposition keeps child polarity when parent edge midpoints stay
+  edge midpoints, and flips it when the decomposition cuts a parent edge at its midpoint so the midpoint becomes a
+  child vertex. `HexDecomposition::invert_children`: Hex→3 Diamonds false, Hex→6 Triangles false, Diamond→2 Tri
+  false, Diamond→Hex+2 Tri true, Triangle→4 Tri true, Triangle→Hex+3 Tri false. Top-level hexes are non-inverse.
+  Diamond→2 Tri keeps polarity; only Diamond→Hex+2 Tri and Triangle→4 Tri cut parent edges at midpoints.
+- Overhang margin: `OVERFLOW_SCALE = 0.6` of the cell radius (reference invert bases reach ~1.6), used for bounds,
   dirty rects and torus wrap tests. `MIN_CHILD_PX = 2`.
+- The generated tile atlas is `media/hex-motif-atlas.png` (all 10 families × ink/inverse with red notional boundaries).
+- `tri-mirror` subdivision strategy (`SubdivisionStrategy::TriMirror`, string `"tri-mirror"`, GUI option only shown when
+  `Tiling::HexagonalCarlsonSmith`; switching back to square resets it to `symmetric-in` via UI and
+  `Settings::clamp_values`/`to_config`): `truchet/src/hex/symmetry.rs` defines the geometric model. The screen centre
+  (actually a hex-lattice centre, with the layout centred by `HexLayout::new_centred`/`centred_view` and padded by at
+  least two hex radii so torus-seam cells stay off-screen) is the centre of a regular hexagon with circumradius
+  `screen_w / 2`. Its 6 equilateral sectors start at 180°: T0 = [180°, 240°] (left/up-left), mirror across B = the
+  240° (≡60°) edge gives [240°, 300°], and rotation by 120°/240° gives the other four. `TriMirrorSymmetry::fold`
+  folds every cell centre into T0 and returns the D3 element mapping it back; `HexPattern::new_seeded` groups cells
+  into orbits by folded position/shape/depth, makes one decomposition probability roll, decomposition-rule choice and
+  motif choice per orbit, and maps motif rotation/reflection through the group (`mirror` flag on `HexCell` /
+  `HexTileInstance`; CPU `design_point` and GPU `hex_tiles.wgsl` apply local reflection). Only orbits whose parent
+  centre lies inside the big hexagon may decompose; animations (`rotate_tri_mirror`, `mutate_tri_mirror`,
+  `resorb_tri_mirror`) also operate on whole orbits so the pattern stays symmetric. `subdivision_factor` returns 1.0
+  for TriMirror; probability is the hexagon mask plus `Config::probability`.
+- `tri-mirror-radius` (`SubdivisionStrategy::TriMirrorRadius`, string `"tri-mirror-radius"`, GUI option only for
+  Hexagonal Carlson-Smith; config/CLI `tri_mirror_radius` / `--tri-mirror-radius`, GUI **Radius** slider, default 4.0,
+  range 0.25..=16.0, constants in `truchet/src/config.rs`): uses the same TriMirror orbit/symmetry machinery and
+  layout, but:
+  1. During the first `passes` rounds every orbit is decomposed deterministically (probability is ignored for the
+     base passes; `factor = 1.0`), not just orbits inside the big hexagon.
+  2. Then the ring loop repeats with `k = 1, 2, …` and `threshold = clamp(tri_mirror_radius) * tile_size * k`.
+     For every current orbit whose **notional shape corners** are all at toroidal distance `> threshold` from the
+     symmetry centre, the orbit is decomposed one more level (same decoration-diameter filter and symmetric rule/design
+     assignment as the base). Growth stops when a ring decomposes nothing (or `decomposition_fits` blocks children
+     below `MIN_CHILD_PX = 2`), capped at 256 rings. A tile outside `k` rings therefore receives `k` extra
+     decompositions beyond the base passes. The GUI slider appears only when `tri-mirror-radius` is selected;
+     switching to square Carlson-Smith hides both tri-mirror options and resets the strategy to `symmetric-in`.
 - CPU path: `truchet/src/hex/{geometry,motifs,motif_data,layout,draw,pattern}.rs`; `Pattern` in
   `truchet/src/pattern.rs` is a facade over `SquarePattern` (`truchet/src/square.rs`, the moved original engine)
-  and `HexPattern`. `draw_cell` fills the shape bg, then ink polygons (holes bg). Debug borders are bbox rectangles.
+  and `HexPattern`. Hex tiles are an ink-only overlay (like the reference vector output): `draw_cell` draws the
+  motif ink / inverse geometry in `fg` and leaves polygon holes transparent (no opaque per-cell background). This is
+  important because the reference designs intentionally overhang their cells (e.g. half-dots centred on shared hex
+  edges); erasing each cell's background cut those overhangs into half circles and left straight cell-edge cuts,
+  especially at mixed subdivision depths. The mapping pass clear colour is the background. Debug borders are bbox
+  rectangles.
 - GPU path: `src/app/gpu/hex_tiles.rs` + `wgsl/hex_tiles.wgsl`; 20-cell R8Unorm ink atlas from
-  `truchet::media::hex_motif_atlas` (5×4; for base 180: 2880×2304, body 360, margin 108, ~6.3 MiB). Shape is
-  evaluated analytically in the fragment shader; ink is rotated in the shader by the combined angle. Instances are
-  `[cx, cy, rx, ry, shape, shape_rot30, atlas_cell, ink_rot30]`. `GpuSurface` switches tile pipeline/atlas when
+  `truchet::media::hex_motif_atlas` (5×4; for base 180: 2880×2304, body 360, margin 108, ~6.3 MiB). The fragment
+  shader samples ink only (no shape mask/background fill) and outputs `fg` with alpha = ink, rotated by the combined
+  ink angle. Instances are `[cx, cy, rx, ry, atlas_cell, ink_rot30, 0, 0]`. The shader clamps the atlas lookup and
+  masks points outside the cell (`within_cell`): the instance quad is square, so the corners of a rotated cell can
+  fall outside its atlas cell and would otherwise sample neighbouring cells as knife-blade artifacts. `GpuSurface`
+  switches tile pipeline/atlas when
   `cfg.tiling` changes; `atlas_key` includes tiling and `apply_settings` includes tiling in `tile_changed`.
 
 ## Wayland (wlroots/niri) layer-shell background
@@ -103,6 +161,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - Sheet layout: tile size 80px, gap equal to one tile, outer margin of `ceil(tile/3)+1` for arc overhang; each motif clipped to its own padded cell so neighbours cannot repaint each other.
 - Verify animation on a real output with `WAYLAND_DEBUG=1` for protocol flow; screenshot an empty workspace (`niri msg action focus-workspace ...`, `grim`) before/after and diff pixels to confirm updates.
 - `--debug-tiles` draws a 1px red border on tiles changed by rotation, mutation or resorption (the border is drawn last, on top of all tile contents, and also in the GPU torus source).
+- `--outline-hex-tiles` (config `outline_hex_tiles`, GUI Advanced checkbox "Outline hex tiles" directly below "Debug tile borders") draws a 1px outline one pixel inside every hexagonal tile's notional shape boundary (hexagon, diamond or triangle), never around the parts of a motif that extend outside that boundary. Non-inverted cells are outlined red; inverted cells are outlined blue. CPU: `hex::draw::draw_polygon_border` with `hex::geometry::shape_points_inset`; GPU: `src/app/gpu/wgsl/outline.wgsl` (one line-segment quad per shape edge with a per-segment colour, built by `hex_outline_segments`), rendered after the tile pass and before debug borders. Only applies to Hexagonal Carlson-Smith tiling.
 - Process-control gotcha: `pkill -f name$` misses instances launched with args; match the actual command/args pattern.
 
 ## Two-process architecture (daemon + Settings GUI)
@@ -140,7 +199,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   `app` because the daemon binary is a separate crate from the `carlson_wallpaper` library (they are internal to the
   daemon in practice). With `src/gui_manager.rs` and `src/integration/{dbus,dms,power,tray}.rs` alongside. The daemon
   crate links wgpu but no egui/eframe.
-- GPU renderer (`src/app/gpu/`: `mod.rs` = `GpuRenderer`/`GpuSurface` core; `pipelines.rs` = shaders, bind-group layouts, samplers, pipeline factories and Perlin buffer; `tiles.rs` = motif atlas, tile params/instances and tile pass; `borders.rs` = debug-border pass; `mapping.rs` = mapping pass; `mips.rs` = mip views/bind groups/downsampling; `surface.rs` = format selection and source textures; `uniforms.rs` = mapping uniforms; `tests.rs` = GPU tests; shaders in `wgsl/`: `mapping.wgsl`, `mip.wgsl`, `tiles.wgsl`, `border.wgsl`):
+- GPU renderer (`src/app/gpu/`: `mod.rs` = `GpuRenderer`/`GpuSurface` core; `pipelines.rs` = shaders, bind-group layouts, samplers, pipeline factories and Perlin buffer; `tiles.rs` = motif atlas, tile params/instances and tile pass; `borders.rs` = debug-border pass; `mapping.rs` = mapping pass; `mips.rs` = mip views/bind groups/downsampling; `surface.rs` = format selection and source textures; `uniforms.rs` = mapping uniforms; `tests.rs` = GPU tests; shaders in `wgsl/`: `mapping.wgsl`, `mip.wgsl`, `tiles.wgsl`, `hex_tiles.wgsl`, `outline.wgsl`, `border.wgsl`):
   the live daemon presents each background layer surface through a `wgpu::Surface` (Vulkan first, GLES fallback)
   created from the Wayland `wl_surface` via `Instance::create_surface_unsafe` (`RawDisplayHandle::Wayland` from
   `connection.backend().display_ptr()`, `RawWindowHandle::Wayland` from `layer.wl_surface().id().as_ptr()`).
@@ -326,7 +385,11 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   fast paths, multi-layer chains compose offsets and estimate the mip level from a finite-difference Jacobian.
   GPU: `mapping.wgsl` loops `mapping_count` specs backwards applying `map_offset`, with `GpuMappingSpec` and
   per-index gravity tables; implicit derivatives handle mip selection for the whole chain.
-- Settings/TOML: `Settings.mappings: Vec<MappingSpec>` is serialized as `[[mappings]]` tables.
+- Settings/TOML: `Settings.mappings: Vec<MappingSpec>` is serialized as `[[mappings]]` tables. Each
+  `MappingSpec` has `enabled: bool` (serde default true, GUI **Disabled** toggle left of the trashcan):
+  `Settings::to_config` filters out disabled mappings before building the `MappingChain`, falling back to a single
+  default Linear mapping if all are disabled; disabled mappings and their settings remain in `Settings` and in
+  presets/TOML.
   `Settings::CURRENT_VERSION = 2`; `Settings::migrate` accepts legacy flat keys (`mapping`, `gravity_*`,
   `sinusoidal_*`, `perlin_*`, captured in private `legacy_*` fields) and turns them into a single-element
   `mappings` when none are present. `Settings::clamp_values` clamps every spec; `Settings::to_config` builds
@@ -418,7 +481,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   `subdivision_strategy = "symmetric-out"`, `mapping = "linear"`, `hyperbolic_scale = 1.0`,
   `gravity_* = 0.2/3.0/1.2`, `spin_rate = 0.0`, `zoom_* = 1.5/0.0`, `sinusoidal_* = 0.25/1.0/0.0`, `sinusoidal_cycle = 0.0`,
   `perlin_* = 4/0.5/1.0`, `perlin_rate = 0.0`, `probability = 0.9`, `tile_size = 180`, `passes = 3`,
-  `rotation/resorption/mutation = 5/3/5` all `continuous`, `exclude = ["+"]`, `debug_tiles = false`,
+  `rotation/resorption/mutation = 5/3/5` all `continuous`, `exclude = ["+"]`, `debug_tiles = false`, `outline_hex_tiles = false`,
   `follow_dux_theme = false`, `retry_callback_delay = 30.0`, `show_settings_on_bg_click = true`,
   `show_taskbar_icon = true`, `gui.size = [564.0, 852.0]`. `truchet::Config::default()` matches (`base` 180,
   `probability` 0.9, `subdivision_strategy` SymmetricOut, `excluded` bit for `+`). The default mapping chain is

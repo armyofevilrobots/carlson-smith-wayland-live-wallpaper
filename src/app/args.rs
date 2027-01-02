@@ -9,11 +9,12 @@ use crate::settings::{
     MAX_MAPPINGS, MAX_SINUSOIDAL_CYCLE, MIN_SINUSOIDAL_CYCLE,
 };
 use crate::truchet::config::{
-    MAX_HYPERBOLIC_SCALE, MAX_PERLIN_AMPLITUDE, MAX_PERLIN_OCTAVES, MAX_PERLIN_RATE,
-    MAX_PERLIN_SCALE, MAX_SINUSOIDAL_AMPLITUDE, MAX_SPIN_RATE, MAX_ZOOM_AMPLITUDE, MAX_ZOOM_RATE,
-    MIN_HYPERBOLIC_SCALE, MIN_PERLIN_AMPLITUDE, MIN_PERLIN_OCTAVES, MIN_PERLIN_RATE,
-    MIN_PERLIN_SCALE, MIN_SINUSOIDAL_AMPLITUDE, MIN_SPIN_RATE, MIN_ZOOM_AMPLITUDE,
-    MIN_ZOOM_RATE,
+    clamp_tri_mirror_radius, DEFAULT_TRI_MIRROR_RADIUS, MAX_HYPERBOLIC_SCALE,
+    MAX_PERLIN_AMPLITUDE, MAX_PERLIN_OCTAVES, MAX_PERLIN_RATE, MAX_PERLIN_SCALE,
+    MAX_SINUSOIDAL_AMPLITUDE, MAX_SPIN_RATE, MAX_TRI_MIRROR_RADIUS, MAX_ZOOM_AMPLITUDE,
+    MAX_ZOOM_RATE, MIN_HYPERBOLIC_SCALE, MIN_PERLIN_AMPLITUDE, MIN_PERLIN_OCTAVES,
+    MIN_PERLIN_RATE, MIN_PERLIN_SCALE, MIN_SINUSOIDAL_AMPLITUDE, MIN_SPIN_RATE,
+    MIN_TRI_MIRROR_RADIUS, MIN_ZOOM_AMPLITUDE, MIN_ZOOM_RATE,
 };
 use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 
@@ -28,6 +29,8 @@ pub enum SubdivisionStrategyArg {
     RadiusInv,
     SymmetricIn,
     SymmetricOut,
+    TriMirror,
+    TriMirrorRadius,
 }
 
 impl From<SubdivisionStrategyArg> for SubdivisionStrategy {
@@ -40,6 +43,8 @@ impl From<SubdivisionStrategyArg> for SubdivisionStrategy {
             SubdivisionStrategyArg::RadiusInv => SubdivisionStrategy::RadiusInv,
             SubdivisionStrategyArg::SymmetricIn => SubdivisionStrategy::SymmetricIn,
             SubdivisionStrategyArg::SymmetricOut => SubdivisionStrategy::SymmetricOut,
+            SubdivisionStrategyArg::TriMirror => SubdivisionStrategy::TriMirror,
+            SubdivisionStrategyArg::TriMirrorRadius => SubdivisionStrategy::TriMirrorRadius,
         }
     }
 }
@@ -113,6 +118,20 @@ fn parse_hyperbolic_scale(s: &str) -> Result<f64, String> {
     if !(MIN_HYPERBOLIC_SCALE..=MAX_HYPERBOLIC_SCALE).contains(&value) {
         return Err(format!(
             "hyperbolic scale {value} must be between {MIN_HYPERBOLIC_SCALE} and {MAX_HYPERBOLIC_SCALE}"
+        ));
+    }
+    Ok(value)
+}
+
+/// Parse the TriMirrorRadius ring spacing, limited to
+/// `MIN_TRI_MIRROR_RADIUS..=MAX_TRI_MIRROR_RADIUS`.
+fn parse_tri_mirror_radius(s: &str) -> Result<f64, String> {
+    let value: f64 = s
+        .parse()
+        .map_err(|_| format!("invalid tri-mirror radius '{s}' (expected a number)"))?;
+    if !(MIN_TRI_MIRROR_RADIUS..=MAX_TRI_MIRROR_RADIUS).contains(&value) {
+        return Err(format!(
+            "tri-mirror radius {value} must be between {MIN_TRI_MIRROR_RADIUS} and {MAX_TRI_MIRROR_RADIUS}"
         ));
     }
     Ok(value)
@@ -309,8 +328,9 @@ pub struct Args {
     pub perlin_rate: Vec<f64>,
 
     /// Subdivision strategy controlling how the subdivision probability varies across the
-    /// screen: uniform (none), horizontal (left/right), radial (radius/radius-inv) or
-    /// mirrored quadrants (symmetric-in/symmetric-out).
+    /// screen: uniform (none), horizontal (left/right), radial (radius/radius-inv), mirrored
+    /// quadrants (symmetric-in/symmetric-out) or hexagonal TriMirror/TriMirrorRadius
+    /// (tri-mirror/tri-mirror-radius; Hexagonal Carlson-Smith only).
     #[arg(
         long,
         alias = "gradient",
@@ -322,6 +342,10 @@ pub struct Args {
     /// Tiling geometry: `carlson-smith` (square, default) or `hexagonal-carlson-smith`.
     #[arg(long, value_enum, default_value_t = Tiling::CarlsonSmith)]
     pub tiling: Tiling,
+
+    /// TriMirrorRadius ring spacing in base tile widths (0.25-16.0, default: 4.0).
+    #[arg(long, default_value_t = DEFAULT_TRI_MIRROR_RADIUS, value_parser = parse_tri_mirror_radius)]
+    pub tri_mirror_radius: f64,
 
     /// Base subdivision probability (0.0-1.0), multiplied by the subdivision-strategy factor.
     #[arg(long, default_value_t = 0.9)]
@@ -380,6 +404,11 @@ pub struct Args {
     /// Draw a 1px red border around tiles changed by rotation, mutation or resorption.
     #[arg(long, default_value_t = false)]
     pub debug_tiles: bool,
+
+    /// Draw a red outline around every hexagonal tile's notional boundary
+    /// (hexagon, diamond or triangle), excluding motif overhang.
+    #[arg(long, default_value_t = false)]
+    pub outline_hex_tiles: bool,
 
     /// Comma-separated tile names to exclude from the background (and their inverses).
     /// Default: `+`. A leading comma is ignored, so `--exclude ,-` excludes only the `-` tile.
@@ -662,6 +691,9 @@ impl Args {
         if explicit("tiling") {
             s.tiling = self.tiling;
         }
+        if explicit("tri_mirror_radius") {
+            s.tri_mirror_radius = clamp_tri_mirror_radius(self.tri_mirror_radius);
+        }
         if explicit("probability") {
             s.probability = self.probability;
         }
@@ -701,6 +733,9 @@ impl Args {
         }
         if explicit("debug_tiles") {
             s.debug_tiles = self.debug_tiles;
+        }
+        if explicit("outline_hex_tiles") {
+            s.outline_hex_tiles = self.outline_hex_tiles;
         }
         if explicit("follow_dux_theme") {
             s.follow_dux_theme = self.follow_dux_theme;
@@ -781,6 +816,7 @@ mod tests {
             SubdivisionStrategyArg::SymmetricOut
         );
         assert_eq!(args.tiling, crate::settings::Tiling::CarlsonSmith);
+        assert_eq!(args.tri_mirror_radius, 4.0);
         assert_eq!(args.probability, 0.9);
         assert_eq!(args.tile_size, 180);
         assert_eq!(args.passes, 3);
@@ -807,6 +843,7 @@ mod tests {
         assert_eq!(args.next_mapping, 0);
         assert!(args.sinusoidal_cycle.is_empty());
         assert!(!args.debug_tiles);
+        assert!(!args.outline_hex_tiles);
         assert!(!args.follow_dux_theme);
         assert!(args.show_settings_on_bg_click);
         assert!(args.show_taskbar_icon);
@@ -843,6 +880,75 @@ mod tests {
         let mut s = Settings::default();
         parse_apply(&["prog", "--tiling", "hexagonal-carlson-smith"], &mut s).unwrap();
         assert_eq!(s.tiling, Tiling::HexagonalCarlsonSmith);
+    }
+
+    #[test]
+    fn tri_mirror_cli_value_requires_hexagonal_in_effective_config() {
+        use crate::settings::{SubdivisionStrategy, Tiling};
+        let mut s = Settings::default();
+        s.tiling = Tiling::HexagonalCarlsonSmith;
+        parse_apply(&["prog", "--subdivision-strategy", "tri-mirror"], &mut s).unwrap();
+        assert_eq!(s.subdivision_strategy, "tri-mirror");
+        assert_eq!(
+            s.to_config().unwrap().subdivision_strategy,
+            SubdivisionStrategy::TriMirror
+        );
+
+        let mut s = Settings::default();
+        s.tiling = Tiling::CarlsonSmith;
+        parse_apply(&["prog", "--subdivision-strategy", "tri-mirror"], &mut s).unwrap();
+        assert_eq!(s.subdivision_strategy, "tri-mirror");
+        assert_eq!(
+            s.to_config().unwrap().subdivision_strategy,
+            SubdivisionStrategy::SymmetricIn
+        );
+    }
+
+    #[test]
+    fn tri_mirror_radius_cli_value_parses_and_clamps() {
+        use crate::settings::{SubdivisionStrategy, Tiling};
+        let mut s = Settings::default();
+        s.tiling = Tiling::HexagonalCarlsonSmith;
+        parse_apply(
+            &[
+                "prog",
+                "--subdivision-strategy",
+                "tri-mirror-radius",
+                "--tri-mirror-radius",
+                "2.5",
+            ],
+            &mut s,
+        )
+        .unwrap();
+        assert_eq!(s.subdivision_strategy, "tri-mirror-radius");
+        assert_eq!(s.tri_mirror_radius, 2.5);
+        assert_eq!(
+            s.to_config().unwrap().subdivision_strategy,
+            SubdivisionStrategy::TriMirrorRadius
+        );
+        assert!(parse_apply(&["prog", "--tri-mirror-radius", "0.1"], &mut s).is_err());
+        assert!(parse_apply(&["prog", "--tri-mirror-radius", "99"], &mut s).is_err());
+    }
+
+    #[test]
+    fn outline_hex_tiles_cli_overrides_config_only_when_explicit() {
+        let mut s = Settings::default();
+        s.outline_hex_tiles = true;
+        let matches = Args::command().get_matches_from(["prog"]);
+        let args = Args::from_arg_matches(&matches).unwrap();
+        apply_plain(&args, &mut s, &matches).unwrap();
+        assert!(s.outline_hex_tiles);
+
+        let mut s = Settings::default();
+        parse_apply(&["prog", "--outline-hex-tiles"], &mut s).unwrap();
+        assert!(s.outline_hex_tiles);
+
+        let mut s = Settings::default();
+        s.outline_hex_tiles = true;
+        let matches = Args::command().get_matches_from(["prog", "--debug-tiles"]);
+        let args = Args::from_arg_matches(&matches).unwrap();
+        apply_plain(&args, &mut s, &matches).unwrap();
+        assert!(s.outline_hex_tiles, "unrelated explicit flag must not clobber config");
     }
 
     /// CLI defaults must never clobber the config file; only explicit args do.

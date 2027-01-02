@@ -15,12 +15,16 @@
 //! * [`draw`]: CPU raster drawing of hex cells;
 //! * [`pattern`]: the [`pattern::HexPattern`] engine.
 
+pub mod decorations;
 pub mod draw;
 pub mod geometry;
 pub mod layout;
 pub mod motif_data;
 pub mod motifs;
 pub mod pattern;
+pub mod symmetry;
 
+pub use decorations::{cell_decorations, CircleDecoration};
+pub use symmetry::{TriMirrorSymmetry, SymElement};
 pub use geometry::{HexCell, HexShape};
 pub use pattern::HexPattern;

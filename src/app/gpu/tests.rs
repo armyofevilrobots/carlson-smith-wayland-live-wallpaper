@@ -9,7 +9,9 @@ use super::tiles::{
 use super::*;
 use crate::settings::{Mapping, SubdivisionStrategy};
 use crate::truchet::{MappingChain, MappingSpec, Pattern, Tiling, SUPERSAMPLE};
-use super::hex_tiles::{build_hex_tile_params, create_hex_atlas, hex_tile_instance_data};
+use super::hex_tiles::{
+    build_hex_tile_params, create_hex_atlas, hex_outline_segments, hex_tile_instance_data,
+};
 
 fn readback_pixels(
     renderer: &GpuRenderer,
@@ -779,40 +781,82 @@ fn gpu_hex_tile_pass_matches_cpu_torus_source() {
     let Ok(renderer) = GpuRenderer::new_headless() else {
         return;
     };
-    let cfg = Config {
-        base: 64,
-        passes: 2,
-        probability: 0.8,
-        subdivision_strategy: SubdivisionStrategy::None,
-        fg: 0xFFFF_FFFF,
-        bg: 0xFF00_0000,
-        debug_tiles: false,
-        excluded: 0,
-        tiling: Tiling::HexagonalCarlsonSmith,
-        ..Config::default()
-    };
-    let pattern = Pattern::with_seed(320, 240, cfg, stable_seed(320, 240));
-    let (w, h, gpu) = gpu_render_hex_tiles(&renderer, &pattern, &cfg);
-    let cpu = pattern.torus_bgra();
-    assert_eq!(gpu.len(), cpu.len());
-    let (gw, gh) = pattern.grid();
-    assert_eq!((w, h), (gw * SUPERSAMPLE, gh * SUPERSAMPLE));
-    let mut sum = 0u64;
-    let mut count = 0u64;
-    let mut dark = 0usize;
-    let mut bright = 0usize;
-    for (g, c) in gpu.chunks_exact(4).zip(cpu.chunks_exact(4)) {
-        for k in 0..3 {
-            sum += (g[k] as i32 - c[k] as i32).abs() as u64;
-            count += 1;
+    // (passes, probability, strategy, mean limit, extra-ink limit)
+    let cases = [
+        (0, 0.0, SubdivisionStrategy::None, 4.0, 50, "no subdivisions"),
+        (2, 0.8, SubdivisionStrategy::None, 12.0, 50, "subdivided"),
+        (2, 0.8, SubdivisionStrategy::TriMirror, 12.0, 50, "tri-mirror"),
+    ];
+    for (passes, probability, strategy, mean_limit, extra_limit, label) in cases {
+        let cfg = Config {
+            base: 64,
+            passes,
+            probability,
+            subdivision_strategy: strategy,
+            fg: 0xFFFF_FFFF,
+            bg: 0xFF00_0000,
+            debug_tiles: false,
+            excluded: 0,
+            tiling: Tiling::HexagonalCarlsonSmith,
+            ..Config::default()
+        };
+        let pattern = Pattern::with_seed(320, 240, cfg, stable_seed(320, 240));
+        let (w, h, gpu) = gpu_render_hex_tiles(&renderer, &pattern, &cfg);
+        let cpu = pattern.torus_bgra();
+        assert_eq!(gpu.len(), cpu.len());
+        let (gw, gh) = pattern.grid();
+        assert_eq!((w, h), (gw * SUPERSAMPLE, gh * SUPERSAMPLE));
+        let mut sum = 0u64;
+        let mut count = 0u64;
+        let mut dark = 0usize;
+        let mut bright = 0usize;
+        let mut extra_pos: Vec<(usize, usize)> = Vec::new();
+        let mut missing_pos: Vec<(usize, usize)> = Vec::new();
+        for (idx, (g, c)) in gpu.chunks_exact(4).zip(cpu.chunks_exact(4)).enumerate() {
+            let (x, y) = (idx % w, idx / w);
+            for k in 0..3 {
+                sum += (g[k] as i32 - c[k] as i32).abs() as u64;
+                count += 1;
+            }
+            if g[2] < 64 { dark += 1; }
+            if g[2] > 192 { bright += 1; }
+            if g[2] > 200 && c[2] < 64 { extra_pos.push((x, y)); }
+            if c[2] > 200 && g[2] < 64 { missing_pos.push((x, y)); }
         }
-        if g[2] < 64 { dark += 1; }
-        if g[2] > 192 { bright += 1; }
+        // Ignore 1px edge antialiasing differences: only count a pixel as
+        // structurally extra/missing when the other image is dark in its whole
+        // 3x3 neighbourhood.
+        let far_extra = extra_pos
+            .iter()
+            .filter(|&&(x, y)| {
+                (y.saturating_sub(1)..=(y + 1).min(h - 1)).all(|yy| {
+                    (x.saturating_sub(1)..=(x + 1).min(w - 1))
+                        .all(|xx| cpu[(yy * w + xx) * 4 + 2] < 64)
+                })
+            })
+            .count();
+        let far_missing = missing_pos
+            .iter()
+            .filter(|&&(x, y)| {
+                (y.saturating_sub(1)..=(y + 1).min(h - 1)).all(|yy| {
+                    (x.saturating_sub(1)..=(x + 1).min(w - 1))
+                        .all(|xx| gpu[(yy * w + xx) * 4 + 2] < 64)
+                })
+            })
+            .count();
+        let mean = sum as f64 / count as f64;
+        eprintln!("hex tile GPU vs CPU ({label}) mean abs diff = {mean:.3}, far extra ink = {far_extra}, far missing ink = {far_missing}");
+        assert!(mean < mean_limit, "hex GPU tile render ({label}) differs from CPU (mean {mean})");
+        assert!(
+            far_extra < extra_limit,
+            "hex GPU tile render ({label}) has {far_extra} pixels of ink the CPU does not draw"
+        );
+        assert!(
+            far_missing < extra_limit,
+            "hex GPU tile render ({label}) is missing {far_missing} pixels of CPU ink"
+        );
+        assert!(dark > 0 && bright > 0, "hex GPU tile render ({label}) is flat");
     }
-    let mean = sum as f64 / count as f64;
-    eprintln!("hex tile GPU vs CPU mean abs diff = {mean:.3}");
-    assert!(mean < 20.0, "hex GPU tile render differs from CPU (mean {mean})");
-    assert!(dark > 0 && bright > 0, "hex GPU tile render is flat");
 }
 
 #[test]
@@ -873,4 +917,174 @@ fn hex_shader_matches_cpu_for_linear_and_sinusoidal() {
         assert!(mean < 20.0, "hex {mapping:?}: GPU differs from CPU (mean {mean})");
         assert!(dark > 0 && bright > 0, "hex {mapping:?}: output is flat");
     }
+}
+
+#[test]
+fn gpu_hex_outline_pass_draws_notional_boundaries() {
+    use crate::truchet::hex::geometry::{shape_points_inset, shape_vertices};
+    use crate::truchet::rng::stable_seed;
+    let Ok(renderer) = GpuRenderer::new_headless() else {
+        return;
+    };
+    let cfg = Config {
+        base: 128,
+        passes: 2,
+        probability: 1.0,
+        subdivision_strategy: SubdivisionStrategy::None,
+        fg: 0xFFFF_FFFF,
+        bg: 0xFF00_0000,
+        debug_tiles: false,
+        outline_hex_tiles: true,
+        excluded: 0,
+        tiling: Tiling::HexagonalCarlsonSmith,
+        ..Config::default()
+    };
+    let pattern = Pattern::with_seed(400, 300, cfg, stable_seed(400, 300));
+    let segments = hex_outline_segments(&pattern);
+    let expected: usize = pattern
+        .hex_tile_instances()
+        .iter()
+        .map(|t| shape_vertices(t.shape).len())
+        .sum();
+    assert_eq!(segments.len(), expected);
+    assert!(segments.len() >= 18 * 6);
+
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let (gw, gh) = pattern.grid();
+    let w = gw * SUPERSAMPLE;
+    let h = gh * SUPERSAMPLE;
+    let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("outline target"),
+        size: wgpu::Extent3d {
+            width: w as u32,
+            height: h as u32,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    // Clear the target to a dark non-red colour.
+    {
+        let mut encoder = renderer
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0x11 as f64 / 255.0,
+                            g: 0x22 as f64 / 255.0,
+                            b: 0x33 as f64 / 255.0,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        }
+        renderer.queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    let params_buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("outline params"),
+        size: std::mem::size_of::<BorderParams>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let params = BorderParams {
+        period: [gw as f32, gh as f32],
+        thickness: SUPERSAMPLE as f32,
+        _padding: 0.0,
+    };
+    renderer
+        .queue
+        .write_buffer(&params_buffer, 0, bytemuck::bytes_of(&params));
+    let segment_buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("outline segments"),
+        size: (segments.len() * 32) as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    renderer
+        .queue
+        .write_buffer(&segment_buffer, 0, bytemuck::cast_slice(&segments));
+    let bind_group = make_outline_bind_group(&renderer, &params_buffer, &segment_buffer);
+    let pipeline = renderer.create_outline_pipeline(format);
+    render_border_pass(
+        &renderer,
+        &pipeline,
+        &bind_group,
+        &view,
+        segments.len() as u32,
+    );
+
+    let pixels = readback_pixels(&renderer, &target, w, h);
+    let px = |x: usize, y: usize| {
+        let o = (y * w + x) * 4;
+        [pixels[o], pixels[o + 1], pixels[o + 2], pixels[o + 3]]
+    };
+    let red = pixels
+        .chunks_exact(4)
+        .filter(|p| *p == [255, 0, 0, 255])
+        .count();
+    let blue = pixels
+        .chunks_exact(4)
+        .filter(|p| *p == [0, 0, 255, 255])
+        .count();
+    assert!(red > 0, "outline pass drew no red pixels for non-inverted cells");
+    assert!(blue > 0, "outline pass drew no blue pixels for inverted cells");
+
+    // An interior cell centre is untouched; a point on its inset boundary is
+    // red or blue.
+    let interior = pattern
+        .hex_tile_instances()
+        .into_iter()
+        .find(|t| t.cx > 128.0 && t.cy > 128.0 && t.cx < gw as f32 - 128.0 && t.cy < gh as f32 - 128.0)
+        .expect("an interior hex tile");
+    let cx = (interior.cx as f64 * SUPERSAMPLE as f64) as usize;
+    let cy = (interior.cy as f64 * SUPERSAMPLE as f64) as usize;
+    let centre = px(cx, cy);
+    assert_ne!(centre, [255, 0, 0, 255], "cell centre was outlined red");
+    assert_ne!(centre, [0, 0, 255, 255], "cell centre was outlined blue");
+    let inset_poly = shape_points_inset(
+        interior.shape,
+        interior.shape_rotation,
+        interior.cx as f64,
+        interior.cy as f64,
+        interior.rx as f64,
+        interior.ry as f64,
+        1.0,
+    );
+    let mid = (
+        (inset_poly[0].0 + inset_poly[1].0) / 2.0 * SUPERSAMPLE as f64,
+        (inset_poly[0].1 + inset_poly[1].1) / 2.0 * SUPERSAMPLE as f64,
+    );
+    let bx = mid.0.round() as isize;
+    let by = mid.1.round() as isize;
+    let mut found_outline = false;
+    for dy in -2isize..=2 {
+        for dx in -2isize..=2 {
+            let x = (bx + dx).clamp(0, w as isize - 1) as usize;
+            let y = (by + dy).clamp(0, h as isize - 1) as usize;
+            let c = px(x, y);
+            if c == [255, 0, 0, 255] || c == [0, 0, 255, 255] {
+                found_outline = true;
+            }
+        }
+    }
+    assert!(found_outline, "no outline near the tile's inset edge midpoint");
 }

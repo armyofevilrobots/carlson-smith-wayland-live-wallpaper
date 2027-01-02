@@ -98,6 +98,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("error: {e}");
         std::process::exit(1);
     }
+    // Normalise cross-field constraints (e.g. tri-mirror is hex-only).
+    settings.clamp_values();
 
     if let Some(path) = args.sheet.as_deref() {
         let (w, h, rgba) = truchet::sheet();

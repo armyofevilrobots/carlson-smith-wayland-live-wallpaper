@@ -14,7 +14,16 @@ diamonds and triangles:
 - Triangle -> 4 triangles, or a hexagon + 3 triangles
 
 Hexagonal mode uses the hex/diamond/triangle motif families from the reference `hexrecur` design set,
-and works with the same mappings, subdivision settings, presets and animations as the square tiling.
+and works with the same mappings, subdivision settings, presets and animations as the square tiling. A decomposition
+is skipped when its new round motif elements would put circles of two different diameters at the same point as the
+circles already in the pattern.
+The generated motif atlas is in [`media/hex-motif-atlas.png`](media/hex-motif-atlas.png).
+The **Outline hex tiles** option in Advanced (also `--outline-hex-tiles`) draws each tile's notional hexagon, diamond or triangle boundary in red, without outlining motif overhang.
+When Hexagonal Carlson-Smith is selected, the Subdivision strategy list also offers **tri-mirror** and **tri-mirror-radius**:
+- **tri-mirror**: the 60° triangle from the screen's left edge to its centre and up-left is decomposed at the probability rate, then mirrored across its up-left edge and rotated 120°/240° to build a regular hexagon.
+- **tri-mirror-radius**: every tile is decomposed `subdivision_passes` times, then tiles are decomposed again once per ring of `radius × tile_size` their corners lie entirely outside. The **Radius** slider (default 4.0, range 0.25–16.0; `--tri-mirror-radius`) controls the ring spacing.
+
+Switching back to square Carlson-Smith hides both options and resets the strategy to `symmetric-in`.
 Square motif exclusions apply only to Carlson-Smith tiling. Set `tiling = "hexagonal-carlson-smith"`
 in `config.toml` (the default is `tiling = "carlson-smith"`).
 
@@ -41,7 +50,7 @@ carlson-smith-wayland-live-wallpaper \
   --next-mapping --mapping sinusoidal --sinusoidal-amplitude 0.2 --sinusoidal-scale 1.5
 ```
 
-In `config.toml` the chain is stored as `[[mappings]]` tables; older flat single-mapping keys are migrated automatically.
+In `config.toml` the chain is stored as `[[mappings]]` tables; older flat single-mapping keys are migrated automatically. Each mapping entry in the GUI also has a **Disabled** toggle (left of the trashcan): it keeps all of that mapping's settings but ignores it when the effective mapping chain is computed; if every mapping is disabled the chain falls back to a single Linear mapping.
 
 ## Available Themes
 #### Yes, there are a lot. I'm sorry for your scroll finger. It's a long trip to the install docs.
@@ -166,10 +175,10 @@ Options:
           Perlin-displacement mapping: z-plane movement in noise cells per second (0.0-5.0, default: 0 = static)
 
       --subdivision-strategy <SUBDIVISION_STRATEGY>
-          Subdivision strategy controlling how the subdivision probability varies across the screen: uniform (none), horizontal (left/right), radial (radius/radius-inv) or mirrored quadrants (symmetric-in/symmetric-out)
+          Subdivision strategy controlling how the subdivision probability varies across the screen: uniform (none), horizontal (left/right), radial (radius/radius-inv), mirrored quadrants (symmetric-in/symmetric-out) or hexagonal TriMirror/TriMirrorRadius (tri-mirror/tri-mirror-radius; Hexagonal Carlson-Smith only)
           
           [default: symmetric-out]
-          [possible values: none, left, right, radius, radius-inv, symmetric-in, symmetric-out]
+          [possible values: none, left, right, radius, radius-inv, symmetric-in, symmetric-out, tri-mirror, tri-mirror-radius]
 
       --tiling <TILING>
           Tiling geometry: `carlson-smith` (square, default) or `hexagonal-carlson-smith`
@@ -179,6 +188,11 @@ Options:
           - hexagonal-carlson-smith: Hexagonal Carlson-Smith tiling: hexagons decompose into diamonds and triangles
           
           [default: carlson-smith]
+
+      --tri-mirror-radius <TRI_MIRROR_RADIUS>
+          TriMirrorRadius ring spacing in base tile widths (0.25-16.0, default: 4.0)
+          
+          [default: 4]
 
       --probability <PROBABILITY>
           Base subdivision probability (0.0-1.0), multiplied by the subdivision-strategy factor
@@ -251,6 +265,9 @@ Options:
 
       --debug-tiles
           Draw a 1px red border around tiles changed by rotation, mutation or resorption
+
+      --outline-hex-tiles
+          Draw a red outline around every hexagonal tile's notional boundary (hexagon, diamond or triangle), excluding motif overhang
 
       --exclude <EXCLUDE>
           Comma-separated tile names to exclude from the background (and their inverses). Default: `+`. A leading comma is ignored, so `--exclude ,-` excludes only the `-` tile

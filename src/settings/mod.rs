@@ -38,8 +38,8 @@ pub const MAX_ANIMATION_RATE: usize = 50;
 // stays the shared contract for both the daemon and the Settings GUI.
 pub use truchet::config::{
     Config, Mapping, MappingChain, MappingSpec, SubdivisionStrategy, Tiling, DEFAULT_BG,
-    DEFAULT_SINUSOIDAL_CYCLE, DEFAULT_FG, MAX_MAPPINGS, MAX_SINUSOIDAL_CYCLE,
-    MIN_SINUSOIDAL_CYCLE,
+    DEFAULT_SINUSOIDAL_CYCLE, DEFAULT_TRI_MIRROR_RADIUS, DEFAULT_FG, MAX_MAPPINGS,
+    MAX_SINUSOIDAL_CYCLE, MAX_TRI_MIRROR_RADIUS, MIN_SINUSOIDAL_CYCLE, MIN_TRI_MIRROR_RADIUS,
 };
 pub use truchet::motifs::{
     motif_display_order, motif_index, ALL_MOTIFS_MASK, BLANK_MOTIF_BIT, BLANK_MOTIF_INDEX,
@@ -137,6 +137,10 @@ pub struct Settings {
     /// `hexagonal-carlson-smith`.
     #[serde(default)]
     pub tiling: Tiling,
+    /// Ring spacing (in base tile widths) for the `tri-mirror-radius`
+    /// subdivision strategy.
+    #[serde(default = "default_tri_mirror_radius")]
+    pub tri_mirror_radius: f64,
     #[serde(default = "default_probability")]
     pub probability: f64,
     #[serde(default = "default_tile_size")]
@@ -163,6 +167,10 @@ pub struct Settings {
     pub exclude: Vec<String>,
     #[serde(default)]
     pub debug_tiles: bool,
+    /// Draw a red outline around every hexagonal tile's notional boundary.
+    /// Only applies to Hexagonal Carlson-Smith tiling.
+    #[serde(default)]
+    pub outline_hex_tiles: bool,
     /// Follow the theme currently set in DMS/Dux (`~/.config/dms/settings.json`).
     #[serde(default)]
     pub follow_dux_theme: bool,
@@ -234,6 +242,9 @@ fn default_theme() -> Option<String> {
 fn default_subdivision_strategy() -> String {
     "symmetric-out".into()
 }
+fn default_tri_mirror_radius() -> f64 {
+    DEFAULT_TRI_MIRROR_RADIUS
+}
 fn default_probability() -> f64 {
     0.9
 }
@@ -298,6 +309,7 @@ impl Default for Settings {
             bg: None,
             subdivision_strategy: default_subdivision_strategy(),
             tiling: Tiling::CarlsonSmith,
+            tri_mirror_radius: default_tri_mirror_radius(),
             probability: default_probability(),
             tile_size: default_tile_size(),
             passes: default_passes(),
@@ -309,6 +321,7 @@ impl Default for Settings {
             mutation_type: default_schedule(),
             exclude: default_exclude(),
             debug_tiles: false,
+            outline_hex_tiles: false,
             follow_dux_theme: false,
             retry_callback_delay: default_retry_callback_delay(),
             show_settings_on_bg_click: true,
@@ -474,6 +487,17 @@ impl Settings {
         for spec in &mut self.mappings {
             spec.clamp();
         }
+        self.tri_mirror_radius = crate::truchet::config::clamp_tri_mirror_radius(self.tri_mirror_radius);
+        // TriMirror strategies only exist for Hexagonal Carlson-Smith tiling.
+        // Switching back to the square tiling falls back to symmetric-in.
+        if self.tiling == Tiling::CarlsonSmith
+            && matches!(
+                self.subdivision_strategy.as_str(),
+                "tri-mirror" | "tri-mirror-radius"
+            )
+        {
+            self.subdivision_strategy = "symmetric-in".to_string();
+        }
     }
 
     /// Load from disk, falling back to defaults if missing or unreadable.
@@ -577,19 +601,40 @@ impl Settings {
     /// Build the render config used by the pattern engine.
     pub fn to_config(&self) -> Result<Config, String> {
         let (fg, bg) = self.resolve_colors()?;
-        let mut specs = self.mappings.clone();
+        let mut specs: Vec<MappingSpec> = self
+            .mappings
+            .iter()
+            .filter(|spec| spec.enabled)
+            .cloned()
+            .collect();
         for spec in &mut specs {
             spec.clamp();
         }
+        if specs.is_empty() {
+            // All mappings disabled: fall back to a single Linear mapping.
+            specs.push(MappingSpec::default());
+        }
+        let strategy_name = if self.tiling == Tiling::CarlsonSmith
+            && matches!(
+                self.subdivision_strategy.as_str(),
+                "tri-mirror" | "tri-mirror-radius"
+            )
+        {
+            "symmetric-in"
+        } else {
+            self.subdivision_strategy.as_str()
+        };
         Ok(Config {
             base: self.tile_size.max(1),
             passes: self.passes,
             probability: self.probability.clamp(0.0, 1.0),
-            subdivision_strategy: subdivision_strategy_from_name(&self.subdivision_strategy),
+            subdivision_strategy: subdivision_strategy_from_name(strategy_name),
+            tri_mirror_radius: crate::truchet::config::clamp_tri_mirror_radius(self.tri_mirror_radius),
             tiling: self.tiling,
             fg,
             bg,
             debug_tiles: self.debug_tiles,
+            outline_hex_tiles: self.outline_hex_tiles,
             excluded: self.exclude_mask()?,
             mappings: MappingChain::try_from_slice(&specs)?,
         })
@@ -605,6 +650,8 @@ pub fn subdivision_strategy_name(g: SubdivisionStrategy) -> String {
         SubdivisionStrategy::RadiusInv => "radius-inv",
         SubdivisionStrategy::SymmetricIn => "symmetric-in",
         SubdivisionStrategy::SymmetricOut => "symmetric-out",
+        SubdivisionStrategy::TriMirror => "tri-mirror",
+        SubdivisionStrategy::TriMirrorRadius => "tri-mirror-radius",
     }
     .to_string()
 }
@@ -617,6 +664,8 @@ pub fn subdivision_strategy_from_name(s: &str) -> SubdivisionStrategy {
         "radius-inv" => SubdivisionStrategy::RadiusInv,
         "symmetric-in" => SubdivisionStrategy::SymmetricIn,
         "symmetric-out" => SubdivisionStrategy::SymmetricOut,
+        "tri-mirror" => SubdivisionStrategy::TriMirror,
+        "tri-mirror-radius" => SubdivisionStrategy::TriMirrorRadius,
         _ => SubdivisionStrategy::None,
     }
 }

@@ -52,8 +52,14 @@ mod tiles;
 #[cfg(test)]
 mod tests;
 
-use borders::{make_border_bind_group, render_border_pass, BorderParams, BORDER_DEFAULT_CAPACITY};
-use hex_tiles::{build_hex_tile_params, create_hex_atlas, hex_tile_instance_data};
+use borders::{
+    make_border_bind_group, make_outline_bind_group, render_border_pass, BorderParams,
+    BORDER_DEFAULT_CAPACITY,
+};
+use hex_tiles::{
+    build_hex_tile_params, create_hex_atlas, hex_outline_segments, hex_tile_instance_data,
+    OUTLINE_DEFAULT_CAPACITY,
+};
 use mapping::{make_mapping_bind_group, render_mapping_pass};
 use mips::{generate_mips, make_mip_bind_groups};
 use surface::{choose_formats, create_source_texture};
@@ -88,12 +94,14 @@ pub struct GpuRenderer {
     mapping_bind_layout: wgpu::BindGroupLayout,
     mip_bind_layout: wgpu::BindGroupLayout,
     border_bind_layout: wgpu::BindGroupLayout,
+    outline_bind_layout: wgpu::BindGroupLayout,
     tile_bind_layout: wgpu::BindGroupLayout,
     mapping_shader: wgpu::ShaderModule,
     mip_shader: wgpu::ShaderModule,
     border_shader: wgpu::ShaderModule,
     tile_shader: wgpu::ShaderModule,
     hex_tile_shader: wgpu::ShaderModule,
+    outline_shader: wgpu::ShaderModule,
     sampler: wgpu::Sampler,
     mip_sampler: wgpu::Sampler,
     tile_sampler: wgpu::Sampler,
@@ -163,12 +171,14 @@ impl GpuRenderer {
             mapping_bind_layout: resources.mapping_bind_layout,
             mip_bind_layout: resources.mip_bind_layout,
             border_bind_layout: resources.border_bind_layout,
+            outline_bind_layout: resources.outline_bind_layout,
             tile_bind_layout: resources.tile_bind_layout,
             mapping_shader: resources.mapping_shader,
             mip_shader: resources.mip_shader,
             border_shader: resources.border_shader,
             tile_shader: resources.tile_shader,
             hex_tile_shader: resources.hex_tile_shader,
+            outline_shader: resources.outline_shader,
             sampler: resources.sampler,
             mip_sampler: resources.mip_sampler,
             tile_sampler: resources.tile_sampler,
@@ -232,6 +242,11 @@ pub struct GpuSurface {
     border_buffer: wgpu::Buffer,
     border_capacity: usize,
     border_bind_group: wgpu::BindGroup,
+    outline_pipeline: wgpu::RenderPipeline,
+    outline_buffer: wgpu::Buffer,
+    outline_capacity: usize,
+    outline_bind_group: wgpu::BindGroup,
+    outline_hex_tiles: bool,
     /// The mip chain needs regenerating before the next draw.
     needs_mips: bool,
     tile_pipeline: wgpu::RenderPipeline,
@@ -357,6 +372,16 @@ impl GpuSurface {
         });
         let border_bind_group =
             make_border_bind_group(renderer, &border_params_buffer, &border_buffer);
+        let outline_pipeline = renderer.create_outline_pipeline(source_format);
+        let outline_capacity = OUTLINE_DEFAULT_CAPACITY;
+        let outline_buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("truchet hex outlines"),
+            size: (outline_capacity * std::mem::size_of::<[f32; 8]>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let outline_bind_group =
+            make_outline_bind_group(renderer, &border_params_buffer, &outline_buffer);
 
         let tile_params_buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("truchet tile params"),
@@ -409,6 +434,11 @@ impl GpuSurface {
             border_buffer,
             border_capacity,
             border_bind_group,
+            outline_pipeline,
+            outline_buffer,
+            outline_capacity,
+            outline_bind_group,
+            outline_hex_tiles: cfg.outline_hex_tiles,
             needs_mips: false,
             tile_pipeline,
             tile_tiling: cfg.tiling,
@@ -448,6 +478,7 @@ impl GpuSurface {
         self.mip_bind_groups = make_mip_bind_groups(renderer, &self.mip_views);
         self.grid = pattern.grid();
         self.debug_tiles = cfg.debug_tiles;
+        self.outline_hex_tiles = cfg.outline_hex_tiles;
         let border_params = BorderParams {
             period: [self.grid.0 as f32, self.grid.1 as f32],
             thickness: crate::truchet::SUPERSAMPLE as f32,
@@ -540,11 +571,48 @@ impl GpuSurface {
             self.clear_color,
             data.len() as u32,
         );
+        if self.outline_hex_tiles && pattern.tiling().is_hexagonal() {
+            self.draw_hex_outlines(renderer, pattern);
+        }
         if self.debug_tiles {
             self.draw_debug_borders(renderer, pattern);
         }
         self.needs_mips = true;
         true
+    }
+
+    /// Draw the red notional-boundary outline for every hexagonal tile.
+    fn draw_hex_outlines(&mut self, renderer: &GpuRenderer, pattern: &Pattern) {
+        let data = hex_outline_segments(pattern);
+        if data.is_empty() {
+            return;
+        }
+        if data.len() > self.outline_capacity {
+            let mut capacity = self.outline_capacity.max(1);
+            while capacity < data.len() {
+                capacity *= 2;
+            }
+            self.outline_buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("truchet hex outlines"),
+                size: (capacity * std::mem::size_of::<[f32; 8]>()) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.outline_capacity = capacity;
+            self.outline_bind_group =
+                make_outline_bind_group(renderer, &self.border_params_buffer, &self.outline_buffer);
+        }
+        renderer
+            .queue
+            .write_buffer(&self.outline_buffer, 0, bytemuck::cast_slice(&data));
+        render_border_pass(
+            renderer,
+            &self.outline_pipeline,
+            &self.outline_bind_group,
+            &self.mip_views[0],
+            data.len() as u32,
+        );
+        self.needs_mips = true;
     }
 
     fn update_tile_params(&mut self, renderer: &GpuRenderer, cfg: &Config) {

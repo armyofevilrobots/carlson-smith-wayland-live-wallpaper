@@ -14,6 +14,7 @@ const MIP_WGSL: &str = include_str!("wgsl/mip.wgsl");
 const BORDER_WGSL: &str = include_str!("wgsl/border.wgsl");
 const TILES_WGSL: &str = include_str!("wgsl/tiles.wgsl");
 const HEX_TILES_WGSL: &str = include_str!("wgsl/hex_tiles.wgsl");
+const OUTLINE_WGSL: &str = include_str!("wgsl/outline.wgsl");
 /// Number of entries in the Perlin permutation storage buffer: two 512-entry
 /// tables (x displacement first, y displacement second).
 const PERLIN_TABLE_LEN: usize = 1024;
@@ -23,12 +24,14 @@ pub(super) struct RendererResources {
     pub(super) mapping_bind_layout: wgpu::BindGroupLayout,
     pub(super) mip_bind_layout: wgpu::BindGroupLayout,
     pub(super) border_bind_layout: wgpu::BindGroupLayout,
+    pub(super) outline_bind_layout: wgpu::BindGroupLayout,
     pub(super) tile_bind_layout: wgpu::BindGroupLayout,
     pub(super) mapping_shader: wgpu::ShaderModule,
     pub(super) mip_shader: wgpu::ShaderModule,
     pub(super) border_shader: wgpu::ShaderModule,
     pub(super) tile_shader: wgpu::ShaderModule,
     pub(super) hex_tile_shader: wgpu::ShaderModule,
+    pub(super) outline_shader: wgpu::ShaderModule,
     pub(super) sampler: wgpu::Sampler,
     pub(super) mip_sampler: wgpu::Sampler,
     pub(super) tile_sampler: wgpu::Sampler,
@@ -59,6 +62,10 @@ pub(super) fn create_renderer_resources(
         let hex_tile_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("truchet hex tiles"),
             source: wgpu::ShaderSource::Wgsl(HEX_TILES_WGSL.into()),
+        });
+        let outline_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("truchet outline"),
+            source: wgpu::ShaderSource::Wgsl(OUTLINE_WGSL.into()),
         });
 
         let mapping_bind_layout =
@@ -170,6 +177,34 @@ pub(super) fn create_renderer_resources(
                 ],
             });
 
+        let outline_bind_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("truchet outline"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: wgpu::BufferSize::new(
+                                std::mem::size_of::<BorderParams>() as u64,
+                            ),
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::VERTEX,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: wgpu::BufferSize::new(32),
+                        },
+                        count: None,
+                    },
+                ],
+            });
         let tile_bind_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("truchet tiles"),
@@ -263,12 +298,14 @@ pub(super) fn create_renderer_resources(
         mapping_bind_layout,
         mip_bind_layout,
         border_bind_layout,
+        outline_bind_layout,
         tile_bind_layout,
         mapping_shader,
         mip_shader,
         border_shader,
         tile_shader,
         hex_tile_shader,
+        outline_shader,
         sampler,
         mip_sampler,
         tile_sampler,
@@ -397,6 +434,48 @@ impl GpuRenderer {
                 multisample: wgpu::MultisampleState::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &self.border_shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+    }
+
+    pub(super) fn create_outline_pipeline(&self, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("truchet outline"),
+            bind_group_layouts: &[Some(&self.outline_bind_layout)],
+            immediate_size: 0,
+        });
+        self.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("truchet outline"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &self.outline_shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.outline_shader,
                     entry_point: Some("fs_main"),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {

@@ -1,6 +1,22 @@
 //! Pattern rendering configuration: screen mappings, subdivision
 //! strategies, their defaults and the subdivision-probability factor.
 
+/// Default TriMirrorRadius ring spacing in base tile widths.
+pub const DEFAULT_TRI_MIRROR_RADIUS: f64 = 4.0;
+/// Minimum TriMirrorRadius ring spacing.
+pub const MIN_TRI_MIRROR_RADIUS: f64 = 0.25;
+/// Maximum TriMirrorRadius ring spacing.
+pub const MAX_TRI_MIRROR_RADIUS: f64 = 16.0;
+
+/// Clamp a TriMirrorRadius ring spacing.
+pub fn clamp_tri_mirror_radius(v: f64) -> f64 {
+    if !v.is_finite() {
+        DEFAULT_TRI_MIRROR_RADIUS
+    } else {
+        v.clamp(MIN_TRI_MIRROR_RADIUS, MAX_TRI_MIRROR_RADIUS)
+    }
+}
+
 /// Default gravity-well throat radius (fraction of the shorter screen side).
 pub const DEFAULT_GRAVITY_RADIUS: f64 = 0.2;
 /// Default gravity-well depth (slope multiplier at the throat).
@@ -191,6 +207,11 @@ pub const MAX_MAPPINGS: usize = 8;
 pub struct MappingSpec {
     #[serde(default)]
     pub mapping: Mapping,
+    /// Whether this mapping participates in the effective mapping chain.
+    /// Disabled mappings keep all their settings and are ignored when the
+    /// chain is built.
+    #[serde(default = "default_mapping_enabled")]
+    pub enabled: bool,
     #[serde(default = "default_hyperbolic_scale")]
     pub hyperbolic_scale: f64,
     #[serde(default = "default_gravity_radius")]
@@ -223,10 +244,15 @@ pub struct MappingSpec {
     pub perlin_rate: f64,
 }
 
+fn default_mapping_enabled() -> bool {
+    true
+}
+
 impl Default for MappingSpec {
     fn default() -> Self {
         Self {
             mapping: Mapping::Linear,
+            enabled: true,
             hyperbolic_scale: DEFAULT_HYPERBOLIC_SCALE,
             gravity_radius: DEFAULT_GRAVITY_RADIUS,
             gravity_depth: DEFAULT_GRAVITY_DEPTH,
@@ -253,6 +279,11 @@ impl MappingSpec {
             mapping,
             ..Self::default()
         }
+    }
+
+    /// Whether this mapping is enabled in the effective chain.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
     }
 
     /// Clamp parameters with hard limits.
@@ -460,6 +491,14 @@ pub enum SubdivisionStrategy {
     /// 0 at the centre, 1 at the top-left corner; the top-left quarter is
     /// mirrored into the other three quarters.
     SymmetricOut,
+    /// Hexagonal tiling only: one 60° triangle of a hexagon centred on the
+    /// screen is decomposed at the base probability, then mirrored and rotated
+    /// to fill the hexagon.
+    TriMirror,
+    /// Hexagonal tiling only: like `tri-mirror`, but every tile is decomposed
+    /// `passes` times and then repeatedly decomposed in rings at distances
+    /// `tri_mirror_radius * tile_size * k` from the screen centre.
+    TriMirrorRadius,
 }
 
 impl SubdivisionStrategy {
@@ -490,6 +529,10 @@ pub struct Config {
     pub fg: u32,
     pub bg: u32,
     pub debug_tiles: bool,
+    /// Draw a red outline around every hexagonal tile's notional boundary
+    /// (hexagon, diamond or triangle), excluding motif overhang. Hexagonal
+    /// tiling only.
+    pub outline_hex_tiles: bool,
     /// Bit i excludes `CARLSON_MOTIFS[i]` (and its colour inverse). Defaults
     /// to excluding `+` (bit 9).
     pub excluded: u16,
@@ -497,6 +540,8 @@ pub struct Config {
     pub mappings: MappingChain,
     /// How the subdivision probability varies across the screen.
     pub subdivision_strategy: SubdivisionStrategy,
+    /// Ring spacing (in base tile widths) for `TriMirrorRadius`.
+    pub tri_mirror_radius: f64,
     /// Square Carlson-Smith or hexagonal Carlson-Smith tiling.
     pub tiling: Tiling,
 }
@@ -510,9 +555,11 @@ impl Default for Config {
             fg: DEFAULT_FG,
             bg: DEFAULT_BG,
             debug_tiles: false,
+            outline_hex_tiles: false,
             excluded: DEFAULT_EXCLUDED,
             mappings: MappingChain::default(),
             subdivision_strategy: SubdivisionStrategy::SymmetricOut,
+            tri_mirror_radius: DEFAULT_TRI_MIRROR_RADIUS,
             tiling: Tiling::CarlsonSmith,
         }
     }
@@ -545,7 +592,9 @@ pub(crate) fn subdivision_factor(
     screen_h: f64,
 ) -> f64 {
     match strategy {
-        SubdivisionStrategy::None => 1.0,
+        SubdivisionStrategy::None
+        | SubdivisionStrategy::TriMirror
+        | SubdivisionStrategy::TriMirrorRadius => 1.0,
         SubdivisionStrategy::Left | SubdivisionStrategy::Right => {
             let t = if total_w <= 0.0 {
                 0.5

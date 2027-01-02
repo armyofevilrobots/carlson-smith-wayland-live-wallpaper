@@ -26,3 +26,16 @@ fn subdivision_factor_endpoints() {
         );
     }
 }
+
+#[test]
+fn tri_mirror_uses_full_probability() {
+    use crate::SubdivisionStrategy;
+    assert_eq!(
+        subdivision_factor(SubdivisionStrategy::TriMirror, 0.0, 0.0, 800.0, 800.0, 600.0),
+        1.0
+    );
+    assert_eq!(
+        subdivision_factor(SubdivisionStrategy::TriMirror, 400.0, 300.0, 800.0, 800.0, 600.0),
+        1.0
+    );
+}

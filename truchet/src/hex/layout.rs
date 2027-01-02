@@ -42,6 +42,62 @@ impl HexLayout {
         }
     }
 
+    /// Build an isotropic layout whose periodic grid contains the screen and
+    /// whose centre is a hex-lattice centre (used by the mirrored `tri-mirror`
+    /// strategy). `nx` and `ny` are even so `(grid_w/2, grid_h/2)` coincides
+    /// with a type-A hex centre.
+    pub fn new_centred(w: usize, h: usize, base: usize) -> Self {
+        let r = (base.max(1) as f64 / 2.0).max(0.5);
+        // Leave at least two hex radii of padding on each side so that cells
+        // straddling the torus seam are never visible on screen (their
+        // symmetry images may not exist on a rectangular torus).
+        let mut nx = ((w.max(1) as f64 + 4.0 * r) / (3.0 * r))
+            .ceil()
+            .max(1.0) as usize;
+        let mut ny = ((h.max(1) as f64 + 4.0 * r) / (SQRT3 * r))
+            .ceil()
+            .max(1.0) as usize;
+        if nx % 2 == 1 {
+            nx += 1;
+        }
+        if ny % 2 == 1 {
+            ny += 1;
+        }
+        let grid_w = (3.0 * r * nx as f64).round().max(1.0) as usize;
+        let grid_h = (SQRT3 * r * ny as f64).round().max(1.0) as usize;
+        Self {
+            r,
+            nx,
+            ny,
+            grid: (grid_w.max(w), grid_h.max(h)),
+            sx: r,
+            sy: r,
+        }
+    }
+
+    /// Exact lattice centre of a centred layout (type-A hex centre).
+    pub fn centred_origin(&self) -> (f64, f64) {
+        (
+            3.0 * (self.nx / 2) as f64 * self.r,
+            SQRT3 * (self.ny / 2) as f64 * self.r,
+        )
+    }
+
+    /// View offset placing the lattice centre near the screen centre while
+    /// keeping the screen inside the torus.
+    pub fn centred_view(&self, w: usize, h: usize) -> (usize, usize) {
+        let (ox, oy) = self.centred_origin();
+        let vx = (ox - w as f64 / 2.0)
+            .round()
+            .max(0.0)
+            .min(self.grid.0.saturating_sub(w) as f64) as usize;
+        let vy = (oy - h as f64 / 2.0)
+            .round()
+            .max(0.0)
+            .min(self.grid.1.saturating_sub(h) as f64) as usize;
+        (vx, vy)
+    }
+
     /// Number of top-level hexagons in the fundamental domain.
     pub fn top_level_count(&self) -> usize {
         2 * self.nx * self.ny
@@ -78,6 +134,7 @@ impl HexLayout {
             shape_rotation: 0,
             design_rotation: 0,
             invert: false,
+            mirror: 0,
             depth: 0,
             changed: false,
             group: 0,

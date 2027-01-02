@@ -108,6 +108,8 @@ pub struct HexParent {
     pub shape: HexShape,
     pub shape_rotation: u8,
     pub depth: usize,
+    pub invert: bool,
+    pub mirror: u8,
 }
 
 /// One tile of the hexagonal pattern.
@@ -128,6 +130,9 @@ pub struct HexCell {
     /// Extra rotation of the design ink relative to the shape, in 30° steps.
     pub design_rotation: u8,
     pub invert: bool,
+    /// Reflection of the design in its local frame (`1` = mirror across the
+    /// design-local x axis), used by symmetric strategies.
+    pub mirror: u8,
     pub depth: usize,
     pub changed: bool,
     /// Non-zero for cells created by a decomposition; all children of one
@@ -153,6 +158,8 @@ impl HexCell {
             shape: self.shape,
             shape_rotation: self.shape_rotation,
             depth: self.depth,
+            invert: self.invert,
+            mirror: self.mirror,
         }
     }
 
@@ -194,6 +201,10 @@ pub struct HexChild {
 #[derive(Clone, Copy, Debug)]
 pub struct HexDecomposition {
     pub name: &'static str,
+    /// Whether the decomposition cuts parent edges at their midpoints (so the
+    /// parent's edge-midpoint ink must be supplied by child vertex ink). Such
+    /// decompositions flip child polarity relative to the parent.
+    pub invert_children: bool,
     pub children: &'static [HexChild],
 }
 
@@ -350,10 +361,12 @@ const TRIANGLE_TO_HEX_AND_TRIANGLES: &[HexChild] = &[
 pub const HEX_DECOMPOSITIONS: &[HexDecomposition] = &[
     HexDecomposition {
         name: "hex-to-diamonds",
+        invert_children: false,
         children: HEX_TO_DIAMONDS,
     },
     HexDecomposition {
         name: "hex-to-triangles",
+        invert_children: false,
         children: HEX_TO_TRIANGLES,
     },
 ];
@@ -361,10 +374,12 @@ pub const HEX_DECOMPOSITIONS: &[HexDecomposition] = &[
 pub const DIAMOND_DECOMPOSITIONS: &[HexDecomposition] = &[
     HexDecomposition {
         name: "diamond-to-triangles",
+        invert_children: false,
         children: DIAMOND_TO_TRIANGLES,
     },
     HexDecomposition {
         name: "diamond-to-hex-and-triangles",
+        invert_children: true,
         children: DIAMOND_TO_HEX_AND_TRIANGLES,
     },
 ];
@@ -372,10 +387,12 @@ pub const DIAMOND_DECOMPOSITIONS: &[HexDecomposition] = &[
 pub const TRIANGLE_DECOMPOSITIONS: &[HexDecomposition] = &[
     HexDecomposition {
         name: "triangle-to-four-triangles",
+        invert_children: true,
         children: TRIANGLE_TO_FOUR_TRIANGLES,
     },
     HexDecomposition {
         name: "triangle-to-hex-and-triangles",
+        invert_children: false,
         children: TRIANGLE_TO_HEX_AND_TRIANGLES,
     },
 ];
@@ -422,7 +439,12 @@ pub fn child_cells(
                 design: 0,
                 shape_rotation: (parent.shape_rotation + child.rotation) % 12,
                 design_rotation: 0,
-                invert: (parent.depth + 1) % 2 == 1,
+                mirror: 0,
+                invert: if decomp.invert_children {
+                    !parent.invert
+                } else {
+                    parent.invert
+                },
                 depth: parent.depth + 1,
                 changed: true,
                 group,
@@ -435,17 +457,62 @@ pub fn child_cells(
 
 /// The canonical shape polygon transformed into pattern pixel coordinates.
 pub fn shape_polygon(cell: &HexCell) -> Vec<Pt> {
-    shape_vertices(cell.shape)
+    shape_points_inset(
+        cell.shape,
+        cell.shape_rotation,
+        cell.cx,
+        cell.cy,
+        cell.rx,
+        cell.ry,
+        0.0,
+    )
+}
+
+/// Apothem (centre-to-edge distance) of a unit shape.
+pub fn shape_apothem(shape: HexShape) -> f64 {
+    match shape {
+        HexShape::Hex => SQRT3_2,
+        HexShape::Diamond => SQRT3_2 / 2.0,
+        HexShape::Triangle => 0.5,
+    }
+}
+
+/// Transform a shape's vertices into pattern pixels, optionally inset from
+/// every edge by `inset_px` output pixels. Because the three shapes are all
+/// tangential (every edge at the same distance from the centre), a uniform
+/// scale about the centre moves every edge inward by the requested amount.
+#[allow(clippy::too_many_arguments)]
+pub fn shape_points_inset(
+    shape: HexShape,
+    shape_rotation: u8,
+    cx: f64,
+    cy: f64,
+    rx: f64,
+    ry: f64,
+    inset_px: f64,
+) -> Vec<Pt> {
+    let radius_px = (rx + ry) / 2.0;
+    let scale = if inset_px > 0.0 && radius_px > 0.0 {
+        (1.0 - inset_px / (shape_apothem(shape) * radius_px)).max(0.05)
+    } else {
+        1.0
+    };
+    shape_vertices(shape)
         .iter()
         .map(|&p| {
-            let q = rotate30(p, cell.shape_rotation);
-            (cell.cx + q.0 * cell.rx, cell.cy + q.1 * cell.ry)
+            let q = rotate30((p.0 * scale, p.1 * scale), shape_rotation);
+            (cx + q.0 * rx, cy + q.1 * ry)
         })
         .collect()
 }
 
 /// Transform a normalized design point into pattern pixel coordinates.
 pub fn design_point(cell: &HexCell, p: Pt) -> Pt {
+    let p = if cell.mirror & 1 != 0 {
+        (p.0, -p.1)
+    } else {
+        p
+    };
     let q = rotate30(p, cell.ink_rotation());
     (cell.cx + q.0 * cell.rx, cell.cy + q.1 * cell.ry)
 }

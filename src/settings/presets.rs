@@ -33,6 +33,7 @@ pub struct Preset {
     pub tiling: Tiling,
     // Subdivision
     pub subdivision_strategy: String,
+    pub tri_mirror_radius: f64,
     pub probability: f64,
     pub tile_size: usize,
     pub passes: usize,
@@ -59,6 +60,7 @@ impl Default for Preset {
             follow_dux_theme: s.follow_dux_theme,
             tiling: s.tiling,
             subdivision_strategy: s.subdivision_strategy,
+            tri_mirror_radius: s.tri_mirror_radius,
             probability: s.probability,
             tile_size: s.tile_size,
             passes: s.passes,
@@ -85,6 +87,7 @@ impl Preset {
             follow_dux_theme: settings.follow_dux_theme,
             tiling: settings.tiling,
             subdivision_strategy: settings.subdivision_strategy.clone(),
+            tri_mirror_radius: settings.tri_mirror_radius,
             probability: settings.probability,
             tile_size: settings.tile_size,
             passes: settings.passes,
@@ -108,6 +111,7 @@ impl Preset {
         settings.follow_dux_theme = self.follow_dux_theme;
         settings.tiling = self.tiling;
         settings.subdivision_strategy = self.subdivision_strategy.clone();
+        settings.tri_mirror_radius = self.tri_mirror_radius;
         settings.probability = self.probability;
         settings.tile_size = self.tile_size;
         settings.passes = self.passes;
@@ -332,7 +336,8 @@ mod tests {
         source.bg = Some("#445566".into());
         source.follow_dux_theme = true;
         source.tiling = Tiling::HexagonalCarlsonSmith;
-        source.subdivision_strategy = "symmetric-in".into();
+        source.subdivision_strategy = "tri-mirror-radius".into();
+        source.tri_mirror_radius = 2.5;
         source.probability = 0.42;
         source.tile_size = 96;
         source.passes = 2;
@@ -352,11 +357,13 @@ mod tests {
             MappingSpec {
                 mapping: Mapping::Spin,
                 spin_rate: 0.1,
+                enabled: false,
                 ..MappingSpec::default()
             },
         ];
         // Advanced/GUI fields should NOT be captured.
         source.debug_tiles = true;
+        source.outline_hex_tiles = true;
         source.retry_callback_delay = 12.0;
         source.show_settings_on_bg_click = false;
         source.show_taskbar_icon = false;
@@ -382,7 +389,8 @@ mod tests {
         assert_eq!(target.bg.as_deref(), Some("#445566"));
         assert!(target.follow_dux_theme);
         assert_eq!(target.tiling, Tiling::HexagonalCarlsonSmith);
-        assert_eq!(target.subdivision_strategy, "symmetric-in");
+        assert_eq!(target.subdivision_strategy, "tri-mirror-radius");
+        assert_eq!(target.tri_mirror_radius, 2.5);
         assert_eq!(target.probability, 0.42);
         assert_eq!(target.tile_size, 96);
         assert_eq!(target.passes, 2);
@@ -394,9 +402,11 @@ mod tests {
         assert_eq!(target.mappings.len(), 2);
         assert_eq!(target.mappings[0].hyperbolic_scale, 2.0);
         assert_eq!(target.mappings[1].spin_rate, 0.1);
+        assert!(!target.mappings[1].enabled, "disabled mapping state must be part of a preset");
 
         // Non-preset fields are untouched.
         assert!(!target.debug_tiles);
+        assert!(!target.outline_hex_tiles);
         assert_eq!(target.retry_callback_delay, 30.0);
         assert!(target.show_settings_on_bg_click);
         assert!(target.show_taskbar_icon);
@@ -459,6 +469,7 @@ mod tests {
         let preset: Preset = toml::from_str("theme = \"gruvbox-dark\"\n").unwrap();
         assert_eq!(preset.theme.as_deref(), Some("gruvbox-dark"));
         assert_eq!(preset.tiling, Tiling::CarlsonSmith);
+        assert_eq!(preset.tri_mirror_radius, 4.0);
         assert_eq!(preset.tile_size, 180);
         assert_eq!(preset.probability, 0.9);
         assert_eq!(preset.mappings, vec![MappingSpec::default()]);

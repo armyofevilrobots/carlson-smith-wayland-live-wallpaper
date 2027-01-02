@@ -71,7 +71,7 @@ pub use config::{
     Config, Mapping, MappingChain, MappingSpec, SubdivisionStrategy, Tiling, DEFAULT_BG,
     DEFAULT_FG, MAX_MAPPINGS,
 };
-pub use hex::{HexCell, HexPattern, HexShape};
+pub use hex::{cell_decorations, CircleDecoration, HexCell, HexPattern, HexShape};
 pub use tiles::HexTileInstance;
 pub use media::{
     motif_atlas, render_mosaic, render_with, sheet, tile_shm, MosaicTile, MotifAtlas,

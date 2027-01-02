@@ -273,6 +273,7 @@ pub fn hex_motif_atlas(base: usize) -> HexMotifAtlas {
                 design: 0,
                 shape_rotation: 0,
                 design_rotation: 0,
+                mirror: 0,
                 invert: inv,
                 depth: usize::from(inv),
                 changed: false,
@@ -301,7 +302,6 @@ pub fn hex_motif_atlas(base: usize) -> HexMotifAtlas {
                 0.0,
                 0.0,
                 0xFFFF_FFFF,
-                0xFF00_0000,
                 clip,
             );
         }
@@ -346,6 +346,7 @@ pub fn hex_tile_shm(
         design: design as u8,
         shape_rotation,
         design_rotation,
+        mirror: 0,
         invert,
         depth: usize::from(invert),
         changed: false,
@@ -362,6 +363,6 @@ pub fn hex_tile_shm(
         x1: cw,
         y1: ch,
     };
-    crate::hex::draw::draw_cell(&mut buf, w, h, &cell, 0.0, 0.0, fg, bg, clip);
+    crate::hex::draw::draw_cell(&mut buf, w, h, &cell, 0.0, 0.0, fg, clip);
     (w, h, downsample_full_buf(&buf, w, h))
 }

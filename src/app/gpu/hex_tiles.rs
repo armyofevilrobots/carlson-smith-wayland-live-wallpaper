@@ -6,6 +6,7 @@ use super::mips::{create_mip_views, generate_mips, make_mip_bind_groups};
 use super::tiles::{rgb_components, AtlasResources, TileParams};
 use super::GpuRenderer;
 use crate::settings::Config;
+use crate::truchet::hex::geometry::shape_points_inset;
 use crate::truchet::hex::motifs::atlas_cell;
 use crate::truchet::media::hex_motif_atlas;
 use crate::truchet::Pattern;
@@ -159,11 +160,59 @@ pub(super) fn hex_tile_instance_data(pattern: &Pattern) -> Vec<[f32; 8]> {
                 t.cy,
                 t.rx,
                 t.ry,
-                t.shape.as_u8() as f32,
-                t.shape_rotation as f32,
                 atlas_cell(t.shape, t.design, t.invert) as f32,
                 ((t.shape_rotation + t.design_rotation) % 12) as f32,
+                t.mirror as f32,
+                0.0,
             ]
         })
         .collect()
+}
+
+/// Initial capacity (in outline segments) of a surface's hex outline buffer.
+pub(super) const OUTLINE_DEFAULT_CAPACITY: usize = 1024;
+
+/// Build the outline segments of every hexagonal tile's notional boundary.
+/// Each segment is `[x0, y0, x1, y1, r, g, b, a]` in source-texture texels
+/// (pattern pixels × `SUPERSAMPLE`), including wrapped torus copies. The
+/// outline is inset by one output pixel and coloured blue for inverted cells
+/// and red for non-inverted cells. Only the shape boundary is emitted, never
+/// the overhanging parts of the motif.
+pub(super) fn hex_outline_segments(pattern: &Pattern) -> Vec<[f32; 8]> {
+    let ss = crate::truchet::SUPERSAMPLE as f64;
+    let mut out = Vec::new();
+    for t in pattern.hex_tile_instances() {
+        let pts: Vec<(f64, f64)> = shape_points_inset(
+            t.shape,
+            t.shape_rotation,
+            t.cx as f64,
+            t.cy as f64,
+            t.rx as f64,
+            t.ry as f64,
+            1.0,
+        )
+        .into_iter()
+        .map(|(x, y)| (x * ss, y * ss))
+        .collect();
+        let color: [f32; 4] = if t.invert {
+            [0.0, 0.0, 1.0, 1.0]
+        } else {
+            [1.0, 0.0, 0.0, 1.0]
+        };
+        for i in 0..pts.len() {
+            let a = pts[i];
+            let b = pts[(i + 1) % pts.len()];
+            out.push([
+                a.0 as f32,
+                a.1 as f32,
+                b.0 as f32,
+                b.1 as f32,
+                color[0],
+                color[1],
+                color[2],
+                color[3],
+            ]);
+        }
+    }
+    out
 }

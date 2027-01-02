@@ -40,6 +40,29 @@ pub(super) fn make_border_bind_group(
         })
 }
 
+pub(super) fn make_outline_bind_group(
+    renderer: &GpuRenderer,
+    params_buffer: &wgpu::Buffer,
+    segment_buffer: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    renderer
+        .device
+        .create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("truchet hex outlines"),
+            layout: &renderer.outline_bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: params_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: segment_buffer.as_entire_binding(),
+                },
+            ],
+        })
+}
+
 /// Encode and submit the debug-border pass into `target`.
 pub(super) fn render_border_pass(
     renderer: &GpuRenderer,

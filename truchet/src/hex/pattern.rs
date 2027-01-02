@@ -2,15 +2,21 @@
 //! mixed-shape decomposition, animation, dirty-rect repainting and the
 //! periodic torus source.
 
+use std::collections::HashMap;
 use std::time::Instant;
 
-use crate::config::{subdivision_factor, Config};
-use crate::hex::draw::{draw_cell, draw_rect_border};
+use crate::config::{clamp_tri_mirror_radius, subdivision_factor, Config, SubdivisionStrategy};
+use crate::hex::decorations::DecorationSet;
+use crate::hex::draw::{draw_design, draw_polygon_border, draw_rect_border};
 use crate::hex::geometry::{
-    child_cells, decomposition_fits, decompositions, HexCell, HexShape, OVERFLOW_SCALE,
+    child_cells, decomposition_fits, decompositions, shape_points_inset, shape_polygon, HexCell,
+    HexShape, OVERFLOW_SCALE,
 };
 use crate::hex::layout::{random_design_rotation, HexLayout};
 use crate::hex::motifs::family_count;
+use crate::hex::symmetry::{
+    forward_angle, inverse_angle, mirror_bit, TriMirrorSymmetry,
+};
 use crate::raster::{
     copy_shm_region, downsample_rect_from, rgba_from_u32, shm_from_u32, Clip, Rect,
 };
@@ -77,6 +83,8 @@ pub struct HexPattern {
     torus_dirty: Vec<Rect>,
     maintain_buffer: bool,
     next_group: u64,
+    /// Present only for the `tri-mirror` subdivision strategy.
+    symmetry: Option<TriMirrorSymmetry>,
 }
 
 impl HexPattern {
@@ -96,63 +104,307 @@ impl HexPattern {
 
     fn new_seeded(w: usize, h: usize, cfg: Config, mut rng: Rng, maintain_buffer: bool) -> Self {
         let base = cfg.base.max(1);
-        let layout = HexLayout::new(w, h, base);
+        let is_tri_mirror = cfg.tiling.is_hexagonal()
+            && matches!(
+                cfg.subdivision_strategy,
+                SubdivisionStrategy::TriMirror | SubdivisionStrategy::TriMirrorRadius
+            );
+        let layout = if is_tri_mirror {
+            HexLayout::new_centred(w, h, base)
+        } else {
+            HexLayout::new(w, h, base)
+        };
         let grid = layout.grid;
-        let view = (0usize, 0usize);
+        let view = if is_tri_mirror {
+            layout.centred_view(w, h)
+        } else {
+            (0usize, 0usize)
+        };
+        let symmetry = if is_tri_mirror {
+            let (ox, oy) = layout.centred_origin();
+            Some(TriMirrorSymmetry {
+                center: (ox, oy),
+                radius: w as f64 / 2.0,
+            })
+        } else {
+            None
+        };
         let mut decks = [
             DesignDeck::new(family_count(HexShape::Hex) as u8),
             DesignDeck::new(family_count(HexShape::Diamond) as u8),
             DesignDeck::new(family_count(HexShape::Triangle) as u8),
         ];
         let mut cells = layout.top_level_cells();
-        for cell in &mut cells {
-            assign_design(cell, &mut decks, &mut rng);
+        match &symmetry {
+            Some(sym) => assign_designs_symmetric(&mut cells, &mut decks, &mut rng, sym, grid),
+            None => {
+                for cell in &mut cells {
+                    assign_design(cell, &mut decks, &mut rng);
+                }
+            }
         }
 
         let passes = cfg.passes.min(6);
         let cfg = Config { passes, ..cfg };
         let mut next_group: u64 = 1;
+        let mut decos = DecorationSet::new(grid);
+        for cell in &cells {
+            decos.add_cell(cell);
+        }
         for round in 0..passes {
             let mut next = Vec::with_capacity(cells.len());
-            for cell in cells {
-                if cell.depth != round {
-                    next.push(cell);
-                    continue;
+            if let Some(sym) = symmetry {
+                // Group this round's cells into symmetry orbits under the
+                // TriMirror hexagon. Every cell in an orbit makes the same
+                // decomposition decision and gets a transformed motif.
+                let mut orbit_indices: Vec<Vec<usize>> = Vec::new();
+                let mut orbit_map: HashMap<(i64, i64, u8, usize), usize> = HashMap::new();
+                for (i, cell) in cells.iter().enumerate() {
+                    if cell.depth != round {
+                        continue;
+                    }
+                    let key = orbit_key(cell, &sym, grid);
+                    let idx = *orbit_map.entry(key).or_insert_with(|| {
+                        orbit_indices.push(Vec::new());
+                        orbit_indices.len() - 1
+                    });
+                    orbit_indices[idx].push(i);
                 }
-                let factor = subdivision_factor(
-                    cfg.subdivision_strategy,
-                    cell.cx,
-                    cell.cy,
-                    grid.0 as f64,
-                    w as f64,
-                    h as f64,
-                );
-                let p = (cfg.probability * factor).clamp(0.0, 1.0);
-                if rng.next_f64() >= p {
-                    next.push(cell);
-                    continue;
+                for cell in &cells {
+                    if cell.depth != round {
+                        next.push(*cell);
+                    }
                 }
-                let options = decompositions(cell.shape);
-                let fitting: Vec<&crate::hex::geometry::HexDecomposition> = options
-                    .iter()
-                    .filter(|d| decomposition_fits(&cell, d))
-                    .collect();
-                if fitting.is_empty() {
-                    next.push(cell);
-                    continue;
+                for members in orbit_indices {
+                    let first = cells[members[0]];
+                    // The plain tri-mirror strategy is masked to its central
+                    // hexagon. tri-mirror-radius decomposes all tiles first and
+                    // then adds extra decompositions in radial rings.
+                    if cfg.subdivision_strategy == SubdivisionStrategy::TriMirror
+                        && !sym.contains((first.cx, first.cy))
+                    {
+                        for &i in &members {
+                            next.push(cells[i]);
+                        }
+                        continue;
+                    }
+                    let factor = subdivision_factor(
+                        cfg.subdivision_strategy,
+                        first.cx,
+                        first.cy,
+                        grid.0 as f64,
+                        w as f64,
+                        h as f64,
+                    );
+                    let p = if cfg.subdivision_strategy == SubdivisionStrategy::TriMirrorRadius {
+                        // "All tiles will be decomposed subdivision_passes times".
+                        1.0
+                    } else {
+                        (cfg.probability * factor).clamp(0.0, 1.0)
+                    };
+                    if rng.next_f64() >= p {
+                        for &i in &members {
+                            next.push(cells[i]);
+                        }
+                        continue;
+                    }
+                    let options = decompositions(first.shape);
+                    let fitting: Vec<&crate::hex::geometry::HexDecomposition> = options
+                        .iter()
+                        .filter(|d| decomposition_fits(&first, d))
+                        .collect();
+                    if fitting.is_empty() {
+                        for &i in &members {
+                            next.push(cells[i]);
+                        }
+                        continue;
+                    }
+                    for &i in &members {
+                        decos.remove_cell(&cells[i]);
+                    }
+                    let mut allowed: Vec<&crate::hex::geometry::HexDecomposition> = Vec::new();
+                    for d in fitting {
+                        let mut trials = Vec::new();
+                        for &i in &members {
+                            trials.extend(child_cells(&cells[i], d, 0));
+                        }
+                        if !decos.conflicts_with_cells(&trials) {
+                            allowed.push(d);
+                        }
+                    }
+                    if allowed.is_empty() {
+                        for &i in &members {
+                            decos.add_cell(&cells[i]);
+                            next.push(cells[i]);
+                        }
+                        continue;
+                    }
+                    let chosen = allowed[(rng.next_u64() as usize) % allowed.len()];
+                    let mut all_children = Vec::new();
+                    for &i in &members {
+                        let group = next_group;
+                        next_group += 1;
+                        let mut children = child_cells(&cells[i], chosen, group);
+                        for child in &mut children {
+                            child.changed = false;
+                        }
+                        all_children.extend(children);
+                    }
+                    assign_designs_symmetric(&mut all_children, &mut decks, &mut rng, &sym, grid);
+                    for child in &all_children {
+                        decos.add_cell(child);
+                    }
+                    next.extend(all_children);
                 }
-                let chosen = fitting[(rng.next_u64() as usize) % fitting.len()];
-                let group = next_group;
-                next_group += 1;
-                let mut children = child_cells(&cell, chosen, group);
-                for child in &mut children {
-                    child.changed = false;
-                    child.invert = child.depth % 2 == 1;
-                    assign_design(child, &mut decks, &mut rng);
+            } else {
+                for cell in cells {
+                    if cell.depth != round {
+                        next.push(cell);
+                        continue;
+                    }
+                    let factor = subdivision_factor(
+                        cfg.subdivision_strategy,
+                        cell.cx,
+                        cell.cy,
+                        grid.0 as f64,
+                        w as f64,
+                        h as f64,
+                    );
+                    let p = (cfg.probability * factor).clamp(0.0, 1.0);
+                    if rng.next_f64() >= p {
+                        next.push(cell);
+                        continue;
+                    }
+                    let options = decompositions(cell.shape);
+                    let fitting: Vec<&crate::hex::geometry::HexDecomposition> = options
+                        .iter()
+                        .filter(|d| decomposition_fits(&cell, d))
+                        .collect();
+                    if fitting.is_empty() {
+                        next.push(cell);
+                        continue;
+                    }
+
+                    // Temporarily remove this cell's round decorations, then only
+                    // keep decompositions whose new decorations agree in diameter
+                    // wherever they land on an existing circle.
+                    decos.remove_cell(&cell);
+                    let mut allowed: Vec<&crate::hex::geometry::HexDecomposition> = Vec::new();
+                    for d in fitting {
+                        let trial = child_cells(&cell, d, 0);
+                        if !decos.conflicts_with_cells(&trial) {
+                            allowed.push(d);
+                        }
+                    }
+                    if allowed.is_empty() {
+                        decos.add_cell(&cell);
+                        next.push(cell);
+                        continue;
+                    }
+                    let chosen = allowed[(rng.next_u64() as usize) % allowed.len()];
+                    let group = next_group;
+                    next_group += 1;
+                    let mut children = child_cells(&cell, chosen, group);
+                    for child in &mut children {
+                        child.changed = false;
+                        assign_design(child, &mut decks, &mut rng);
+                    }
+                    for child in &children {
+                        decos.add_cell(child);
+                    }
+                    next.extend(children);
                 }
-                next.extend(children);
             }
             cells = next;
+        }
+
+        // TriMirrorRadius: after the base passes, iterate the current tiles and
+        // add one more decomposition level per ring of
+        // `tri_mirror_radius * tile_size`: a tile whose corners are all
+        // outside `k` rings is decomposed once for ring k. Growth stops when a
+        // tile is no longer fully outside the next ring or cannot be decomposed
+        // further.
+        if cfg.subdivision_strategy == SubdivisionStrategy::TriMirrorRadius {
+            let sym = symmetry.expect("TriMirrorRadius always has a symmetry");
+            let step = clamp_tri_mirror_radius(cfg.tri_mirror_radius) * cfg.base as f64;
+            for ring in 1..=256usize {
+                let threshold = step * ring as f64;
+                let orbits = cell_orbits_of(&cells, &sym, grid);
+                let mut next: Vec<HexCell> = Vec::with_capacity(cells.len());
+                let mut any = false;
+                for members in orbits {
+                    let mut all_outside = true;
+                    for &i in &members {
+                        let poly = shape_polygon(&cells[i]);
+                        if poly
+                            .iter()
+                            .any(|&pt| torus_distance(pt, sym.center, grid) <= threshold + 1e-9)
+                        {
+                            all_outside = false;
+                            break;
+                        }
+                    }
+                    if !all_outside {
+                        for &i in &members {
+                            next.push(cells[i]);
+                        }
+                        continue;
+                    }
+                    let first = cells[members[0]];
+                    let options = decompositions(first.shape);
+                    let fitting: Vec<&crate::hex::geometry::HexDecomposition> = options
+                        .iter()
+                        .filter(|d| decomposition_fits(&first, d))
+                        .collect();
+                    if fitting.is_empty() {
+                        for &i in &members {
+                            next.push(cells[i]);
+                        }
+                        continue;
+                    }
+                    for &i in &members {
+                        decos.remove_cell(&cells[i]);
+                    }
+                    let mut allowed: Vec<&crate::hex::geometry::HexDecomposition> = Vec::new();
+                    for d in fitting {
+                        let mut trials = Vec::new();
+                        for &i in &members {
+                            trials.extend(child_cells(&cells[i], d, 0));
+                        }
+                        if !decos.conflicts_with_cells(&trials) {
+                            allowed.push(d);
+                        }
+                    }
+                    if allowed.is_empty() {
+                        for &i in &members {
+                            decos.add_cell(&cells[i]);
+                            next.push(cells[i]);
+                        }
+                        continue;
+                    }
+                    let chosen = allowed[(rng.next_u64() as usize) % allowed.len()];
+                    let mut all_children = Vec::new();
+                    for &i in &members {
+                        let group = next_group;
+                        next_group += 1;
+                        let mut children = child_cells(&cells[i], chosen, group);
+                        for child in &mut children {
+                            child.changed = false;
+                        }
+                        all_children.extend(children);
+                    }
+                    assign_designs_symmetric(&mut all_children, &mut decks, &mut rng, &sym, grid);
+                    for child in &all_children {
+                        decos.add_cell(child);
+                    }
+                    next.extend(all_children);
+                    any = true;
+                }
+                cells = next;
+                if !any {
+                    break;
+                }
+            }
         }
 
         cells.sort_by_key(|c| c.depth);
@@ -180,6 +432,7 @@ impl HexPattern {
             torus_dirty: Vec::new(),
             maintain_buffer,
             next_group,
+            symmetry,
         };
         if maintain_buffer {
             let mut buf = std::mem::take(&mut app.buf);
@@ -397,6 +650,7 @@ impl HexPattern {
                         design: c.design,
                         shape_rotation: c.shape_rotation,
                         design_rotation: c.design_rotation,
+                        mirror: c.mirror,
                         invert: c.invert,
                         depth: c.depth,
                     });
@@ -487,13 +741,26 @@ impl HexPattern {
 
     /// Rotate `n` random tiles' designs by 60° and return the dirty rects.
     pub fn rotate(&mut self, n: usize) -> Vec<Rect> {
+        if self.symmetry.is_some() {
+            return self.rotate_tri_mirror(n);
+        }
         if n == 0 || self.cells.is_empty() {
             return Vec::new();
         }
         let mut rects = Vec::with_capacity(n);
         for _ in 0..n {
             let idx = (self.rng.next_u64() as usize) % self.cells.len();
-            self.cells[idx].design_rotation = (self.cells[idx].design_rotation + 2) % 12;
+            // Step through the shape's valid design rotations only: 60° for
+            // hexagons, 180° for diamonds and 120° for triangles. The inverse
+            // base is aligned to the shape's vertices, so an arbitrary 60°
+            // step on a diamond or triangle would rotate its complement base
+            // out of alignment and make inverted tiles look wrong.
+            let step = match self.cells[idx].shape {
+                HexShape::Hex => 2,
+                HexShape::Diamond => 6,
+                HexShape::Triangle => 4,
+            };
+            self.cells[idx].design_rotation = (self.cells[idx].design_rotation + step) % 12;
             self.cells[idx].changed = true;
             let cell = self.cells[idx];
             rects.extend(self.repaint_cell(&cell));
@@ -504,6 +771,9 @@ impl HexPattern {
     /// Replace `count` random tiles with a random different design family of
     /// the same shape (and a random allowed design rotation).
     pub fn mutate(&mut self, count: usize) -> Vec<Rect> {
+        if self.symmetry.is_some() {
+            return self.mutate_tri_mirror(count);
+        }
         if count == 0 || self.cells.is_empty() {
             return Vec::new();
         }
@@ -530,16 +800,22 @@ impl HexPattern {
         let shape = cell.shape;
         cell.design = self.decks[shape as usize].next(&mut self.rng);
         cell.design_rotation = random_design_rotation(shape, cell.design, &mut self.rng);
-        cell.invert = cell.depth % 2 == 1;
     }
 
     /// Subdivide or join `n` random cells.
     pub fn resorb(&mut self, n: usize) -> Vec<Rect> {
+        if self.symmetry.is_some() {
+            return self.resorb_tri_mirror(n);
+        }
         if n == 0 || self.cells.is_empty() {
             return Vec::new();
         }
         let mut rects = Vec::new();
         let max_depth = self.cfg.passes.min(6);
+        let mut decos = DecorationSet::new(self.grid);
+        for cell in &self.cells {
+            decos.add_cell(cell);
+        }
         for _ in 0..n {
             if self.cells.is_empty() {
                 break;
@@ -558,7 +834,8 @@ impl HexPattern {
             let roll = self.rng.next_f64();
 
             if roll < p {
-                // Subdivide, if under the depth limit and a decomposition fits.
+                // Subdivide, if under the depth limit and a decomposition fits
+                // without putting circles of different diameters at one point.
                 if cell.depth >= max_depth {
                     continue;
                 }
@@ -570,7 +847,19 @@ impl HexPattern {
                 if fitting.is_empty() {
                     continue;
                 }
-                let chosen = fitting[(self.rng.next_u64() as usize) % fitting.len()];
+                decos.remove_cell(&cell);
+                let mut allowed: Vec<&crate::hex::geometry::HexDecomposition> = Vec::new();
+                for d in fitting {
+                    let trial = child_cells(&cell, d, 0);
+                    if !decos.conflicts_with_cells(&trial) {
+                        allowed.push(d);
+                    }
+                }
+                if allowed.is_empty() {
+                    decos.add_cell(&cell);
+                    continue;
+                }
+                let chosen = allowed[(self.rng.next_u64() as usize) % allowed.len()];
                 let group = self.next_group;
                 self.next_group += 1;
                 let mut children = child_cells(&cell, chosen, group);
@@ -580,6 +869,9 @@ impl HexPattern {
                 }
                 self.cells.swap_remove(idx);
                 let parent_rects = self.cell_dirty_rects(&cell);
+                for child in &children {
+                    decos.add_cell(child);
+                }
                 self.cells.extend(children);
                 self.cells.sort_by_key(|c| c.depth);
                 for r in parent_rects {
@@ -616,10 +908,8 @@ impl HexPattern {
                 if members.len() != cell.group_size as usize {
                     continue;
                 }
-                let old_rects: Vec<Rect> = members
-                    .iter()
-                    .flat_map(|&i| self.cell_dirty_rects(&self.cells[i]))
-                    .collect();
+                let member_cells: Vec<HexCell> =
+                    members.iter().map(|&i| self.cells[i]).collect();
                 let mut new_parent = HexCell {
                     cx: parent.cx,
                     cy: parent.cy,
@@ -629,7 +919,8 @@ impl HexPattern {
                     design: 0,
                     shape_rotation: parent.shape_rotation,
                     design_rotation: 0,
-                    invert: parent.depth % 2 == 1,
+                    mirror: parent.mirror,
+                    invert: parent.invert,
                     depth: parent.depth,
                     changed: true,
                     group: 0,
@@ -637,6 +928,20 @@ impl HexPattern {
                     group_size: 0,
                 };
                 self.make_design_for(&mut new_parent);
+                for mc in &member_cells {
+                    decos.remove_cell(mc);
+                }
+                if decos.conflicts_with_cell(&new_parent) {
+                    for mc in &member_cells {
+                        decos.add_cell(mc);
+                    }
+                    continue;
+                }
+                decos.add_cell(&new_parent);
+                let old_rects: Vec<Rect> = member_cells
+                    .iter()
+                    .flat_map(|mc| self.cell_dirty_rects(mc))
+                    .collect();
                 let mut sorted = members.clone();
                 sorted.sort_unstable();
                 for &i in sorted.iter().rev() {
@@ -669,6 +974,274 @@ impl HexPattern {
                         w: self.w,
                         h: self.h,
                     });
+                }
+            }
+        }
+        self.warped_dirty(rects)
+    }
+
+    fn rotate_tri_mirror(&mut self, n: usize) -> Vec<Rect> {
+        if n == 0 || self.cells.is_empty() {
+            return Vec::new();
+        }
+        let sym = self.symmetry.unwrap();
+        let orbits = cell_orbits_of(&self.cells, &sym, self.grid);
+        let mut rects = Vec::with_capacity(n);
+        for _ in 0..n {
+            let oi = (self.rng.next_u64() as usize) % orbits.len();
+            let members = &orbits[oi];
+            let first = self.cells[members[0]];
+            let (_, g0) = sym.fold_periodic((first.cx, first.cy), self.grid);
+            let source_ink = inverse_angle(first.ink_rotation(), g0);
+            let step = rotation_step(first.shape);
+            let new_source_ink = (source_ink + step) % 12;
+            for &i in members {
+                let (_, g) = sym.fold_periodic((self.cells[i].cx, self.cells[i].cy), self.grid);
+                let target_ink = forward_angle(new_source_ink, g);
+                self.cells[i].design_rotation =
+                    (target_ink + 12 - self.cells[i].shape_rotation % 12) % 12;
+                self.cells[i].mirror = mirror_bit(g);
+                self.cells[i].changed = true;
+            }
+            for &i in members {
+                let cell = self.cells[i];
+                rects.extend(self.repaint_cell(&cell));
+            }
+        }
+        self.warped_dirty(rects)
+    }
+
+    fn mutate_tri_mirror(&mut self, count: usize) -> Vec<Rect> {
+        if count == 0 || self.cells.is_empty() {
+            return Vec::new();
+        }
+        let sym = self.symmetry.unwrap();
+        let orbits = cell_orbits_of(&self.cells, &sym, self.grid);
+        let mut rects = Vec::with_capacity(count);
+        for _ in 0..count {
+            let oi = (self.rng.next_u64() as usize) % orbits.len();
+            let members = &orbits[oi];
+            let first = self.cells[members[0]];
+            let shape = first.shape;
+            let current = first.design;
+            let next = self.decks[shape as usize].random_other(&mut self.rng, current);
+            if next == current {
+                continue;
+            }
+            let (_, g0) = sym.fold_periodic((first.cx, first.cy), self.grid);
+            let source_shape = inverse_angle(first.shape_rotation, g0);
+            let dr = random_design_rotation(shape, next, &mut self.rng);
+            let source_ink = (source_shape + dr) % 12;
+            for &i in members {
+                let (_, g) = sym.fold_periodic((self.cells[i].cx, self.cells[i].cy), self.grid);
+                let target_ink = forward_angle(source_ink, g);
+                self.cells[i].design = next;
+                self.cells[i].design_rotation =
+                    (target_ink + 12 - self.cells[i].shape_rotation % 12) % 12;
+                self.cells[i].mirror = mirror_bit(g);
+                self.cells[i].changed = true;
+            }
+            for &i in members {
+                let cell = self.cells[i];
+                rects.extend(self.repaint_cell(&cell));
+            }
+        }
+        self.warped_dirty(rects)
+    }
+
+    fn resorb_tri_mirror(&mut self, n: usize) -> Vec<Rect> {
+        if n == 0 || self.cells.is_empty() {
+            return Vec::new();
+        }
+        let sym = self.symmetry.unwrap();
+        let mut rects = Vec::new();
+        let max_depth = self.cfg.passes.min(6);
+        let full_torus = Rect {
+            x: 0,
+            y: 0,
+            w: self.grid.0,
+            h: self.grid.1,
+        };
+        let full_screen = Rect {
+            x: 0,
+            y: 0,
+            w: self.w,
+            h: self.h,
+        };
+        let mut decos = DecorationSet::new(self.grid);
+        for cell in &self.cells {
+            decos.add_cell(cell);
+        }
+        for _ in 0..n {
+            if self.cells.is_empty() {
+                break;
+            }
+            let orbits = cell_orbits_of(&self.cells, &sym, self.grid);
+            let oi = (self.rng.next_u64() as usize) % orbits.len();
+            let members = orbits[oi].clone();
+            let first = self.cells[members[0]];
+            let p = if sym.contains((first.cx, first.cy)) {
+                self.cfg.probability.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let roll = self.rng.next_f64();
+            if roll < p {
+                // Subdivide every parent in the orbit with the same rule.
+                if first.depth >= max_depth {
+                    continue;
+                }
+                let options = decompositions(first.shape);
+                let fitting: Vec<&crate::hex::geometry::HexDecomposition> = options
+                    .iter()
+                    .filter(|d| decomposition_fits(&first, d))
+                    .collect();
+                if fitting.is_empty() {
+                    continue;
+                }
+                for &i in &members {
+                    decos.remove_cell(&self.cells[i]);
+                }
+                let mut allowed: Vec<&crate::hex::geometry::HexDecomposition> = Vec::new();
+                for d in fitting {
+                    let mut trials = Vec::new();
+                    for &i in &members {
+                        trials.extend(child_cells(&self.cells[i], d, 0));
+                    }
+                    if !decos.conflicts_with_cells(&trials) {
+                        allowed.push(d);
+                    }
+                }
+                if allowed.is_empty() {
+                    for &i in &members {
+                        decos.add_cell(&self.cells[i]);
+                    }
+                    continue;
+                }
+                let chosen = allowed[(self.rng.next_u64() as usize) % allowed.len()];
+                let mut all_children = Vec::new();
+                for &i in &members {
+                    let group = self.next_group;
+                    self.next_group += 1;
+                    let mut children = child_cells(&self.cells[i], chosen, group);
+                    for child in &mut children {
+                        child.changed = true;
+                    }
+                    all_children.extend(children);
+                }
+                assign_designs_symmetric(
+                    &mut all_children,
+                    &mut self.decks,
+                    &mut self.rng,
+                    &sym,
+                    self.grid,
+                );
+                for child in &all_children {
+                    decos.add_cell(child);
+                }
+                let mut sorted = members.clone();
+                sorted.sort_unstable();
+                for &i in sorted.iter().rev() {
+                    self.cells.remove(i);
+                }
+                self.cells.extend(all_children);
+                self.cells.sort_by_key(|c| c.depth);
+                self.torus_dirty.push(full_torus);
+                if self.maintain_buffer {
+                    self.repaint_pattern(full_torus);
+                    rects.push(full_screen);
+                }
+            } else {
+                // Join every sibling group touched by this orbit.
+                if first.depth == 0 {
+                    continue;
+                }
+                let mut groups: Vec<u64> = Vec::new();
+                let mut all_group_indices: Vec<usize> = Vec::new();
+                let mut new_parents: Vec<HexCell> = Vec::new();
+                let mut ok = true;
+                for &i in &members {
+                    let g = self.cells[i].group;
+                    if g == 0 || groups.contains(&g) {
+                        if g == 0 {
+                            ok = false;
+                            break;
+                        }
+                        continue;
+                    }
+                    groups.push(g);
+                    let depth = self.cells[i].depth;
+                    let idxs: Vec<usize> = self
+                        .cells
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, c)| c.group == g && c.depth == depth)
+                        .map(|(j, _)| j)
+                        .collect();
+                    if idxs.len() != self.cells[idxs[0]].group_size as usize {
+                        ok = false;
+                        break;
+                    }
+                    let parent = match self.cells[idxs[0]].parent {
+                        Some(p) => p,
+                        None => {
+                            ok = false;
+                            break;
+                        }
+                    };
+                    let np = HexCell {
+                        cx: parent.cx,
+                        cy: parent.cy,
+                        rx: parent.rx,
+                        ry: parent.ry,
+                        shape: parent.shape,
+                        design: 0,
+                        shape_rotation: parent.shape_rotation,
+                        design_rotation: 0,
+                        mirror: parent.mirror,
+                        invert: parent.invert,
+                        depth: parent.depth,
+                        changed: true,
+                        group: 0,
+                        parent: None,
+                        group_size: 0,
+                    };
+                    new_parents.push(np);
+                    all_group_indices.extend(idxs);
+                }
+                if !ok || groups.is_empty() {
+                    continue;
+                }
+                all_group_indices.sort_unstable();
+                all_group_indices.dedup();
+                for &i in &all_group_indices {
+                    decos.remove_cell(&self.cells[i]);
+                }
+                if decos.conflicts_with_cells(&new_parents) {
+                    for &i in &all_group_indices {
+                        decos.add_cell(&self.cells[i]);
+                    }
+                    continue;
+                }
+                assign_designs_symmetric(
+                    &mut new_parents,
+                    &mut self.decks,
+                    &mut self.rng,
+                    &sym,
+                    self.grid,
+                );
+                for parent in &new_parents {
+                    decos.add_cell(parent);
+                }
+                for &i in all_group_indices.iter().rev() {
+                    self.cells.remove(i);
+                }
+                self.cells.extend(new_parents);
+                self.cells.sort_by_key(|c| c.depth);
+                self.torus_dirty.push(full_torus);
+                if self.maintain_buffer {
+                    self.repaint_pattern(full_torus);
+                    rects.push(full_screen);
                 }
             }
         }
@@ -713,18 +1286,14 @@ impl HexPattern {
             let (x0, y0, x1, y1) = cell.bounds();
             for dx in [-gw, 0.0, gw] {
                 for dy in [-gh, 0.0, gh] {
-                    let bx0 = x0 + dx;
-                    let by0 = y0 + dy;
-                    let bx1 = x1 + dx;
-                    let by1 = y1 + dy;
-                    if bx1 <= rect.x as f64
-                        || bx0 >= (rect.x + rect.w) as f64
-                        || by1 <= rect.y as f64
-                        || by0 >= (rect.y + rect.h) as f64
+                    if x1 + dx <= rect.x as f64
+                        || x0 + dx >= (rect.x + rect.w) as f64
+                        || y1 + dy <= rect.y as f64
+                        || y0 + dy >= (rect.y + rect.h) as f64
                     {
                         continue;
                     }
-                    draw_cell(
+                    draw_design(
                         out,
                         rect.w,
                         rect.h,
@@ -732,9 +1301,46 @@ impl HexPattern {
                         dx - rect.x as f64,
                         dy - rect.y as f64,
                         cfg.fg,
-                        cfg.bg,
                         clip,
                     );
+                }
+            }
+        }
+        if cfg.outline_hex_tiles {
+            for cell in &self.cells {
+                // Inset the outline by one output pixel so it sits just inside
+                // the notional cell boundary; inverted cells are blue.
+                let poly = shape_points_inset(
+                    cell.shape,
+                    cell.shape_rotation,
+                    cell.cx,
+                    cell.cy,
+                    cell.rx,
+                    cell.ry,
+                    1.0,
+                );
+                let color = if cell.invert { 0xFF0000FF } else { 0xFFFF0000 };
+                let (x0, y0, x1, y1) = cell.bounds();
+                for dx in [-gw, 0.0, gw] {
+                    for dy in [-gh, 0.0, gh] {
+                        if x1 + dx <= rect.x as f64
+                            || x0 + dx >= (rect.x + rect.w) as f64
+                            || y1 + dy <= rect.y as f64
+                            || y0 + dy >= (rect.y + rect.h) as f64
+                        {
+                            continue;
+                        }
+                        draw_polygon_border(
+                            out,
+                            rect.w,
+                            rect.h,
+                            &poly,
+                            dx - rect.x as f64,
+                            dy - rect.y as f64,
+                            color,
+                            clip,
+                        );
+                    }
                 }
             }
         }
@@ -788,6 +1394,7 @@ impl HexPattern {
             y1,
         };
         let (gwf, ghf) = (gw as f64, gh as f64);
+        let fg = self.cfg.fg;
         for cell in &self.cells {
             let (bx0, by0, bx1, by1) = cell.bounds();
             for dx in [-gwf, 0.0, gwf] {
@@ -799,17 +1406,43 @@ impl HexPattern {
                     {
                         continue;
                     }
-                    draw_cell(
-                        &mut self.buf,
-                        gw,
-                        gh,
-                        cell,
-                        dx,
-                        dy,
-                        self.cfg.fg,
-                        self.cfg.bg,
-                        clip,
-                    );
+                    draw_design(&mut self.buf, gw, gh, cell, dx, dy, fg, clip);
+                }
+            }
+        }
+        if self.cfg.outline_hex_tiles {
+            for cell in &self.cells {
+                let poly = shape_points_inset(
+                    cell.shape,
+                    cell.shape_rotation,
+                    cell.cx,
+                    cell.cy,
+                    cell.rx,
+                    cell.ry,
+                    1.0,
+                );
+                let color = if cell.invert { 0xFF0000FF } else { 0xFFFF0000 };
+                let (x0, y0, x1, y1) = cell.bounds();
+                for dx in [-gwf, 0.0, gwf] {
+                    for dy in [-ghf, 0.0, ghf] {
+                        if x1 + dx <= rect.x as f64
+                            || x0 + dx >= (rect.x + rect.w) as f64
+                            || y1 + dy <= rect.y as f64
+                            || y0 + dy >= (rect.y + rect.h) as f64
+                        {
+                            continue;
+                        }
+                        draw_polygon_border(
+                            &mut self.buf,
+                            gw,
+                            gh,
+                            &poly,
+                            dx,
+                            dy,
+                            color,
+                            clip,
+                        );
+                    }
                 }
             }
         }
@@ -893,6 +1526,102 @@ impl HexPattern {
             }
         }
         self.refresh_warp_now()
+    }
+}
+
+/// Shortest toroidal distance between two pattern-space points.
+fn torus_distance(p: (f64, f64), center: (f64, f64), grid: (usize, usize)) -> f64 {
+    let gw = grid.0 as f64;
+    let gh = grid.1 as f64;
+    let mut dx = (p.0 - center.0).rem_euclid(gw);
+    if gw - dx < dx {
+        dx = gw - dx;
+    }
+    let mut dy = (p.1 - center.1).rem_euclid(gh);
+    if gh - dy < dy {
+        dy = gh - dy;
+    }
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// Rotation step (in 30° units) through a shape's valid design rotations.
+fn rotation_step(shape: HexShape) -> u8 {
+    match shape {
+        HexShape::Hex => 2,
+        HexShape::Diamond => 6,
+        HexShape::Triangle => 4,
+    }
+}
+
+/// Group cells into TriMirror orbits (same folded position, shape and depth).
+fn cell_orbits_of(
+    cells: &[HexCell],
+    sym: &TriMirrorSymmetry,
+    period: (usize, usize),
+) -> Vec<Vec<usize>> {
+    let mut map: HashMap<(i64, i64, u8, usize), usize> = HashMap::new();
+    let mut orbits: Vec<Vec<usize>> = Vec::new();
+    for (i, cell) in cells.iter().enumerate() {
+        let key = orbit_key(cell, sym, period);
+        let idx = map.entry(key).or_insert_with(|| {
+            orbits.push(Vec::new());
+            orbits.len() - 1
+        });
+        orbits[*idx].push(i);
+    }
+    orbits
+}
+
+fn orbit_key(
+    cell: &HexCell,
+    sym: &TriMirrorSymmetry,
+    period: (usize, usize),
+) -> (i64, i64, u8, usize) {
+    let (q, _) = sym.fold_periodic((cell.cx, cell.cy), period);
+    (
+        (q.0 * 100.0).round() as i64,
+        (q.1 * 100.0).round() as i64,
+        cell.shape.as_u8(),
+        cell.depth,
+    )
+}
+
+/// Assign motif families and rotations to `cells` so that cells in the same
+/// TriMirror orbit get the same motif, with reflections applied where needed.
+fn assign_designs_symmetric(
+    cells: &mut [HexCell],
+    decks: &mut [DesignDeck; 3],
+    rng: &mut Rng,
+    sym: &TriMirrorSymmetry,
+    period: (usize, usize),
+) {
+    let mut orbit_map: HashMap<(i64, i64, u8, usize), usize> = HashMap::new();
+    let mut orbits: Vec<Vec<usize>> = Vec::new();
+    for (i, cell) in cells.iter().enumerate() {
+        let key = orbit_key(cell, sym, period);
+        let idx = *orbit_map.entry(key).or_insert_with(|| {
+            orbits.push(Vec::new());
+            orbits.len() - 1
+        });
+        orbits[idx].push(i);
+    }
+    for indices in orbits {
+        let shape = cells[indices[0]].shape;
+        let design = decks[shape as usize].next(rng);
+        let dr = random_design_rotation(shape, design, rng);
+        // Recover the source shape orientation under the first member's
+        // inverse symmetry, so the canonical design angle is well-defined even
+        // when shape_rotation values differ by a shape symmetry.
+        let (_, g0) = sym.fold_periodic((cells[indices[0]].cx, cells[indices[0]].cy), period);
+        let source_shape = inverse_angle(cells[indices[0]].shape_rotation, g0);
+        let source_ink = (source_shape + dr) % 12;
+        for &i in &indices {
+            let (_, elem) = sym.fold_periodic((cells[i].cx, cells[i].cy), period);
+            let target_ink = forward_angle(source_ink, elem);
+            cells[i].design = design;
+            cells[i].design_rotation = (target_ink + 12 - cells[i].shape_rotation % 12) % 12;
+            cells[i].mirror = mirror_bit(elem);
+        }
     }
 }
 

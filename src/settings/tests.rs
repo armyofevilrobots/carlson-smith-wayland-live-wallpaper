@@ -58,7 +58,9 @@ fn defaults_capture_the_desired_configuration() {
     assert_eq!(s.bg, None);
     assert_eq!(s.subdivision_strategy, "symmetric-out");
     assert_eq!(s.tiling, Tiling::CarlsonSmith);
+    assert_eq!(s.tri_mirror_radius, 4.0);
     assert_eq!(Config::default().tiling, Tiling::CarlsonSmith);
+    assert_eq!(Config::default().tri_mirror_radius, 4.0);
     assert_eq!(s.mappings, vec![MappingSpec::default()]);
     let spec = s.mappings[0];
     assert_eq!(spec.mapping, Mapping::Linear);
@@ -87,6 +89,7 @@ fn defaults_capture_the_desired_configuration() {
     assert_eq!(s.mutation_type, "continuous");
     assert_eq!(s.exclude, vec!["+".to_string()]);
     assert!(!s.debug_tiles);
+    assert!(!s.outline_hex_tiles);
     assert!(!s.follow_dux_theme);
     assert_eq!(s.retry_callback_delay, 30.0);
     assert!(s.show_settings_on_bg_click);
@@ -99,6 +102,7 @@ fn defaults_capture_the_desired_configuration() {
     assert_eq!(serde_defaults.theme.as_deref(), Some("nord-dark"));
     assert_eq!(serde_defaults.subdivision_strategy, "symmetric-out");
     assert_eq!(serde_defaults.tiling, Tiling::CarlsonSmith);
+    assert_eq!(serde_defaults.tri_mirror_radius, 4.0);
     assert_eq!(serde_defaults.probability, 0.9);
     assert_eq!(serde_defaults.tile_size, 180);
     assert_eq!(serde_defaults.passes, 3);
@@ -109,6 +113,7 @@ fn defaults_capture_the_desired_configuration() {
     assert_eq!(serde_defaults.mutation_rate, 5);
     assert_eq!(serde_defaults.mutation_type, "continuous");
     assert_eq!(serde_defaults.exclude, vec!["+".to_string()]);
+    assert!(!serde_defaults.outline_hex_tiles);
     assert_eq!(serde_defaults.gui.size, Some([564.0, 852.0]));
     // Migration turns an empty/legacy config into one default mapping.
     let migrated = Settings::from_toml_str("").unwrap();
@@ -156,6 +161,66 @@ fn symmetric_subdivision_strategies_parse() {
     }
     assert!(!subdivision_strategy_from_name("radius-inv").is_symmetric());
     assert!(!subdivision_strategy_from_name("none").is_symmetric());
+    assert_eq!(
+        subdivision_strategy_name(subdivision_strategy_from_name("tri-mirror")),
+        "tri-mirror"
+    );
+}
+
+#[test]
+fn tri_mirror_is_hex_only_and_falls_back_to_symmetric_in() {
+    use crate::settings::SubdivisionStrategy;
+    let mut s = Settings::default();
+    s.tiling = Tiling::HexagonalCarlsonSmith;
+    s.subdivision_strategy = "tri-mirror".into();
+    assert_eq!(
+        s.to_config().unwrap().subdivision_strategy,
+        SubdivisionStrategy::TriMirror
+    );
+    assert_eq!(s.subdivision_strategy, "tri-mirror");
+
+    // Switching back to square Carlson-Smith maps tri-mirror to symmetric-in.
+    s.tiling = Tiling::CarlsonSmith;
+    assert_eq!(
+        s.to_config().unwrap().subdivision_strategy,
+        SubdivisionStrategy::SymmetricIn
+    );
+    s.clamp_values();
+    assert_eq!(s.subdivision_strategy, "symmetric-in");
+
+    // A file with square tiling + tri-mirror is normalised on load.
+    let loaded = Settings::from_toml_str(
+        "config_version = 5\ntiling = \"carlson-smith\"\nsubdivision_strategy = \"tri-mirror\"\n",
+    )
+    .unwrap();
+    assert_eq!(loaded.subdivision_strategy, "symmetric-in");
+
+    // tri-mirror-radius is also hex-only and falls back identically.
+    let mut s = Settings::default();
+    s.tiling = Tiling::HexagonalCarlsonSmith;
+    s.subdivision_strategy = "tri-mirror-radius".into();
+    s.tri_mirror_radius = 2.5;
+    assert_eq!(
+        s.to_config().unwrap().subdivision_strategy,
+        SubdivisionStrategy::TriMirrorRadius
+    );
+    assert_eq!(s.to_config().unwrap().tri_mirror_radius, 2.5);
+    s.tiling = Tiling::CarlsonSmith;
+    assert_eq!(
+        s.to_config().unwrap().subdivision_strategy,
+        SubdivisionStrategy::SymmetricIn
+    );
+    s.clamp_values();
+    assert_eq!(s.subdivision_strategy, "symmetric-in");
+    assert_eq!(s.tri_mirror_radius, 2.5);
+
+    // Radius is clamped to 0.25..=16.0.
+    s.tri_mirror_radius = 0.01;
+    s.clamp_values();
+    assert_eq!(s.tri_mirror_radius, 0.25);
+    s.tri_mirror_radius = 99.0;
+    s.clamp_values();
+    assert_eq!(s.tri_mirror_radius, 16.0);
 }
 
 #[test]
@@ -668,4 +733,72 @@ fn tiling_defaults_round_trips_and_migrates() {
 
     // Unknown values are rejected by serde instead of silently changing tiling.
     assert!(Settings::from_toml_str("tiling = \"unknown\"\n").is_err());
+}
+
+#[test]
+fn outline_hex_tiles_round_trips_and_reaches_config() {
+    let mut s = Settings::default();
+    assert!(!s.outline_hex_tiles);
+    s.tiling = Tiling::HexagonalCarlsonSmith;
+    s.outline_hex_tiles = true;
+    let text = s.to_toml_string().unwrap();
+    assert!(text.contains("outline_hex_tiles = true"), "{text}");
+    let back = Settings::from_toml_str(&text).unwrap();
+    assert!(back.outline_hex_tiles);
+    assert!(back.to_config().unwrap().outline_hex_tiles);
+    let missing: Settings = toml::from_str("").unwrap();
+    assert!(!missing.outline_hex_tiles);
+}
+
+#[test]
+fn disabled_mappings_are_ignored_in_effective_config_but_settings_are_kept() {
+    let mut s = Settings::default();
+    s.mappings = vec![
+        MappingSpec {
+            mapping: Mapping::Hyperbolic,
+            hyperbolic_scale: 2.0,
+            enabled: true,
+            ..MappingSpec::default()
+        },
+        MappingSpec {
+            mapping: Mapping::Sinusoidal,
+            sinusoidal_amplitude: 0.2,
+            enabled: false,
+            ..MappingSpec::default()
+        },
+    ];
+    let cfg = s.to_config().unwrap();
+    assert_eq!(cfg.mappings.len(), 1);
+    assert_eq!(cfg.mappings.as_slice()[0].mapping, Mapping::Hyperbolic);
+    assert_eq!(cfg.mappings.as_slice()[0].hyperbolic_scale, 2.0);
+
+    // Disabled settings survive TOML round-trip untouched.
+    let text = s.to_toml_string().unwrap();
+    assert!(text.contains("enabled = false"), "{text}");
+    let back = Settings::from_toml_str(&text).unwrap();
+    assert_eq!(back.mappings, s.mappings);
+    assert!(!back.mappings[1].enabled);
+    assert_eq!(back.mappings[1].sinusoidal_amplitude, 0.2);
+
+    // Disabling the first and enabling the second uses only the second.
+    s.mappings[0].enabled = false;
+    s.mappings[1].enabled = true;
+    let cfg = s.to_config().unwrap();
+    assert_eq!(cfg.mappings.len(), 1);
+    assert_eq!(cfg.mappings.as_slice()[0].mapping, Mapping::Sinusoidal);
+
+    // All disabled: fall back to one default Linear mapping.
+    s.mappings[1].enabled = false;
+    let cfg = s.to_config().unwrap();
+    assert_eq!(cfg.mappings.len(), 1);
+    assert_eq!(cfg.mappings.as_slice()[0].mapping, Mapping::Linear);
+    assert_eq!(cfg.mappings.as_slice()[0], MappingSpec::default());
+
+    // Old mapping tables without `enabled` default to enabled.
+    let old = Settings::from_toml_str("[[mappings]]\nmapping = \"spin\"\n").unwrap();
+    assert!(old.mappings[0].enabled);
+    assert_eq!(
+        old.to_config().unwrap().mappings.as_slice()[0].mapping,
+        Mapping::Spin
+    );
 }

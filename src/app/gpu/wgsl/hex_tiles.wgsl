@@ -1,6 +1,12 @@
-// Hexagonal tile pass: draws hexagons, diamonds and triangles into the torus
-// source texture. The cell shape is evaluated analytically in the fragment
-// shader; the motif ink is sampled from the 5x4 hexagonal ink atlas.
+// Hexagonal tile pass: draws the motif ink of hexagonal, diamond and triangle
+// tiles into the torus source texture from the 5x4 hexagonal ink atlas.
+//
+// Like the reference hexrecur output, tiles are an ink-only overlay: there is
+// no opaque per-cell background, so a motif's overhang (half-dots on shared
+// hex edges, rounded caps) stays complete even when neighbouring tiles are at
+// another subdivision depth. The torus source is cleared to the background
+// colour by the render pass; deeper generations are drawn later and simply
+// add ink on top.
 
 struct HexTileParams {
     source_size: vec2<f32>,
@@ -21,9 +27,9 @@ struct HexTileParams {
 };
 
 struct Tile {
-    // [cx, cy, rx, ry]
+    // [cx, cy, rx, ry] in output pixels
     rect: vec4<f32>,
-    // [shape, shape_rot30, atlas_cell_index, ink_rot30]
+    // [atlas_cell_index, ink_rot30, mirror, unused]
     info: vec4<f32>,
 };
 
@@ -35,10 +41,9 @@ struct Tile {
 struct VsOut {
     @builtin(position) position: vec4<f32>,
     @location(0) local: vec2<f32>,
-    @location(1) shape: f32,
-    @location(2) shape_rot: f32,
-    @location(3) ink_rot: f32,
-    @location(4) cell_index: f32,
+    @location(1) ink_rot: f32,
+    @location(2) cell_index: f32,
+    @location(3) mirror: f32,
 };
 
 @vertex
@@ -52,8 +57,8 @@ fn vs_main(
     let rx = tile.rect.z;
     let ry = tile.rect.w;
 
-    // Margin expressed in normalized radius units: body spans [-1, 1]
-    // (2 units) and margin is atlas_margin texels.
+    // Margin expressed in normalized radius units: the atlas body spans
+    // [-1, 1] (2 units) and the margin is atlas_margin texels.
     let m = 2.0 * params.atlas_margin / params.atlas_body;
     let half = 1.0 + m;
 
@@ -73,10 +78,9 @@ fn vs_main(
     var out: VsOut;
     out.position = vec4<f32>(ndc, 0.0, 1.0);
     out.local = local;
-    out.shape = tile.info.x;
-    out.shape_rot = tile.info.y;
-    out.ink_rot = tile.info.w;
-    out.cell_index = tile.info.z;
+    out.ink_rot = tile.info.y;
+    out.cell_index = tile.info.x;
+    out.mirror = tile.info.z;
     return out;
 }
 
@@ -87,46 +91,29 @@ fn rotate30(p: vec2<f32>, step: f32) -> vec2<f32> {
     return vec2<f32>(p.x * c - p.y * s, p.x * s + p.y * c);
 }
 
-fn shape_coverage(shape: f32, p: vec2<f32>) -> f32 {
-    let aa = max(max(fwidth(p.x), fwidth(p.y)), 1e-5);
-    if (shape < 0.5) {
-        // Hexagon: flat top/bottom, vertices at 0°, 60°, …
-        let d = min(0.8660254037844386 - abs(p.y),
-                    1.0 - (abs(p.x) + abs(p.y) * 0.5773502691896258));
-        return clamp(d / aa + 0.5, 0.0, 1.0);
-    } else if (shape < 1.5) {
-        // Diamond: vertices (±0.5, 0), (0, ±√3/2)
-        let d = 1.0 - (abs(p.x) / 0.5 + abs(p.y) / 0.8660254037844386);
-        return clamp(d * 0.5 / aa + 0.5, 0.0, 1.0);
-    } else {
-        // Triangle: vertices (1, 0), (-0.5, ±√3/2)
-        let d1 = p.x + 0.5;
-        let d2 = (1.0 - p.x - 1.7320508075688772 * abs(p.y)) * 0.5;
-        let d = min(d1, d2);
-        return clamp(d / aa + 0.5, 0.0, 1.0);
-    }
-}
-
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let shape_p = rotate30(in.local, -in.shape_rot);
-    let shape_cov = shape_coverage(in.shape, shape_p);
+    // Undo the tile's ink rotation to get design-local coordinates, then
+    // undo a local mirror (reflection across the design's x axis).
+    let rotated = rotate30(in.local, -in.ink_rot);
+    let ink_p = select(rotated, vec2<f32>(rotated.x, -rotated.y), in.mirror > 0.5);
 
-    let ink_p = rotate30(in.local, -in.ink_rot);
-    // Atlas cell: body spans [-1, 1], cell spans [-half, half].
+    // Atlas cell: body spans [-1, 1], cell spans [-(1+m), 1+m].
     let m = 2.0 * params.atlas_margin / params.atlas_body;
     let cell_uv = (ink_p + vec2<f32>(1.0 + m, 1.0 + m)) / vec2<f32>(2.0 + 2.0 * m, 2.0 + 2.0 * m);
+
     let cell = floor(in.cell_index + 0.5);
     let col = cell - floor(cell / params.atlas_cols) * params.atlas_cols;
     let row = floor(cell / params.atlas_cols);
-    let uv = (vec2<f32>(col, row) + cell_uv) / vec2<f32>(params.atlas_cols, params.atlas_rows);
-    let ink = textureSample(tile_atlas, atlas_sampler, uv).r;
 
-    let color = mix(
-        vec3<f32>(params.bg_r, params.bg_g, params.bg_b),
-        vec3<f32>(params.fg_r, params.fg_g, params.fg_b),
-        ink,
-    );
-    let alpha = max(shape_cov, ink);
-    return vec4<f32>(color, alpha);
+    // The instance quad is square: rotated cell corners can fall outside the
+    // cell. Clamp the lookup and mask points outside the cell so neighbouring
+    // atlas cells can never bleed ink into this tile.
+    let within_cell = abs(ink_p.x) <= (1.0 + m) && abs(ink_p.y) <= (1.0 + m);
+    let uv = (vec2<f32>(col, row) + clamp(cell_uv, vec2<f32>(0.0), vec2<f32>(1.0)))
+        / vec2<f32>(params.atlas_cols, params.atlas_rows);
+    let sampled = textureSample(tile_atlas, atlas_sampler, uv).r;
+    let ink = select(0.0, sampled, within_cell);
+
+    return vec4<f32>(params.fg_r, params.fg_g, params.fg_b, ink);
 }

@@ -1,6 +1,6 @@
 //! Raster drawing of hexagonal cells into the supersampled pattern buffer.
 
-use super::geometry::{design_point, shape_polygon, HexCell};
+use super::geometry::{design_point, HexCell};
 use super::motifs::polygons;
 use crate::raster::{fill, Clip};
 use crate::{Pt, SS};
@@ -9,10 +9,9 @@ fn to_buf(p: Pt, ox: f64, oy: f64) -> Pt {
     ((p.0 + ox) * SS as f64, (p.1 + oy) * SS as f64)
 }
 
-/// Draw one hex/diamond/triangle cell: fill the cell shape with the tile
-/// background, then draw the design ink (or its inverse) on top. Interior
-/// rings of design polygons are painted with the background colour so the
-/// cell remains opaque over its parent.
+/// Draw one hex/diamond/triangle cell's design ink (or its inverse) in
+/// `fg`. Holes in a design are left transparent, like the reference vector
+/// output, so the background or an underlying tile's ink shows through.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_cell(
     buf: &mut [u32],
@@ -22,18 +21,9 @@ pub(crate) fn draw_cell(
     ox: f64,
     oy: f64,
     fg: u32,
-    bg: u32,
     clip: Clip,
 ) {
-    let cw = w * SS;
-    let ch = h * SS;
-
-    let shape_poly: Vec<Pt> = shape_polygon(cell)
-        .into_iter()
-        .map(|p| to_buf(p, ox, oy))
-        .collect();
-    fill(buf, cw, ch, &shape_poly, bg, clip);
-    draw_design(buf, w, h, cell, ox, oy, fg, bg, clip);
+    draw_design(buf, w, h, cell, ox, oy, fg, clip);
 }
 
 /// Draw only the design ink (no shape background). Used by the motif atlas
@@ -47,7 +37,6 @@ pub(crate) fn draw_design(
     ox: f64,
     oy: f64,
     fg: u32,
-    bg: u32,
     clip: Clip,
 ) {
     let cw = w * SS;
@@ -59,13 +48,9 @@ pub(crate) fn draw_design(
             .map(|&p| to_buf(design_point(cell, p), ox, oy))
             .collect();
         fill(buf, cw, ch, &exterior, fg, clip);
-        for hole in poly.holes {
-            let ring: Vec<Pt> = hole
-                .iter()
-                .map(|&p| to_buf(design_point(cell, p), ox, oy))
-                .collect();
-            fill(buf, cw, ch, &ring, bg, clip);
-        }
+        // Interior rings are intentionally not filled: they are holes in the
+        // ink, not background-coloured paint that should erase tile ink
+        // underneath.
     }
 }
 
@@ -124,5 +109,58 @@ pub(crate) fn draw_rect_border(
                 }
             }
         }
+    }
+}
+
+/// Draw a 1-output-pixel outline around a polygon (points in output pixel
+/// coordinates, offset by `(ox, oy)`), clipped to `clip`. Used by the
+/// "Outline hex tiles" debug option to show each cell's notional boundary.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_polygon_border(
+    buf: &mut [u32],
+    w: usize,
+    h: usize,
+    poly: &[Pt],
+    ox: f64,
+    oy: f64,
+    color: u32,
+    clip: Clip,
+) {
+    let cw = w * SS;
+    let ch = h * SS;
+    let n = poly.len();
+    if n < 2 {
+        return;
+    }
+    let half = 0.5_f64; // half an output pixel
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        let ax = a.0 + ox;
+        let ay = a.1 + oy;
+        let bx = b.0 + ox;
+        let by = b.1 + oy;
+        let dx = bx - ax;
+        let dy = by - ay;
+        let len = dx.hypot(dy);
+        if len < 1e-9 {
+            continue;
+        }
+        let ux = dx / len;
+        let uy = dy / len;
+        let nx = -uy * half;
+        let ny = ux * half;
+        // Extend the segment by half a pixel so adjacent edges meet cleanly.
+        let p0x = ax - ux * half;
+        let p0y = ay - uy * half;
+        let p1x = bx + ux * half;
+        let p1y = by + uy * half;
+        let quad = [
+            ((p0x + nx) * SS as f64, (p0y + ny) * SS as f64),
+            ((p1x + nx) * SS as f64, (p1y + ny) * SS as f64),
+            ((p1x - nx) * SS as f64, (p1y - ny) * SS as f64),
+            ((p0x - nx) * SS as f64, (p0y - ny) * SS as f64),
+        ];
+        fill(buf, cw, ch, &quad, color, clip);
     }
 }
