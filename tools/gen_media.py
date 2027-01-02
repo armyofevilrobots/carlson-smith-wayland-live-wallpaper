@@ -11,7 +11,11 @@ Each mapping preview is an animated, seamless ping-pong loop (the same method
 as the theme screenshots) of the pattern under one `--mapping` value,
 `media/mapping-<name>.gif`, captioned with the mapping name.
 
-Usage: python3 tools/gen_media.py [mappings]
+The tiling previews (`media/tiling-<tiling>.gif`) show the regular square
+Carlson-Smith tiling and the hexagonal Carlson-Smith tiling using the same
+pattern configuration, animated as a seamless ping-pong loop.
+
+Usage: python3 tools/gen_media.py [mappings|tiling]
 """
 
 import shutil
@@ -39,6 +43,10 @@ SHOT_COLORS = 64
 # Animated mapping preview tiles: (CLI mapping name, caption).
 MAPPING_W, MAPPING_H = 1024, 576
 MAPPING_THEME = "gruvbox-dark"
+TILINGS = [
+    ("carlson-smith", "Carlson-Smith"),
+    ("hexagonal-carlson-smith", "Hexagonal Carlson-Smith"),
+]
 MAPPINGS = [
     ("linear", "Linear"),
     ("hyperbolic", "Hyperbolic"),
@@ -204,9 +212,35 @@ def gen_mapping_gifs() -> None:
     shutil.rmtree(frames_root, ignore_errors=True)
 
 
+def gen_tiling_gifs() -> None:
+    """Render the two tiling preview GIFs, using the same ping-pong helper."""
+    frames_root = Path("/tmp/opencode/tiling-frames")
+    if frames_root.exists():
+        shutil.rmtree(frames_root)
+    for name, label in TILINGS:
+        frames_dir = frames_root / name
+        cmd = [
+            str(BIN / "examples/tiling_shot"),
+            str(frames_dir), name,
+            str(MAPPING_W), str(MAPPING_H), str(SHOT_FRAMES), MAPPING_THEME,
+        ]
+        subprocess.run(cmd, check=True, cwd=REPO, stdout=subprocess.DEVNULL)
+        forward = [
+            draw_label(Image.open(p).convert("RGB"), label)
+            for p in sorted(frames_dir.glob("frame*.png"))
+        ]
+        out = MEDIA / f"tiling-{name}.gif"
+        save_pingpong_gif(forward, out)
+        print(f"wrote {out}")
+    shutil.rmtree(frames_root, ignore_errors=True)
+
+
 def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] == "mappings":
         gen_mapping_gifs()
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "tiling":
+        gen_tiling_gifs()
         return
     names = theme_names()
     print(f"{len(names)} themes")
@@ -216,6 +250,7 @@ def main() -> None:
         if i % 20 == 0:
             print(f"  {i}/{len(names)}")
     gen_mapping_gifs()
+    gen_tiling_gifs()
     print(f"wrote {len(names)} theme screenshots in {MEDIA}")
 
 

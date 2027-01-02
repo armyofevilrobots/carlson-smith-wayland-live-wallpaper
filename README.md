@@ -5,6 +5,8 @@ Looks great with DMS/DUX+niri, but will work on hyprland/sway/etc.
 Animated wallpaper for Wayland/Niri/etc. Displays Carlson-Smith truchets with a variety of scales and themes. Includes a GUI for configuration. Can intelligently match the closest theme to Dux's theme settings. Also includes freedesktop application files and icons for easy use. Rendering is done via WGPU to improve performance, and keep CPU utilization low (uses about 0.3% CPU on my system).
 
 ## Tiling
+<a href="media/tiling-carlson-smith.gif?raw=1"><img src="media/tiling-carlson-smith.gif" alt="Carlson-Smith (square tiling)" width="384"></a> <a href="media/tiling-hexagonal-carlson-smith.gif?raw=1"><img src="media/tiling-hexagonal-carlson-smith.gif" alt="Hexagonal Carlson-Smith" width="384"></a>
+
 Choose **Carlson-Smith** (the classic square tiling) or **Hexagonal Carlson-Smith** with `--tiling`
 or the **Tiling** accordion in the Settings GUI (directly below Theme). Hexagonal Carlson-Smith arranges
 flat-top hexagons on a hexagonal lattice; each cell can recursively decompose into equal-area sets of
