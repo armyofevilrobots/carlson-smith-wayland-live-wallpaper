@@ -536,6 +536,9 @@ pub struct Config {
     /// Bit i excludes `CARLSON_MOTIFS[i]` (and its colour inverse). Defaults
     /// to excluding `+` (bit 9).
     pub excluded: u16,
+    /// Bit i excludes hexagonal motif family `HEX_MOTIF_NAMES[i]` (both its
+    /// ink and inverse variants).
+    pub hex_excluded: u16,
     /// Ordered chain of screen mappings (visual pipeline order).
     pub mappings: MappingChain,
     /// How the subdivision probability varies across the screen.
@@ -557,6 +560,7 @@ impl Default for Config {
             debug_tiles: false,
             outline_hex_tiles: false,
             excluded: DEFAULT_EXCLUDED,
+            hex_excluded: 0,
             mappings: MappingChain::default(),
             subdivision_strategy: SubdivisionStrategy::SymmetricOut,
             tri_mirror_radius: DEFAULT_TRI_MIRROR_RADIUS,

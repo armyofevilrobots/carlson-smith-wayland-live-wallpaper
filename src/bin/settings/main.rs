@@ -27,6 +27,8 @@ struct SettingsApp {
     last_colors: Option<u32>,
     /// One thumbnail per Carlson motif, drawn in the current theme colors.
     tiles: Vec<egui::TextureHandle>,
+    /// One thumbnail per hexagonal motif family, drawn in the current theme colors.
+    hex_tiles: Vec<egui::TextureHandle>,
     /// (fg, bg) the thumbnails were drawn with.
     tiles_colors: Option<(u32, u32)>,
     /// Window size seen this frame, persisted on exit.
@@ -77,7 +79,10 @@ impl SettingsApp {
             carlson_wallpaper::settings::DEFAULT_FG,
             carlson_wallpaper::settings::DEFAULT_BG,
         ));
-        if self.tiles_colors == Some((fg, bg)) && !self.tiles.is_empty() {
+        if self.tiles_colors == Some((fg, bg))
+            && !self.tiles.is_empty()
+            && !self.hex_tiles.is_empty()
+        {
             return;
         }
         self.tiles_colors = Some((fg, bg));
@@ -88,6 +93,23 @@ impl SettingsApp {
                 let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
                 self.ctx.load_texture(
                     format!("motif-{motif}"),
+                    image,
+                    egui::TextureOptions::LINEAR,
+                )
+            })
+            .collect();
+        self.hex_tiles = carlson_wallpaper::truchet::hex::motifs::families()
+            .iter()
+            .enumerate()
+            .map(|(gi, fam)| {
+                let design = gi - carlson_wallpaper::truchet::hex::motifs::shape_base(fam.shape);
+                let (w, h, shm) = carlson_wallpaper::truchet::media::hex_tile_shm(
+                    fam.shape, design, 20, fg, bg, false, 0, 0,
+                );
+                let rgba = carlson_wallpaper::png::from_shm(&shm);
+                let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+                self.ctx.load_texture(
+                    format!("hex-motif-{gi}"),
                     image,
                     egui::TextureOptions::LINEAR,
                 )
@@ -108,7 +130,13 @@ impl eframe::App for SettingsApp {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
         }
 
-        let (changed, close) = ui::show(ui, &mut self.settings, &self.theme_names, &self.tiles);
+        let (changed, close) = ui::show(
+            ui,
+            &mut self.settings,
+            &self.theme_names,
+            &self.tiles,
+            &self.hex_tiles,
+        );
         if changed {
             if let Err(e) = self.settings.save() {
                 eprintln!("warning: could not save config: {e}");
@@ -184,6 +212,7 @@ fn main() -> eframe::Result {
                 ctx: cc.egui_ctx.clone(),
                 last_colors: None,
                 tiles: Vec::new(),
+                hex_tiles: Vec::new(),
                 tiles_colors: None,
                 last_size: None,
                 last_config_mtime: SettingsApp::config_mtime(),

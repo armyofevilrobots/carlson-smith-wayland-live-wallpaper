@@ -25,17 +25,17 @@ use crate::tiles::HexTileInstance;
 use crate::warp::{warp_image, WarpLut, WarpMips, WARP_MIN_INTERVAL};
 use crate::SS;
 
-/// Shuffled deck of design family indices for one shape.
+/// Shuffled deck of allowed design family indices for one shape.
 struct DesignDeck {
-    count: u8,
+    allowed: Vec<u8>,
     deck: Vec<u8>,
     pos: usize,
 }
 
 impl DesignDeck {
-    fn new(count: u8) -> Self {
+    fn new(allowed: Vec<u8>) -> Self {
         Self {
-            count,
+            allowed,
             deck: Vec::new(),
             pos: 0,
         }
@@ -43,7 +43,7 @@ impl DesignDeck {
 
     fn next(&mut self, rng: &mut Rng) -> u8 {
         if self.pos >= self.deck.len() {
-            self.deck = (0..self.count).collect();
+            self.deck = self.allowed.clone();
             for i in (1..self.deck.len()).rev() {
                 let j = (rng.next_u64() as usize) % (i + 1);
                 self.deck.swap(i, j);
@@ -56,12 +56,17 @@ impl DesignDeck {
     }
 
     fn random_other(&self, rng: &mut Rng, current: u8) -> u8 {
-        if self.count <= 1 {
+        let choices: Vec<u8> = self
+            .allowed
+            .iter()
+            .copied()
+            .filter(|&v| v != current)
+            .collect();
+        if choices.is_empty() {
             return current;
         }
-        let mut choices: Vec<u8> = (0..self.count).filter(|&v| v != current).collect();
         let idx = (rng.next_u64() as usize) % choices.len();
-        choices.swap_remove(idx)
+        choices[idx]
     }
 }
 
@@ -129,10 +134,24 @@ impl HexPattern {
         } else {
             None
         };
+        let make_deck = |shape: HexShape| -> DesignDeck {
+            let mut allowed: Vec<u8> = (0..family_count(shape) as u8)
+                .filter(|&d| {
+                    let global = crate::hex::motifs::global_family(shape, d);
+                    cfg.hex_excluded & (1u16 << global) == 0
+                })
+                .collect();
+            // If every family of one shape was excluded, keep that shape's
+            // catalog available rather than leaving cells without a motif.
+            if allowed.is_empty() {
+                allowed = (0..family_count(shape) as u8).collect();
+            }
+            DesignDeck::new(allowed)
+        };
         let mut decks = [
-            DesignDeck::new(family_count(HexShape::Hex) as u8),
-            DesignDeck::new(family_count(HexShape::Diamond) as u8),
-            DesignDeck::new(family_count(HexShape::Triangle) as u8),
+            make_deck(HexShape::Hex),
+            make_deck(HexShape::Diamond),
+            make_deck(HexShape::Triangle),
         ];
         let mut cells = layout.top_level_cells();
         match &symmetry {

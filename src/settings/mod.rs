@@ -45,6 +45,10 @@ pub use truchet::motifs::{
     motif_display_order, motif_index, ALL_MOTIFS_MASK, BLANK_MOTIF_BIT, BLANK_MOTIF_INDEX,
     BLANK_MOTIF_NAME, CARLSON_MOTIF_GROUPS, CARLSON_MOTIF_NAMES, CARLSON_MOTIFS,
 };
+pub use truchet::hex::motifs::{
+    hex_motif_display_order, hex_motif_index, ALL_HEX_MOTIFS_MASK, HEX_MOTIF_GROUPS,
+    HEX_MOTIF_NAMES,
+};
 
 pub fn parse_color(s: &str) -> Result<u32, String> {
     let named = match s.to_ascii_lowercase().as_str() {
@@ -165,6 +169,10 @@ pub struct Settings {
     /// Motifs excluded from the background. Defaults to `+` (index 9).
     #[serde(default = "default_exclude")]
     pub exclude: Vec<String>,
+    /// Hexagonal motif families excluded when Hexagonal Carlson-Smith tiling is
+    /// active (names from `HEX_MOTIF_NAMES`).
+    #[serde(default)]
+    pub hex_exclude: Vec<String>,
     #[serde(default)]
     pub debug_tiles: bool,
     /// Draw a red outline around every hexagonal tile's notional boundary.
@@ -320,6 +328,7 @@ impl Default for Settings {
             mutation_rate: default_mutation_rate(),
             mutation_type: default_schedule(),
             exclude: default_exclude(),
+            hex_exclude: Vec::new(),
             debug_tiles: false,
             outline_hex_tiles: false,
             follow_dux_theme: false,
@@ -598,6 +607,27 @@ impl Settings {
         Ok(mask)
     }
 
+    fn hex_exclude_mask(&self) -> Result<u16, String> {
+        let mut mask = 0u16;
+        for name in &self.hex_exclude {
+            let name = name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let index = hex_motif_index(name).ok_or_else(|| {
+                format!(
+                    "unknown hex tile name '{name}' in hex_exclude (expected one of: {})",
+                    HEX_MOTIF_NAMES.join(", ")
+                )
+            })?;
+            mask |= 1u16 << index;
+        }
+        if mask == ALL_HEX_MOTIFS_MASK {
+            return Err("cannot exclude all hex tile motifs".to_string());
+        }
+        Ok(mask)
+    }
+
     /// Build the render config used by the pattern engine.
     pub fn to_config(&self) -> Result<Config, String> {
         let (fg, bg) = self.resolve_colors()?;
@@ -636,6 +666,7 @@ impl Settings {
             debug_tiles: self.debug_tiles,
             outline_hex_tiles: self.outline_hex_tiles,
             excluded: self.exclude_mask()?,
+            hex_excluded: self.hex_exclude_mask()?,
             mappings: MappingChain::try_from_slice(&specs)?,
         })
     }

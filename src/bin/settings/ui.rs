@@ -5,7 +5,8 @@ use carlson_wallpaper::settings::presets::{
 };
 use carlson_wallpaper::settings::{
     Mapping, MappingSpec, Settings, Tiling, CARLSON_MOTIF_GROUPS, CARLSON_MOTIF_NAMES,
-    MAX_ANIMATION_RATE, MAX_MAPPINGS, MAX_SINUSOIDAL_CYCLE, MIN_SINUSOIDAL_CYCLE,
+    HEX_MOTIF_GROUPS, HEX_MOTIF_NAMES, MAX_ANIMATION_RATE, MAX_MAPPINGS, MAX_SINUSOIDAL_CYCLE,
+    MIN_SINUSOIDAL_CYCLE,
 };
 use carlson_wallpaper::truchet::config::{
     MAX_HYPERBOLIC_SCALE, MAX_PERLIN_AMPLITUDE, MAX_PERLIN_OCTAVES, MAX_PERLIN_RATE,
@@ -23,6 +24,7 @@ pub fn show(
     settings: &mut Settings,
     theme_names: &[String],
     tiles: &[egui::TextureHandle],
+    hex_tiles: &[egui::TextureHandle],
 ) -> (bool, bool) {
     let mut changed = false;
     let mut close = false;
@@ -41,11 +43,19 @@ pub fn show(
     });
 
     egui::CentralPanel::default().show(ui, |ui| {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            // Keep controls clear of the vertical scrollbar on the right.
-            let content_width = (ui.available_width() - 16.0).max(0.0);
-            ui.set_max_width(content_width);
-            configure_slider_width(ui);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            // 16px of padding inside the scrollable content, so the scrollbar
+            // stays at the right edge of the panel instead of overlapping the
+            // controls (or being pushed away from the edge).
+            .content_margin(egui::Margin {
+                left: 0,
+                right: 16,
+                top: 0,
+                bottom: 0,
+            })
+            .show(ui, |ui| {
+                configure_slider_width(ui);
             let theme_open = accordion_open(settings, "appearance", true);
             let theme_title = if theme_open {
                 "Theme".to_string()
@@ -256,15 +266,11 @@ pub fn show(
                                             if trash_button(ui, can_delete).clicked() {
                                                 delete_index = Some(index);
                                             }
-                                            if ui
-                                                .selectable_label(
-                                                    !settings.mappings[index].enabled,
-                                                    "Disabled",
-                                                )
-                                                .on_hover_text(
-                                                    "Ignore this mapping when rendering without deleting its settings",
-                                                )
-                                                .clicked()
+                                            if mapping_toggle_button(
+                                                ui,
+                                                settings.mappings[index].enabled,
+                                            )
+                                            .clicked()
                                             {
                                                 toggle_disabled = Some(index);
                                             }
@@ -411,10 +417,7 @@ pub fn show(
             if let Some(open) = heading_accordion(ui, "exclude", "Exclude motifs", accordion_open(settings, "exclude", false), |ui| {
                 ui.label("Click a tile to exclude it (press again to enable).");
                 ui.label("Excluded tiles appear pressed:");
-                if settings.tiling == Tiling::HexagonalCarlsonSmith {
-                    ui.label("Square motif exclusions apply only to Carlson-Smith tiling.");
-                }
-                changed |= exclude_grid(ui, settings, tiles);
+                changed |= exclude_grid(ui, settings, tiles, hex_tiles);
             }) {
                 settings.accordions.insert("exclude".to_string(), open);
                 changed = true;
@@ -791,6 +794,42 @@ fn overwrite_icon_button(
     painter.line_segment([end, end - dir * head + normal * head], stroke);
     painter.line_segment([end, end - dir * head - normal * head], stroke);
     response.on_hover_text(hover_text)
+}
+
+/// Material-style "toggle on"/"toggle off" icon button for a mapping's
+/// enabled state. The knob is on the right for enabled and on the left for
+/// disabled.
+fn mapping_toggle_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(32.0, 20.0), egui::Sense::click());
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, 4.0, ui.visuals().widgets.hovered.bg_fill);
+    }
+    let visuals = ui.visuals();
+    let icon = egui::Rect::from_center_size(rect.center(), egui::vec2(24.0, 24.0));
+    let pill = egui::Rect::from_min_max(
+        egui::pos2(icon.left() + 2.0, icon.top() + 7.0),
+        egui::pos2(icon.right() - 2.0, icon.top() + 17.0),
+    );
+    let pill_color = if enabled {
+        visuals.hyperlink_color
+    } else {
+        visuals.weak_text_color()
+    };
+    let knob_center = if enabled {
+        egui::pos2(icon.left() + 17.0, icon.top() + 12.0)
+    } else {
+        egui::pos2(icon.left() + 7.0, icon.top() + 12.0)
+    };
+    let painter = ui.painter();
+    painter.rect_filled(pill, 5.0, pill_color);
+    painter.circle_filled(knob_center, 3.0, visuals.window_fill);
+    response.on_hover_text(if enabled {
+        "Mapping enabled (click to disable)"
+    } else {
+        "Mapping disabled (click to enable)"
+    })
 }
 
 /// The painted trashcan button used on mapping accordions.
@@ -1197,8 +1236,40 @@ fn accordion_open(settings: &Settings, key: &str, default: bool) -> bool {
 
 /// The exclusion thumbnails, one row per tile family (frowns, T-junctions,
 /// slash/backslash, bars, then the rest). Returns true if an exclusion changed.
-fn exclude_grid(ui: &mut egui::Ui, settings: &mut Settings, tiles: &[egui::TextureHandle]) -> bool {
+fn exclude_grid(
+    ui: &mut egui::Ui,
+    settings: &mut Settings,
+    tiles: &[egui::TextureHandle],
+    hex_tiles: &[egui::TextureHandle],
+) -> bool {
     let mut changed = false;
+    if settings.tiling == Tiling::HexagonalCarlsonSmith {
+        for group in HEX_MOTIF_GROUPS {
+            ui.horizontal(|ui| {
+                for &i in group {
+                    let name = HEX_MOTIF_NAMES[i];
+                    let excluded = settings.hex_exclude.iter().any(|e| e == name);
+                    let button = match hex_tiles.get(i) {
+                        Some(tex) => egui::Button::image(
+                            egui::Image::new(tex).fit_to_exact_size(egui::vec2(40.0, 40.0)),
+                        ),
+                        None => egui::Button::new(name),
+                    }
+                    .selected(excluded);
+                    let resp = ui.add(button).on_hover_text(name);
+                    if resp.clicked() {
+                        if excluded {
+                            settings.hex_exclude.retain(|e| e != name);
+                        } else {
+                            settings.hex_exclude.push(name.to_string());
+                        }
+                        changed = true;
+                    }
+                }
+            });
+        }
+        return changed;
+    }
     for group in CARLSON_MOTIF_GROUPS {
         ui.horizontal(|ui| {
             for &i in group {
@@ -1352,7 +1423,7 @@ mod tests {
                 egui::Id::unique("root"),
                 egui::UiBuilder::new(),
             );
-            let _ = exclude_grid(&mut root, &mut settings, &[]);
+            let _ = exclude_grid(&mut root, &mut settings, &[], &[]);
             let mut out = ctx.end_pass();
             // No renderer here to apply font/texture uploads.
             out.textures_delta.clear();
@@ -1369,5 +1440,41 @@ mod tests {
             row_counts = rows.values().copied().collect();
         }
         assert_eq!(row_counts, vec![4, 4, 2, 2, 3, 1], "one row per tile family");
+    }
+
+    #[test]
+    fn hex_exclusion_tiles_are_grouped_by_shape_rows() {
+        let ctx = egui::Context::default();
+        let mut settings = Settings::default();
+        settings.tiling = Tiling::HexagonalCarlsonSmith;
+        let mut row_counts: Vec<usize> = Vec::new();
+        for _ in 0..2 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            ctx.begin_pass(raw);
+            let mut root = egui::Ui::new(
+                ctx.clone(),
+                egui::Id::unique("root"),
+                egui::UiBuilder::new(),
+            );
+            let _ = exclude_grid(&mut root, &mut settings, &[], &[]);
+            let mut out = ctx.end_pass();
+            out.textures_delta.clear();
+            let mut rows: std::collections::BTreeMap<i64, usize> = Default::default();
+            for shape in &out.shapes {
+                if let egui::Shape::Rect(r) = &shape.shape {
+                    if r.rect.width() > 10.0 && r.rect.height() > 10.0 {
+                        *rows.entry(r.rect.min.y.round() as i64).or_default() += 1;
+                    }
+                }
+            }
+            row_counts = rows.values().copied().collect();
+        }
+        assert_eq!(row_counts, vec![6, 2, 2], "hexagons, diamonds, triangles");
     }
 }

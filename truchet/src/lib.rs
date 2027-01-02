@@ -72,6 +72,10 @@ pub use config::{
     DEFAULT_FG, MAX_MAPPINGS,
 };
 pub use hex::{cell_decorations, CircleDecoration, HexCell, HexPattern, HexShape};
+pub use hex::motifs::{
+    hex_motif_display_order, hex_motif_index, ALL_HEX_MOTIFS_MASK, HEX_MOTIF_GROUPS,
+    HEX_MOTIF_NAMES,
+};
 pub use tiles::HexTileInstance;
 pub use media::{
     motif_atlas, render_mosaic, render_with, sheet, tile_shm, MosaicTile, MotifAtlas,

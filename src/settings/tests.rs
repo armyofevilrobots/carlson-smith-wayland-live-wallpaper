@@ -41,6 +41,7 @@ fn missing_fields_fall_back_to_defaults() {
     assert_eq!(s.mutation_rate, 5);
     assert_eq!(s.rotation_type, "continuous");
     assert_eq!(s.exclude, vec!["+".to_string()]);
+    assert!(s.hex_exclude.is_empty());
     assert_eq!(s.gui.size, Some([564.0, 852.0]));
     assert!(s.mappings.is_empty(), "serde defaults wait for migrate to add the default mapping");
     let migrated = Settings::from_toml_str("probability = 0.2\n").unwrap();
@@ -801,4 +802,59 @@ fn disabled_mappings_are_ignored_in_effective_config_but_settings_are_kept() {
         old.to_config().unwrap().mappings.as_slice()[0].mapping,
         Mapping::Spin
     );
+}
+
+#[test]
+fn hex_exclude_round_trips_and_filters_hex_motifs() {
+    use crate::settings::{
+        hex_motif_index, ALL_HEX_MOTIFS_MASK, HEX_MOTIF_NAMES,
+    };
+    use truchet::Config as TruchetConfig;
+    use truchet::Pattern;
+
+    let mut s = Settings::default();
+    assert!(s.hex_exclude.is_empty());
+    assert_eq!(s.to_config().unwrap().hex_excluded, 0);
+
+    s.tiling = Tiling::HexagonalCarlsonSmith;
+    s.hex_exclude = vec!["hex-longdiv".to_string(), "diamond-joinall".to_string()];
+    let mask = s.to_config().unwrap().hex_excluded;
+    assert_eq!(
+        mask,
+        (1u16 << hex_motif_index("hex-longdiv").unwrap())
+            | (1u16 << hex_motif_index("diamond-joinall").unwrap())
+    );
+    let text = s.to_toml_string().unwrap();
+    assert!(text.contains("hex_exclude"), "{text}");
+    let back = Settings::from_toml_str(&text).unwrap();
+    assert_eq!(back.hex_exclude, s.hex_exclude);
+
+    // Unknown names and excluding every hex motif are rejected.
+    s.hex_exclude = vec!["not-a-hex-motif".into()];
+    assert!(s.to_config().is_err());
+    s.hex_exclude = HEX_MOTIF_NAMES.iter().map(|n| n.to_string()).collect();
+    assert_eq!(s.to_config().unwrap_err(), "cannot exclude all hex tile motifs");
+    let _ = ALL_HEX_MOTIFS_MASK;
+
+    // Engine filtering: exclude hex-foureyes (index 3) from top-level hex cells.
+    let cfg = TruchetConfig {
+        base: 64,
+        passes: 0,
+        probability: 0.0,
+        excluded: 0,
+        hex_excluded: 1u16 << hex_motif_index("hex-foureyes").unwrap(),
+        tiling: Tiling::HexagonalCarlsonSmith,
+        ..TruchetConfig::default()
+    };
+    let pattern = Pattern::with_seed(
+        320,
+        240,
+        cfg,
+        truchet::rng::stable_seed(320, 240),
+    );
+    assert!(pattern.hex_tile_instances().iter().all(|t| t.design != 3));
+
+    // Old configs without hex_exclude default to no hex exclusions.
+    let missing: Settings = toml::from_str("theme = \"nord-dark\"\n").unwrap();
+    assert!(missing.hex_exclude.is_empty());
 }

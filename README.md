@@ -26,8 +26,10 @@ When Hexagonal Carlson-Smith is selected, the Subdivision strategy list also off
 - **tri-mirror-radius**: every tile is decomposed `subdivision_passes` times, then tiles are decomposed again once per ring of `radius × tile_size` their corners lie entirely outside. The **Radius** slider (default 4.0, range 0.25–16.0; `--tri-mirror-radius`) controls the ring spacing.
 
 Switching back to square Carlson-Smith hides both options and resets the strategy to `symmetric-in`.
-Square motif exclusions apply only to Carlson-Smith tiling. Set `tiling = "hexagonal-carlson-smith"`
-in `config.toml` (the default is `tiling = "carlson-smith"`).
+The Settings GUI's **Exclude motifs** section follows the active tiling: Carlson-Smith shows the 16 square
+motifs (`exclude` in `config.toml`), and Hexagonal Carlson-Smith shows the 10 hex/diamond/triangle motif families
+(`hex_exclude`) grouped by shape (hexagons, diamonds, triangles). Set `tiling = "hexagonal-carlson-smith"` in
+`config.toml` (the default is `tiling = "carlson-smith"`).
 
 ## Mappings
 Choose with `--mapping` (or the Mapping dropdown in the Settings GUI). The same pattern under each screen mapping:
@@ -52,7 +54,7 @@ carlson-smith-wayland-live-wallpaper \
   --next-mapping --mapping sinusoidal --sinusoidal-amplitude 0.2 --sinusoidal-scale 1.5
 ```
 
-In `config.toml` the chain is stored as `[[mappings]]` tables; older flat single-mapping keys are migrated automatically. Each mapping entry in the GUI also has a **Disabled** toggle (left of the trashcan): it keeps all of that mapping's settings but ignores it when the effective mapping chain is computed; if every mapping is disabled the chain falls back to a single Linear mapping.
+In `config.toml` the chain is stored as `[[mappings]]` tables; older flat single-mapping keys are migrated automatically. Each mapping entry in the GUI also has a Material-style toggle (left of the trashcan, showing the Google Fonts toggle-on/toggle-off icon): it keeps all of that mapping's settings but ignores it when the effective mapping chain is computed; if every mapping is disabled the chain falls back to a single Linear mapping.
 
 ## Available Themes
 #### Yes, there are a lot. I'm sorry for your scroll finger. It's a long trip to the install docs.

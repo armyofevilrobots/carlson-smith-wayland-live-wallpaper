@@ -80,6 +80,7 @@ impl App {
             || cfg.debug_tiles != self.cfg.debug_tiles
             || cfg.outline_hex_tiles != self.cfg.outline_hex_tiles
             || cfg.excluded != self.cfg.excluded
+            || cfg.hex_excluded != self.cfg.hex_excluded
             || cfg.subdivision_strategy != self.cfg.subdivision_strategy
             || cfg.tri_mirror_radius != self.cfg.tri_mirror_radius
             || cfg.tiling != self.cfg.tiling;

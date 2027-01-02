@@ -46,6 +46,7 @@ pub struct Preset {
     pub mutation_type: String,
     // Exclude motifs
     pub exclude: Vec<String>,
+    pub hex_exclude: Vec<String>,
     // Mapping (kept last so TOML emits `[[mappings]]` at the end)
     pub mappings: Vec<MappingSpec>,
 }
@@ -71,6 +72,7 @@ impl Default for Preset {
             mutation_rate: s.mutation_rate,
             mutation_type: s.mutation_type,
             exclude: s.exclude,
+            hex_exclude: s.hex_exclude,
             mappings: s.mappings,
         }
     }
@@ -98,6 +100,7 @@ impl Preset {
             mutation_rate: settings.mutation_rate,
             mutation_type: settings.mutation_type.clone(),
             exclude: settings.exclude.clone(),
+            hex_exclude: settings.hex_exclude.clone(),
             mappings: settings.mappings.clone(),
         }
     }
@@ -122,6 +125,7 @@ impl Preset {
         settings.mutation_rate = self.mutation_rate;
         settings.mutation_type = self.mutation_type.clone();
         settings.exclude = self.exclude.clone();
+        settings.hex_exclude = self.hex_exclude.clone();
         settings.mappings = self.mappings.clone();
 
         // Keep values valid even for hand-edited preset files.
@@ -348,6 +352,7 @@ mod tests {
         source.mutation_rate = 4;
         source.mutation_type = "batch".into();
         source.exclude = vec!["+".into(), "0".into()];
+        source.hex_exclude = vec!["hex-shortdiv".into(), "tri-threedots".into()];
         source.mappings = vec![
             MappingSpec {
                 mapping: Mapping::Hyperbolic,
@@ -399,6 +404,7 @@ mod tests {
         assert_eq!(target.resorption_rate, 7);
         assert_eq!(target.mutation_rate, 4);
         assert_eq!(target.exclude, vec!["+", "0"]);
+        assert_eq!(target.hex_exclude, vec!["hex-shortdiv", "tri-threedots"]);
         assert_eq!(target.mappings.len(), 2);
         assert_eq!(target.mappings[0].hyperbolic_scale, 2.0);
         assert_eq!(target.mappings[1].spin_rate, 0.1);
@@ -469,6 +475,7 @@ mod tests {
         let preset: Preset = toml::from_str("theme = \"gruvbox-dark\"\n").unwrap();
         assert_eq!(preset.theme.as_deref(), Some("gruvbox-dark"));
         assert_eq!(preset.tiling, Tiling::CarlsonSmith);
+        assert!(preset.hex_exclude.is_empty());
         assert_eq!(preset.tri_mirror_radius, 4.0);
         assert_eq!(preset.tile_size, 180);
         assert_eq!(preset.probability, 0.9);

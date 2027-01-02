@@ -30,6 +30,40 @@ pub fn families() -> &'static [HexMotifFamily] {
     HEX_MOTIF_FAMILIES
 }
 
+/// Names of all ten hexagonal motif families in catalog order.
+pub const HEX_MOTIF_NAMES: [&str; 10] = [
+    "hex-longdiv",
+    "hex-shortdiv",
+    "hex-sixdotsdonut",
+    "hex-foureyes",
+    "hex-sextopus",
+    "hex-sextopusback",
+    "diamond-shortarcs",
+    "diamond-joinall",
+    "tri-joinall",
+    "tri-threedots",
+];
+
+/// Display groups for the Settings GUI's Exclude motifs grid, one row per
+/// shape: hexagons, diamonds, then triangles.
+pub const HEX_MOTIF_GROUPS: [&[usize]; 3] = [&[0, 1, 2, 3, 4, 5], &[6, 7], &[8, 9]];
+
+/// Bitmask with every hex motif bit set.
+pub const ALL_HEX_MOTIFS_MASK: u16 = (1u16 << 10) - 1;
+
+/// Index of a hex motif family by its name.
+pub fn hex_motif_index(name: &str) -> Option<usize> {
+    HEX_MOTIF_NAMES.iter().position(|&n| n == name)
+}
+
+/// Motif indices in display order (groups flattened).
+pub fn hex_motif_display_order() -> Vec<usize> {
+    HEX_MOTIF_GROUPS
+        .iter()
+        .flat_map(|g| g.iter().copied())
+        .collect()
+}
+
 /// Index of the first family of a shape in the global catalog.
 pub fn shape_base(shape: HexShape) -> usize {
     match shape {

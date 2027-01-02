@@ -54,7 +54,12 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   (60° hex, 180° diamond, 120° triangle), so the cell partition and inverse-base alignment stay exact.
 - Motif selection: per-shape shuffled design decks (6/2/2 families), random design rotation from the reference set
   (`0..5` 60° steps for hex, `0,180°` for diamond, `0,120,240°` for triangle, stored in 30° units as
-  `[0,2,4,6,8,10]`, `[0,6]`, `[0,4,8]`). Square `exclude` does not apply to hex mode.
+  `[0,2,4,6,8,10]`, `[0,6]`, `[0,4,8]`). Square `exclude` applies to square mode; hex mode uses
+  `Settings.hex_exclude` (names from `HEX_MOTIF_NAMES`, default empty), decoded by `Settings::hex_exclude_mask`
+  into `Config.hex_excluded: u16` and used to filter each shape's `DesignDeck` (bit `global_family(shape, design)`).
+  All ten hex motifs excluded is an error; if all families of one shape are excluded the engine falls back to that
+  shape's full catalog. The Settings GUI shows 6 hex, 2 diamond and 2 triangle thumbnails in
+  `HEX_MOTIF_GROUPS` rows (built with `hex_tile_shm` at radius 20) when Hexagonal Carlson-Smith is active.
 - Round decorations / diameter collision check: every cell exposes a list of `CircleDecoration { x, y, radius }`
   (`truchet/src/hex/decorations.rs::cell_decorations`). Non-inverse cells have circles at all **edge midpoints**;
   inverse cells have circles at all **corners**. Normalized radii: Hex/Diamond ink `1/6` (diameter `1/3`), Hex/Diamond

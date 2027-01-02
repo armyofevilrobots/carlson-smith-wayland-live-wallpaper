@@ -156,6 +156,12 @@ fn motif_catalog_matches_the_reference_manifest() {
             "tri-threedots",
         ]
     );
+    assert_eq!(motifs::HEX_MOTIF_NAMES.to_vec(), motifs::names());
+    assert_eq!(motifs::HEX_MOTIF_GROUPS.concat(), motifs::hex_motif_display_order());
+    assert_eq!(motifs::HEX_MOTIF_GROUPS.iter().map(|g| g.len()).collect::<Vec<_>>(), vec![6, 2, 2]);
+    assert_eq!(motifs::hex_motif_index("hex-longdiv"), Some(0));
+    assert_eq!(motifs::hex_motif_index("tri-threedots"), Some(9));
+    assert_eq!(motifs::hex_motif_index("not-a-motif"), None);
     assert_eq!(motifs::family_count(HexShape::Hex), 6);
     assert_eq!(motifs::family_count(HexShape::Diamond), 2);
     assert_eq!(motifs::family_count(HexShape::Triangle), 2);

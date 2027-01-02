@@ -118,6 +118,33 @@ fn make_pattern(theme: &str, w: usize, h: usize) -> Result<Pattern, String> {
 }
 
 /// The exclusion-accordion thumbnails, drawn like the real Settings window.
+fn hex_motif_tiles(ctx: &egui::Context, palette: &PaletteColors) -> Vec<egui::TextureHandle> {
+    carlson_wallpaper::truchet::hex::motifs::families()
+        .iter()
+        .enumerate()
+        .map(|(gi, fam)| {
+            let design = gi - carlson_wallpaper::truchet::hex::motifs::shape_base(fam.shape);
+            let (w, h, shm) = carlson_wallpaper::truchet::media::hex_tile_shm(
+                fam.shape,
+                design,
+                20,
+                palette.surface,
+                palette.background,
+                false,
+                0,
+                0,
+            );
+            let rgba = carlson_wallpaper::png::from_shm(&shm);
+            let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+            ctx.load_texture(
+                format!("hex-motif-{gi}"),
+                image,
+                egui::TextureOptions::LINEAR,
+            )
+        })
+        .collect()
+}
+
 fn motif_tiles(ctx: &egui::Context, palette: &PaletteColors) -> Vec<egui::TextureHandle> {
     (0..carlson_wallpaper::settings::CARLSON_MOTIF_NAMES.len())
         .map(|motif| {
@@ -177,7 +204,8 @@ fn render_settings_ui(theme: &str, w: usize, h: usize) -> Result<Vec<u8>, String
             egui::UiBuilder::new(),
         );
         let tiles = motif_tiles(&ctx, &palette);
-        let _ = ui::show(&mut root, &mut settings, &theme_names, &tiles);
+        let hex_tiles = hex_motif_tiles(&ctx, &palette);
+        let _ = ui::show(&mut root, &mut settings, &theme_names, &tiles, &hex_tiles);
         let full = ctx.end_pass();
         let ppp = full.pixels_per_point;
         let clipped = ctx.tessellate(full.shapes, ppp);

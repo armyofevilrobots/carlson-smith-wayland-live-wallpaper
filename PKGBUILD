@@ -1,6 +1,6 @@
 # Maintainer: Derek Anderson <derek@armyofevilrobots.com>
 pkgname=carlson-smith-wayland-live-wallpaper
-pkgver=1.9.0
+pkgver=1.10.1
 pkgrel=1
 pkgdesc="Carlson-Smith multi-scale Truchet animated wallpaper for Wayland, with a Settings GUI"
 arch=('x86_64' 'aarch64')
