@@ -4,7 +4,7 @@
 use crate::SS;
 
 /// A rectangle in output pixels.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Rect {
     pub x: usize,
     pub y: usize,

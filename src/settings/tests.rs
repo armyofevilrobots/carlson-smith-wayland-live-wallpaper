@@ -57,6 +57,8 @@ fn defaults_capture_the_desired_configuration() {
     assert_eq!(s.fg, None);
     assert_eq!(s.bg, None);
     assert_eq!(s.subdivision_strategy, "symmetric-out");
+    assert_eq!(s.tiling, Tiling::CarlsonSmith);
+    assert_eq!(Config::default().tiling, Tiling::CarlsonSmith);
     assert_eq!(s.mappings, vec![MappingSpec::default()]);
     let spec = s.mappings[0];
     assert_eq!(spec.mapping, Mapping::Linear);
@@ -96,6 +98,7 @@ fn defaults_capture_the_desired_configuration() {
     let serde_defaults: Settings = toml::from_str("").unwrap();
     assert_eq!(serde_defaults.theme.as_deref(), Some("nord-dark"));
     assert_eq!(serde_defaults.subdivision_strategy, "symmetric-out");
+    assert_eq!(serde_defaults.tiling, Tiling::CarlsonSmith);
     assert_eq!(serde_defaults.probability, 0.9);
     assert_eq!(serde_defaults.tile_size, 180);
     assert_eq!(serde_defaults.passes, 3);
@@ -644,4 +647,25 @@ fn to_config_resolves_theme_and_exclude() {
     assert_eq!(cfg.excluded, 1u16 << 9); // "+"
     let (fg, bg) = s.resolve_colors().unwrap();
     assert_eq!((fg, bg), (0xFF2E3440, 0xFF3B4252));
+}
+
+#[test]
+fn tiling_defaults_round_trips_and_migrates() {
+    // Missing key defaults to square Carlson-Smith.
+    let s: Settings = toml::from_str("theme = \"nord-dark\"\n").unwrap();
+    assert_eq!(s.tiling, Tiling::CarlsonSmith);
+    let migrated = Settings::from_toml_str("config_version = 4\ntiling = \"hexagonal-carlson-smith\"\n").unwrap();
+    assert_eq!(migrated.config_version, 5);
+    assert_eq!(migrated.tiling, Tiling::HexagonalCarlsonSmith);
+    assert_eq!(migrated.to_config().unwrap().tiling, Tiling::HexagonalCarlsonSmith);
+
+    let mut s = Settings::default();
+    s.tiling = Tiling::HexagonalCarlsonSmith;
+    let text = s.to_toml_string().unwrap();
+    assert!(text.contains("tiling = \"hexagonal-carlson-smith\""), "{text}");
+    let back = Settings::from_toml_str(&text).unwrap();
+    assert_eq!(back.tiling, Tiling::HexagonalCarlsonSmith);
+
+    // Unknown values are rejected by serde instead of silently changing tiling.
+    assert!(Settings::from_toml_str("tiling = \"unknown\"\n").is_err());
 }

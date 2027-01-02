@@ -8,7 +8,8 @@ use super::tiles::{
 };
 use super::*;
 use crate::settings::{Mapping, SubdivisionStrategy};
-use crate::truchet::{MappingChain, MappingSpec, Pattern, SUPERSAMPLE};
+use crate::truchet::{MappingChain, MappingSpec, Pattern, Tiling, SUPERSAMPLE};
+use super::hex_tiles::{build_hex_tile_params, create_hex_atlas, hex_tile_instance_data};
 
 fn readback_pixels(
     renderer: &GpuRenderer,
@@ -694,4 +695,182 @@ fn border_pass_draws_red_border_around_changed_tiles() {
     assert_eq!(px(36, 36), [255, 0, 0, 255]);
     assert_eq!(px(55, 55), [255, 0, 0, 255]);
     assert_eq!(px(46, 46), [0x11, 0x22, 0x33, 0xFF]);
+}
+
+fn gpu_render_hex_tiles(
+    renderer: &GpuRenderer,
+    pattern: &Pattern,
+    cfg: &Config,
+) -> (usize, usize, Vec<u8>) {
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let (gw, gh) = pattern.grid();
+    let width = gw * SUPERSAMPLE;
+    let height = gh * SUPERSAMPLE;
+    let atlas = create_hex_atlas(renderer, cfg).unwrap();
+    let tile_pipeline = renderer.create_hex_tile_pipeline(format);
+
+    let params_buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("test hex tile params"),
+        size: std::mem::size_of::<TileParams>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let (params, clear_color) = build_hex_tile_params(
+        pattern.grid(),
+        atlas.cell,
+        atlas.body,
+        atlas.margin,
+        atlas.width,
+        atlas.height,
+        cfg,
+        format.is_srgb(),
+    );
+    renderer
+        .queue
+        .write_buffer(&params_buffer, 0, bytemuck::bytes_of(&params));
+
+    let data = hex_tile_instance_data(pattern);
+    let tile_buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("test hex tiles"),
+        size: (data.len().max(1) * 32) as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    renderer
+        .queue
+        .write_buffer(&tile_buffer, 0, bytemuck::cast_slice(&data));
+    let tile_bind_group = make_tile_bind_group(
+        renderer,
+        &params_buffer,
+        &atlas.sampling_view,
+        &tile_buffer,
+    );
+
+    let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("test hex tiles target"),
+        size: wgpu::Extent3d {
+            width: width as u32,
+            height: height as u32,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    render_tile_pass(
+        renderer,
+        &tile_pipeline,
+        &tile_bind_group,
+        &view,
+        clear_color,
+        data.len() as u32,
+    );
+    let pixels = readback_pixels(renderer, &target, width, height);
+    (width, height, pixels)
+}
+
+#[test]
+fn gpu_hex_tile_pass_matches_cpu_torus_source() {
+    use crate::truchet::rng::stable_seed;
+    let Ok(renderer) = GpuRenderer::new_headless() else {
+        return;
+    };
+    let cfg = Config {
+        base: 64,
+        passes: 2,
+        probability: 0.8,
+        subdivision_strategy: SubdivisionStrategy::None,
+        fg: 0xFFFF_FFFF,
+        bg: 0xFF00_0000,
+        debug_tiles: false,
+        excluded: 0,
+        tiling: Tiling::HexagonalCarlsonSmith,
+        ..Config::default()
+    };
+    let pattern = Pattern::with_seed(320, 240, cfg, stable_seed(320, 240));
+    let (w, h, gpu) = gpu_render_hex_tiles(&renderer, &pattern, &cfg);
+    let cpu = pattern.torus_bgra();
+    assert_eq!(gpu.len(), cpu.len());
+    let (gw, gh) = pattern.grid();
+    assert_eq!((w, h), (gw * SUPERSAMPLE, gh * SUPERSAMPLE));
+    let mut sum = 0u64;
+    let mut count = 0u64;
+    let mut dark = 0usize;
+    let mut bright = 0usize;
+    for (g, c) in gpu.chunks_exact(4).zip(cpu.chunks_exact(4)) {
+        for k in 0..3 {
+            sum += (g[k] as i32 - c[k] as i32).abs() as u64;
+            count += 1;
+        }
+        if g[2] < 64 { dark += 1; }
+        if g[2] > 192 { bright += 1; }
+    }
+    let mean = sum as f64 / count as f64;
+    eprintln!("hex tile GPU vs CPU mean abs diff = {mean:.3}");
+    assert!(mean < 20.0, "hex GPU tile render differs from CPU (mean {mean})");
+    assert!(dark > 0 && bright > 0, "hex GPU tile render is flat");
+}
+
+#[test]
+fn hex_shader_matches_cpu_for_linear_and_sinusoidal() {
+    let Ok(renderer) = GpuRenderer::new_headless() else {
+        return;
+    };
+    let (w, h) = (320usize, 240usize);
+    for mapping in [Mapping::Linear, Mapping::Sinusoidal] {
+        let cfg = Config {
+            base: 64,
+            passes: 2,
+            probability: 0.8,
+            subdivision_strategy: SubdivisionStrategy::None,
+            fg: 0xFFFF_FFFF,
+            bg: 0xFF00_0000,
+            debug_tiles: false,
+            excluded: 0,
+            tiling: Tiling::HexagonalCarlsonSmith,
+            mappings: MappingChain::single(MappingSpec {
+                mapping,
+                sinusoidal_amplitude: 0.25,
+                sinusoidal_scale: 1.0,
+                sinusoidal_cycle: 1.0,
+                ..MappingSpec::default()
+            }),
+            ..Config::default()
+        };
+        let animation_time = if mapping == Mapping::Sinusoidal { 0.3 } else { 0.0 };
+        let mut cpu_pattern = Pattern::with_seed(
+            w,
+            h,
+            cfg,
+            crate::truchet::rng::stable_seed(w, h),
+        );
+        if animation_time != 0.0 {
+            cpu_pattern.set_animation_time(animation_time);
+        }
+        let cpu_shm = cpu_pattern.downsample_full();
+        let cpu: Vec<u8> = cpu_shm
+            .chunks_exact(4)
+            .flat_map(|px| [px[2], px[1], px[0], px[3]])
+            .collect();
+        let gpu = gpu_render(&renderer, &cpu_pattern, &cfg, w, h, animation_time as f32);
+        assert_eq!(gpu.len(), cpu.len());
+        let mut diff_sum = 0u64;
+        let mut dark = 0usize;
+        let mut bright = 0usize;
+        for (g, c) in gpu.chunks_exact(4).zip(cpu.chunks_exact(4)) {
+            diff_sum += (0..3)
+                .map(|i| (g[i] as i32 - c[i] as i32).abs() as u64)
+                .sum::<u64>();
+            if g[0] < 64 { dark += 1; }
+            if g[0] > 192 { bright += 1; }
+        }
+        let mean = diff_sum as f64 / (w * h * 3) as f64;
+        eprintln!("hex {mapping:?}: mean abs diff vs CPU = {mean:.3}");
+        assert!(mean < 20.0, "hex {mapping:?}: GPU differs from CPU (mean {mean})");
+        assert!(dark > 0 && bright > 0, "hex {mapping:?}: output is flat");
+    }
 }

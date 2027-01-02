@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use crate::settings::theme::{theme_name, ThemeArg};
 use crate::settings::{
     motif_index, schedule_name, subdivision_strategy_name, Mapping, MappingSpec, ScheduleType,
-    SubdivisionStrategy, ALL_MOTIFS_MASK, CARLSON_MOTIF_NAMES, MAX_ANIMATION_RATE,
+    SubdivisionStrategy, Tiling, ALL_MOTIFS_MASK, CARLSON_MOTIF_NAMES, MAX_ANIMATION_RATE,
     MAX_MAPPINGS, MAX_SINUSOIDAL_CYCLE, MIN_SINUSOIDAL_CYCLE,
 };
 use crate::truchet::config::{
@@ -319,11 +319,16 @@ pub struct Args {
     )]
     pub subdivision_strategy: SubdivisionStrategyArg,
 
+    /// Tiling geometry: `carlson-smith` (square, default) or `hexagonal-carlson-smith`.
+    #[arg(long, value_enum, default_value_t = Tiling::CarlsonSmith)]
+    pub tiling: Tiling,
+
     /// Base subdivision probability (0.0-1.0), multiplied by the subdivision-strategy factor.
     #[arg(long, default_value_t = 0.9)]
     pub probability: f64,
 
-    /// Size of the largest (level 0) tile in pixels.
+    /// Size of the largest (level 0) tile in pixels (square side for Carlson-Smith,
+    /// hex width for Hexagonal Carlson-Smith).
     #[arg(long, default_value_t = 180)]
     pub tile_size: usize,
 
@@ -343,7 +348,8 @@ pub struct Args {
     #[arg(long, default_value_t = 3)]
     pub passes: usize,
 
-    /// Random tiles to rotate 90 degrees per second (0-50; 0 = static).
+    /// Random tiles to rotate per second (90 degrees for Carlson-Smith, 60 degrees for
+    /// Hexagonal Carlson-Smith; 0-50; 0 = static).
     #[arg(long, default_value_t = 5, value_parser = parse_rate)]
     pub rotation_rate: usize,
 
@@ -653,6 +659,9 @@ impl Args {
         if explicit("subdivision_strategy") {
             s.subdivision_strategy = subdivision_strategy_name(self.subdivision_strategy.into());
         }
+        if explicit("tiling") {
+            s.tiling = self.tiling;
+        }
         if explicit("probability") {
             s.probability = self.probability;
         }
@@ -771,6 +780,7 @@ mod tests {
             args.subdivision_strategy,
             SubdivisionStrategyArg::SymmetricOut
         );
+        assert_eq!(args.tiling, crate::settings::Tiling::CarlsonSmith);
         assert_eq!(args.probability, 0.9);
         assert_eq!(args.tile_size, 180);
         assert_eq!(args.passes, 3);
@@ -810,6 +820,29 @@ mod tests {
         let all = crate::settings::CARLSON_MOTIF_NAMES.join(",");
         let args = Args::parse_from(["prog", "--exclude", all.as_str()]);
         assert!(args.resolve_excluded().is_err());
+    }
+
+    #[test]
+    fn tiling_cli_overrides_config_only_when_explicit() {
+        use crate::settings::Tiling;
+        let mut s = Settings::default();
+        s.tiling = Tiling::HexagonalCarlsonSmith;
+        let matches = Args::command().get_matches_from(["prog"]);
+        let args = Args::from_arg_matches(&matches).unwrap();
+        apply_plain(&args, &mut s, &matches).unwrap();
+        assert_eq!(s.tiling, Tiling::HexagonalCarlsonSmith);
+
+        let mut s = Settings::default();
+        s.tiling = Tiling::HexagonalCarlsonSmith;
+        let matches =
+            Args::command().get_matches_from(["prog", "--tiling", "carlson-smith"]);
+        let args = Args::from_arg_matches(&matches).unwrap();
+        apply_plain(&args, &mut s, &matches).unwrap();
+        assert_eq!(s.tiling, Tiling::CarlsonSmith);
+
+        let mut s = Settings::default();
+        parse_apply(&["prog", "--tiling", "hexagonal-carlson-smith"], &mut s).unwrap();
+        assert_eq!(s.tiling, Tiling::HexagonalCarlsonSmith);
     }
 
     /// CLI defaults must never clobber the config file; only explicit args do.

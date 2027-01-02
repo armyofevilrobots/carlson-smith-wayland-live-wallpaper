@@ -254,7 +254,7 @@ fn color_component(byte: u32, srgb: bool) -> f32 {
     }
 }
 
-fn rgb_components(color: u32, srgb: bool) -> [f32; 3] {
+pub(super) fn rgb_components(color: u32, srgb: bool) -> [f32; 3] {
     [
         color_component(color >> 16, srgb),
         color_component(color >> 8, srgb),

@@ -13,6 +13,7 @@ const MAPPING_WGSL: &str = include_str!("wgsl/mapping.wgsl");
 const MIP_WGSL: &str = include_str!("wgsl/mip.wgsl");
 const BORDER_WGSL: &str = include_str!("wgsl/border.wgsl");
 const TILES_WGSL: &str = include_str!("wgsl/tiles.wgsl");
+const HEX_TILES_WGSL: &str = include_str!("wgsl/hex_tiles.wgsl");
 /// Number of entries in the Perlin permutation storage buffer: two 512-entry
 /// tables (x displacement first, y displacement second).
 const PERLIN_TABLE_LEN: usize = 1024;
@@ -27,6 +28,7 @@ pub(super) struct RendererResources {
     pub(super) mip_shader: wgpu::ShaderModule,
     pub(super) border_shader: wgpu::ShaderModule,
     pub(super) tile_shader: wgpu::ShaderModule,
+    pub(super) hex_tile_shader: wgpu::ShaderModule,
     pub(super) sampler: wgpu::Sampler,
     pub(super) mip_sampler: wgpu::Sampler,
     pub(super) tile_sampler: wgpu::Sampler,
@@ -53,6 +55,10 @@ pub(super) fn create_renderer_resources(
         let tile_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("truchet tiles"),
             source: wgpu::ShaderSource::Wgsl(TILES_WGSL.into()),
+        });
+        let hex_tile_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("truchet hex tiles"),
+            source: wgpu::ShaderSource::Wgsl(HEX_TILES_WGSL.into()),
         });
 
         let mapping_bind_layout =
@@ -262,6 +268,7 @@ pub(super) fn create_renderer_resources(
         mip_shader,
         border_shader,
         tile_shader,
+        hex_tile_shader,
         sampler,
         mip_sampler,
         tile_sampler,
@@ -432,6 +439,48 @@ impl GpuRenderer {
                 multisample: wgpu::MultisampleState::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &self.tile_shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+    }
+
+    pub(super) fn create_hex_tile_pipeline(&self, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("truchet hex tiles"),
+            bind_group_layouts: &[Some(&self.tile_bind_layout)],
+            immediate_size: 0,
+        });
+        self.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("truchet hex tiles"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &self.hex_tile_shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.hex_tile_shader,
                     entry_point: Some("fs_main"),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {

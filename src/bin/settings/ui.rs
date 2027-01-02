@@ -4,8 +4,8 @@ use carlson_wallpaper::settings::presets::{
     delete_preset, list_preset_names, load_preset, save_preset, validate_preset_name,
 };
 use carlson_wallpaper::settings::{
-    Mapping, MappingSpec, Settings, CARLSON_MOTIF_GROUPS, CARLSON_MOTIF_NAMES, MAX_ANIMATION_RATE,
-    MAX_MAPPINGS, MAX_SINUSOIDAL_CYCLE, MIN_SINUSOIDAL_CYCLE,
+    Mapping, MappingSpec, Settings, Tiling, CARLSON_MOTIF_GROUPS, CARLSON_MOTIF_NAMES,
+    MAX_ANIMATION_RATE, MAX_MAPPINGS, MAX_SINUSOIDAL_CYCLE, MIN_SINUSOIDAL_CYCLE,
 };
 use carlson_wallpaper::truchet::config::{
     MAX_HYPERBOLIC_SCALE, MAX_PERLIN_AMPLITUDE, MAX_PERLIN_OCTAVES, MAX_PERLIN_RATE,
@@ -107,6 +107,37 @@ pub fn show(
             }) {
                 settings.accordions.insert("appearance".to_string(), open);
                 changed = true;
+            }
+            ui.separator();
+            // Tiling ----------------------------------------------------------
+            {
+                let tiling_open = accordion_open(settings, "tiling", true);
+                let tiling_title = if tiling_open {
+                    "Tiling".to_string()
+                } else {
+                    format!("Tiling ({})", settings.tiling.display_name())
+                };
+                if let Some(open) = heading_accordion(ui, "tiling", &tiling_title, tiling_open, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Tiling");
+                        let mut selected = settings.tiling;
+                        egui::ComboBox::from_id_salt("tiling_combo")
+                            .selected_text(selected.display_name())
+                            .width(220.0)
+                            .show_ui(ui, |ui| {
+                                for t in [Tiling::CarlsonSmith, Tiling::HexagonalCarlsonSmith] {
+                                    ui.selectable_value(&mut selected, t, t.display_name());
+                                }
+                            });
+                        if selected != settings.tiling {
+                            settings.tiling = selected;
+                            changed = true;
+                        }
+                    });
+                }) {
+                    settings.accordions.insert("tiling".to_string(), open);
+                    changed = true;
+                }
             }
             ui.separator();
             // Subdivision ----------------------------------------------------
@@ -332,6 +363,9 @@ pub fn show(
             if let Some(open) = heading_accordion(ui, "exclude", "Exclude motifs", accordion_open(settings, "exclude", false), |ui| {
                 ui.label("Click a tile to exclude it (press again to enable).");
                 ui.label("Excluded tiles appear pressed:");
+                if settings.tiling == Tiling::HexagonalCarlsonSmith {
+                    ui.label("Square motif exclusions apply only to Carlson-Smith tiling.");
+                }
                 changed |= exclude_grid(ui, settings, tiles);
             }) {
                 settings.accordions.insert("exclude".to_string(), open);

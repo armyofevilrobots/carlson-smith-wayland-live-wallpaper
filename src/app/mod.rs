@@ -9,7 +9,7 @@
 //! * `app_frames`: frame-callback throttling and shm commits;
 //! * `app_surfaces`: background layer surface lifecycle and sleep handling;
 //! * `app_input`: background-click shortcut glue;
-//! * `gpu`: wgpu renderer (`GpuRenderer`, `GpuSurface`, `mapping.wgsl`);
+//! * `gpu`: wgpu renderer (`GpuRenderer`, `GpuSurface`, `mapping.wgsl`, `hex_tiles.wgsl`);
 //! * `wayland`: the Wayland protocol handlers (`capabilities`, `seat_handler`,
 //!   `keyboard_handler`, `pointer_handler` and the rest).
 

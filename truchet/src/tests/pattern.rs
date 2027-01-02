@@ -26,6 +26,7 @@ fn shape_mutations_replace_motifs_within_allowed_set() {
         },
     );
     let before: Vec<(usize, usize, usize, u8, u8)> = pattern
+        .square()
         .tiles
         .iter()
         .map(|t| (t.x, t.y, t.depth, t.motif, t.rot))
@@ -33,7 +34,7 @@ fn shape_mutations_replace_motifs_within_allowed_set() {
     let dirty = pattern.mutate(300);
     assert!(!dirty.is_empty(), "mutations should produce dirty rects");
     let mut changed = 0;
-    for (t, b) in pattern.tiles.iter().zip(&before) {
+    for (t, b) in pattern.square().tiles.iter().zip(&before) {
         // Position, size and rotation are untouched; only the motif moves.
         assert_eq!((t.x, t.y, t.depth, t.rot), (b.0, b.1, b.2, b.4));
         assert!(t.motif < CARLSON_MOTIFS.len() as u8);
@@ -62,7 +63,7 @@ fn shape_mutations_respect_exclusions_over_time() {
     );
     for _ in 0..20 {
         pattern.mutate(200);
-        for t in &pattern.tiles {
+        for t in &pattern.square().tiles {
             assert!(t.motif < CARLSON_MOTIFS.len() as u8);
             assert_ne!(t.motif, 9);
             assert_ne!(t.motif, 4);
@@ -82,7 +83,7 @@ fn live_pattern_honors_exclusions() {
         },
     );
     for _ in 0..3 {
-        assert!(pattern.tiles.iter().all(|t| t.motif != 4 && t.motif != 9));
+        assert!(pattern.square().tiles.iter().all(|t| t.motif != 4 && t.motif != 9));
         pattern.resorb(200);
     }
 }
@@ -93,14 +94,14 @@ fn live_pattern_uses_all_allowed_motifs() {
     // Default: "+" (index 9) is excluded and all other 15 motifs (including
     // the blank 0) appear.
     let mut pattern = test_pattern(1920, 1080, Config::default());
-    let used: std::collections::HashSet<u8> = pattern.tiles.iter().map(|t| t.motif).collect();
+    let used: std::collections::HashSet<u8> = pattern.square().tiles.iter().map(|t| t.motif).collect();
     assert_eq!(used.len(), CARLSON_MOTIFS.len() - 1);
     assert!(!used.contains(&9), "\"+\" is excluded by default");
     assert!(used.contains(&(BLANK_MOTIF_INDEX as u8)));
 
     // Animation keeps dealing from the same shuffled deck.
     pattern.resorb(200);
-    let used: std::collections::HashSet<u8> = pattern.tiles.iter().map(|t| t.motif).collect();
+    let used: std::collections::HashSet<u8> = pattern.square().tiles.iter().map(|t| t.motif).collect();
     assert_eq!(used.len(), CARLSON_MOTIFS.len() - 1);
     assert!(!used.contains(&9));
     assert!(used.contains(&(BLANK_MOTIF_INDEX as u8)));
@@ -114,7 +115,7 @@ fn live_pattern_uses_all_allowed_motifs() {
             ..Config::default()
         },
     );
-    let used: std::collections::HashSet<u8> = pattern.tiles.iter().map(|t| t.motif).collect();
+    let used: std::collections::HashSet<u8> = pattern.square().tiles.iter().map(|t| t.motif).collect();
     assert_eq!(used.len(), CARLSON_MOTIFS.len() - 1);
     assert!(used.contains(&9));
     assert!(!used.contains(&(BLANK_MOTIF_INDEX as u8)));
@@ -128,7 +129,7 @@ fn live_pattern_uses_all_allowed_motifs() {
             ..Config::default()
         },
     );
-    let used: std::collections::HashSet<u8> = pattern.tiles.iter().map(|t| t.motif).collect();
+    let used: std::collections::HashSet<u8> = pattern.square().tiles.iter().map(|t| t.motif).collect();
     assert_eq!(used.len(), CARLSON_MOTIFS.len());
 }
 
@@ -225,12 +226,12 @@ fn profile_warp(mapping: crate::Mapping) {
     let mut p = test_pattern(w, h, cfg);
     eprintln!("[prof] Pattern::new (incl. first warp): {:?}", t.elapsed());
 
-    let lut = p.warp.take().unwrap();
+    let lut = p.square_mut().warp.take().unwrap();
     let t = Instant::now();
     let periodic = p.periodic_source();
     eprintln!("[prof] periodic_source: {:?}", t.elapsed());
     let t = Instant::now();
-    let mips = WarpMips::from_ss(&periodic, p.grid.0, p.grid.1);
+    let mips = WarpMips::from_ss(&periodic, p.grid().0, p.grid().1);
     eprintln!("[prof] WarpMips::from_ss: {:?}", t.elapsed());
     let t = Instant::now();
     let mut warped = vec![0u32; w * h];
@@ -239,7 +240,7 @@ fn profile_warp(mapping: crate::Mapping) {
     let t = Instant::now();
     let _ = p.downsample_full();
     eprintln!("[prof] downsample_full: {:?}", t.elapsed());
-    p.warp = Some(lut);
+    p.square_mut().warp = Some(lut);
 }
 
 /// The incremental torus source must equal a naive render of every tile
@@ -260,12 +261,12 @@ fn periodic_source_matches_a_naive_torus_render() {
         let p = test_pattern(w, h, cfg);
         let incremental = p.periodic_source();
 
-        let (gw, gh) = p.grid;
+        let (gw, gh) = p.grid();
         let (cw, ch) = (gw * SS, gh * SS);
         let mut naive = vec![cfg.bg; cw * ch];
         let clip = Clip { x0: 0, y0: 0, x1: cw, y1: ch };
         let (wi, hi) = (gw as isize, gh as isize);
-        for t in &p.tiles {
+        for t in &p.square().tiles {
             let r = t.rect(cfg.base);
             let m = overflow_margin(r.w);
             let mut xs = vec![0isize];
@@ -287,7 +288,7 @@ fn periodic_source_matches_a_naive_torus_render() {
                     draw_tile_offset(
                         &mut naive, gw, gh, t.x, t.y, ox as f64, oy as f64,
                         t.size(cfg.base), t.depth & 1 == 1, t.rot as usize, t.mirror,
-                        cfg.fg, cfg.bg, &p.polys[t.motif as usize], clip,
+                        cfg.fg, cfg.bg, &p.square().polys[t.motif as usize], clip,
                     );
                 }
             }
@@ -570,11 +571,11 @@ fn assert_mirrored(out: &[u8], w: usize, h: usize, label: &str) {
 }
 
 fn assert_tiles_mirrored(p: &Pattern) {
-    let (gw, gh) = p.grid;
-    let quarter: Vec<_> = p.tiles.iter().filter(|t| t.mirror == 0).collect();
+    let (gw, gh) = p.grid();
+    let quarter: Vec<_> = p.square().tiles.iter().filter(|t| t.mirror == 0).collect();
     assert!(quarter.iter().all(|t| t.x < gw / 2 && t.y < gh / 2));
     for t in &quarter {
-        let s = t.size(p.cfg.base);
+        let s = t.size(p.config().base);
         for (x, y, mirror) in [
             (t.x, t.y, 0),
             (t.x, gh - t.y - s, MIRROR_Y),
@@ -582,6 +583,7 @@ fn assert_tiles_mirrored(p: &Pattern) {
             (gw - t.x - s, gh - t.y - s, MIRROR_X | MIRROR_Y),
         ] {
             let found = p
+                .square()
                 .tiles
                 .iter()
                 .find(|tt| tt.x == x && tt.y == y)
@@ -593,7 +595,7 @@ fn assert_tiles_mirrored(p: &Pattern) {
             );
         }
     }
-    assert_eq!(p.tiles.len(), quarter.len() * 4);
+    assert_eq!(p.square().tiles.len(), quarter.len() * 4);
 }
 
 #[test]
@@ -609,8 +611,8 @@ fn symmetric_pattern_mirrors_the_top_left_quarter() {
     let (w, h) = (600, 350);
     let p = test_pattern(w, h, cfg);
     // Even tile counts, grid centred on the screen.
-    assert_eq!(p.grid, (640, 384));
-    assert_eq!(p.view, (20, 17));
+    assert_eq!(p.grid(), (640, 384));
+    assert_eq!(p.view(), (20, 17));
     assert_tiles_mirrored(&p);
 }
 
@@ -689,11 +691,13 @@ fn symmetric_strategies_favour_centre_or_corner() {
         };
         let p = Pattern::with_seed(w, h, cfg, crate::rng::stable_seed(w, h));
         let corner = p
+            .square()
             .tiles
             .iter()
             .filter(|t| t.x < base && t.y < base)
             .count();
         let centre = p
+            .square()
             .tiles
             .iter()
             .filter(|t| {
@@ -766,7 +770,7 @@ fn debug_tile_borders_are_drawn_for_rotated_tiles() {
 
     let _ = p.rotate(1);
     let out = p.downsample_full();
-    let rotated: Vec<_> = p.tiles.iter().filter(|t| t.changed).collect();
+    let rotated: Vec<_> = p.square().tiles.iter().filter(|t| t.changed).collect();
     assert_eq!(rotated.len(), 1);
     let t = rotated[0];
     let s = t.size(cfg.base);
@@ -802,7 +806,7 @@ fn debug_tile_borders_follow_the_mirror() {
     let mut p = test_pattern(w, h, cfg);
     let _ = p.rotate(1);
     let out = p.downsample_full();
-    let rotated: Vec<_> = p.tiles.iter().filter(|t| t.changed).collect();
+    let rotated: Vec<_> = p.square().tiles.iter().filter(|t| t.changed).collect();
     assert_eq!(rotated.len(), 4, "one tile per mirrored quarter");
     for t in &rotated {
         let s = t.size(cfg.base);
@@ -846,7 +850,7 @@ fn torus_source_includes_debug_tile_borders() {
     let (gw, _gh) = p.grid();
     let ss = crate::SUPERSAMPLE;
     let stride = gw * ss * 4;
-    let rotated: Vec<_> = p.tiles.iter().filter(|t| t.changed).collect();
+    let rotated: Vec<_> = p.square().tiles.iter().filter(|t| t.changed).collect();
     assert_eq!(rotated.len(), 4);
     for t in &rotated {
         let s = t.size(cfg.base);
@@ -922,7 +926,7 @@ fn debug_tile_borders_are_drawn_for_mutation() {
     let mut p = test_pattern(w, h, cfg);
     let _ = p.mutate(1);
     let out = p.downsample_full();
-    let mutated: Vec<_> = p.tiles.iter().filter(|t| t.changed).collect();
+    let mutated: Vec<_> = p.square().tiles.iter().filter(|t| t.changed).collect();
     assert_eq!(mutated.len(), 1, "one mutated tile");
     let t = mutated[0];
     assert_debug_border(&out, t.x, t.y, t.size(cfg.base), w);
@@ -941,10 +945,10 @@ fn debug_tile_borders_are_drawn_for_resorption() {
     };
     let (w, h) = (512, 384);
     let mut p = test_pattern(w, h, cfg);
-    assert!(p.tiles.iter().all(|t| !t.changed));
+    assert!(p.square().tiles.iter().all(|t| !t.changed));
     let _ = p.resorb(200);
     let out = p.downsample_full();
-    let changed: Vec<_> = p.tiles.iter().filter(|t| t.changed).collect();
+    let changed: Vec<_> = p.square().tiles.iter().filter(|t| t.changed).collect();
     assert!(
         !changed.is_empty(),
         "resorption should have changed some tiles"

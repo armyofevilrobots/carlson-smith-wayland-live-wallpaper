@@ -12,6 +12,57 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - Quarter-turn rotation is safe: connection points are invariant as a set under 0/90/180/270°, and arcs meet edges perpendicularly, so rotated tiles still join neighbors.
 - The motif list is Carlson's 15 motifs plus a blank motif named `0` at index 15 (`BLANK_MOTIF_INDEX`, `BLANK_MOTIF_BIT`). `tile_polygons(&[])` returns no polygons, so the blank tile is completely transparent: nothing is drawn for it and whatever is underneath (the background at depth 0, or the parent tile when it is a subdivision child) shows through, for both normal and inverted tiles. The captured defaults are `Config::default().excluded = DEFAULT_EXCLUDED` (`1 << 9`, i.e. `+`) and `Settings::default().exclude = ["+"]`; `Settings::migrate` (config_version 1) still appends "0" to the exclude list of older config files. Use `1 << 15` / `BLANK_MOTIF_BIT` for the blank bit.
 
+## Hexagonal Carlson-Smith tiling
+- Config: `tiling` in `Settings`/`Config`, enum `Tiling { CarlsonSmith, HexagonalCarlsonSmith }`
+  (`carlson-smith` default, `hexagonal-carlson-smith`); `Settings::CURRENT_VERSION = 5` (version 5 added the key;
+  older files default to CarlsonSmith). GUI accordion `Tiling` (id `tiling`) sits immediately after Theme and before
+  Subdivision; CLI `--tiling`. Presets include `tiling`.
+- Reference source: `/home/derek/workspace/creative/aoe_art_sketches`, `src/hexrecur/hextile.rs` and
+  `tilecache.rs` (commit a2f7a5e). Ten motif families (6 hex, 2 diamond, 2 triangle), each with ink and inverse
+  geometry; canonical r-0 outlines are baked into `truchet/src/hex/motif_data.rs` (20 cells, 62 exterior polygons,
+  6867 exterior vertices + 90 hole vertices, 3 holes). Reference names: `hex-longdiv`, `hex-shortdiv`,
+  `hex-sixdotsdonut`, `hex-foureyes`, `hex-sextopus`, `hex-sextopusback`; `diamond-shortarcs`, `diamond-joinall`;
+  `tri-joinall`, `tri-threedots`. The reference's pre-rotated geometry and its double-rotated invert loop are not
+  copied; we bake r-0 and rotate canonical outlines cleanly.
+- Shapes (normalized, size = circumradius for hex/tri, side for diamond; raw orientation matches `hextile.rs`):
+  hex vertices `0°,60°,…,300°`; diamond vertices `(±0.5,0),(0,±√3/2)`; triangle vertices `0°,120°,240°`.
+  Six equal-area decomposition rules (parent local frame, size 1):
+  - Hex → 3 Diamonds (`hexagon_3sym`): offsets at radius 0.5 angles `0,120,240°`, rotation `0,120,240°`, scale 1.
+  - Hex → 6 Triangles (`tri_for_symmetry`): offsets `(1/√3)(cos(60k+30°), sin(60k+30°))`, scale `1/√3`,
+    rotation `210°+60k`.
+  - Diamond → 2 Triangles: offsets `(0, ±√3/6)`, scale `1/√3`, rotation `90°/270°`.
+  - Diamond → Hex + 2 Triangles: hex offset 0 scale 1/2; tri offsets `(0, ±1/√3)`, scale `1/(2√3)`,
+    rotation `90°/270°`.
+  - Triangle → 4 Triangles: corner offsets `0.5·v_k`, scale 1/2, rotation 0; central offset 0, scale 1/2,
+    rotation 180°.
+  - Triangle → Hex + 3 Triangles: hex offset 0 scale `1/√3`, rotation 30°; corner offsets `(2/3)·v_k`,
+    scale 1/3, rotation 0.
+  Note the reference `DecompositionStrategy::Default` currently uses a different mixed rule
+  (Hex→3 half-hexes+3 half-diamonds, Tri→Diamond+2Tri); this app deliberately follows the six rules above.
+- Lattice: flat-top hexes; rectangular period `3R × √3R` contains 2 hexes (`R = tile_size/2`, so `tile_size` is
+  hex width). For screen `w×h`: `nx=ceil(w/(3R))`, `ny=ceil(h/(√3R))`, `grid_w=round(3R nx)`,
+  `grid_h=round(√3R ny)`, `sx=grid_w/(3nx)`, `sy=grid_h/(√3ny)` (slight anisotropic rounding keeps the texture
+  period exact). Centres are the two sublattices `(3a, √3b)` and `(3a+1.5, √3b+√3/2)` in normalized units,
+  scaled by `(sx,sy)`. Example 1920x1080, tile_size 180: nx=8, ny=7, grid=2160x1091, 112 top-level hexes.
+  Top-level cells straddle the period edges, so GPU and CPU render wrapped copies at ±grid_w/±grid_h.
+- Per-cell state (`HexCell`): centre, `(rx,ry)` pixels per normalized unit, shape, design family, shape rotation
+  (30° steps, fixed by decomposition), design rotation (30° steps, adds to shape rotation for ink), invert
+  (depth parity), depth, group id/parent snapshot for resorption. Shape rotation top-level is always 0; rotation
+  animation changes only the design angle (+60° per tick), so the cell partition stays exact.
+- Motif selection: per-shape shuffled design decks (6/2/2 families), random design rotation from the reference set
+  (`0..5` 60° steps for hex, `0,180°` for diamond, `0,120,240°` for triangle, stored in 30° units as
+  `[0,2,4,6,8,10]`, `[0,6]`, `[0,4,8]`), inverse by odd depth. Square `exclude` does not apply to hex mode.
+- Marching margin: `OVERFLOW_SCALE = 0.6` of the cell radius (reference invert bases reach ~1.6), used for bounds,
+  dirty rects and torus wrap tests. `MIN_CHILD_PX = 2`.
+- CPU path: `truchet/src/hex/{geometry,motifs,motif_data,layout,draw,pattern}.rs`; `Pattern` in
+  `truchet/src/pattern.rs` is a facade over `SquarePattern` (`truchet/src/square.rs`, the moved original engine)
+  and `HexPattern`. `draw_cell` fills the shape bg, then ink polygons (holes bg). Debug borders are bbox rectangles.
+- GPU path: `src/app/gpu/hex_tiles.rs` + `wgsl/hex_tiles.wgsl`; 20-cell R8Unorm ink atlas from
+  `truchet::media::hex_motif_atlas` (5×4; for base 180: 2880×2304, body 360, margin 108, ~6.3 MiB). Shape is
+  evaluated analytically in the fragment shader; ink is rotated in the shader by the combined angle. Instances are
+  `[cx, cy, rx, ry, shape, shape_rot30, atlas_cell, ink_rot30]`. `GpuSurface` switches tile pipeline/atlas when
+  `cfg.tiling` changes; `atlas_key` includes tiling and `apply_settings` includes tiling in `tile_changed`.
+
 ## Wayland (wlroots/niri) layer-shell background
 - Stack: `wayland-client` 0.31 + `smithay-client-toolkit` 0.21 (`zwlr_layer_shell_v1`, `wl_shm`).
 - Background surface: `Layer::Background`, namespace `truchet-bg` (for niri `layer-rule`), anchor `TOP|BOTTOM|LEFT|RIGHT`, `exclusive_zone(-1)`, `KeyboardInteractivity::OnDemand` (so a shift-super-click can focus it and report modifiers), size `0x0` (compositor picks).
@@ -62,13 +113,16 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   DMS theme follower, power monitor, tray icon), `gui_manager` (Settings GUI process lifecycle) and the PNG wrapper
   (`app/png.rs` over the `image` crate, also re-exported as `carlson_wallpaper::png`) so examples can render media.
 - Pattern engine lives in the `truchet` library crate (`truchet/`, a workspace member; root depends on it by path).
-  Modules: `config` (`Config`, `Mapping`, `SubdivisionStrategy`, defaults, `subdivision_factor`), `motifs` (the 15
+  Modules: `config` (`Config`, `Mapping`, `Tiling`, `SubdivisionStrategy`, defaults, `subdivision_factor`), `motifs` (the 15
   Figure 7 matchings plus the blank `0`, names/groups, arc geometry and `tile_polygons`), `rng` (`Rng`, `MotifPicker`),
-  `raster` (`Rect`, `Clip`, scanline `fill`, downsampling, shm conversion), `tiles` (`TileState`, mirror flags,
-  `draw_tile*`), `warp` (`WarpLut`, hyperbolic/gravity/sinusoidal/Perlin maps, `WarpMips`, `warp_image`), `pattern` (`Pattern`),
-  `media` (`render_with`, `tile_shm`, `render_mosaic`, `sheet`) and `tests/` grouped by module.
+  `raster` (`Rect`, `Clip`, scanline `fill`, downsampling, shm conversion), `tiles` (`TileState`, `HexTileInstance`, mirror flags,
+  `draw_tile*`), `warp` (`WarpLut`, hyperbolic/gravity/sinusoidal/Perlin maps, `WarpMips`, `warp_image`),
+  `square` (`SquarePattern`, the original square engine), `hex/` (`geometry` = shapes/decomposition transforms,
+  `motifs` = 10 reference families, `motif_data` = baked canonical outlines, `layout` = hex lattice, `draw` = CPU
+  cell rasterizer, `pattern` = `HexPattern`), `pattern` (`Pattern` facade dispatching to square/hex),
+  `media` (`render_with`, `tile_shm`, `render_mosaic`, `sheet`, `hex_motif_atlas`, `hex_tile_shm`) and `tests/` grouped by module.
   `carlson_wallpaper::truchet::*` still resolves through the re-export, and `carlson_wallpaper::settings`
-  re-exports `Config`/`Mapping`/`SubdivisionStrategy`/`CARLSON_MOTIF*` for compatibility.
+  re-exports `Config`/`Mapping`/`Tiling`/`SubdivisionStrategy`/`CARLSON_MOTIF*` for compatibility.
   Tests: `cargo test --workspace` (or `cargo nextest run --workspace`); `Makefile`'s `test` target uses `--workspace`
   because nextest/cargo otherwise only run the root package's tests.
 - Daemon bin `carlson-smith-wayland-live-wallpaper` (`src/main.rs` poll loop): the application lives in `src/app/`:
@@ -108,6 +162,9 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   index), and the 1024-entry Perlin permutation tables are a storage buffer.
   Debug borders (`border.wgsl`) are a separate GPU pass drawing 2-texel red outlines for
   `Pattern::changed_tile_rects()` into mip 0 after tile content and before mip generation.
+  Hexagonal tiling uses `HexTileInstance` (`Pattern::hex_tile_instances()`, including wrapped torus copies),
+  `hex_tiles.rs` (`create_hex_atlas`, `hex_tile_instance_data`, `build_hex_tile_params`) and `wgsl/hex_tiles.wgsl`;
+  `GpuSurface` switches between the square and hex tile pipelines/atlases when `cfg.tiling` changes.
   `App::add_background_surface` ignores an output that already has a surface, and `OutputHandler::new_output` ignores
   events while asleep, so sleep/wake cannot create duplicate `truchet-bg` layers. Animation ticks call
   `GpuSurface::render_tiles` and mark `SurfaceState.needs_redraw`; `main.rs` calls `App::flush_redraws()` once after

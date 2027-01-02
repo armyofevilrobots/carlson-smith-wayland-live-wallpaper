@@ -37,7 +37,7 @@ pub const MAX_ANIMATION_RATE: usize = 50;
 // Re-exported from the `truchet` library crate so `carlson_wallpaper::settings`
 // stays the shared contract for both the daemon and the Settings GUI.
 pub use truchet::config::{
-    Config, Mapping, MappingChain, MappingSpec, SubdivisionStrategy, DEFAULT_BG,
+    Config, Mapping, MappingChain, MappingSpec, SubdivisionStrategy, Tiling, DEFAULT_BG,
     DEFAULT_SINUSOIDAL_CYCLE, DEFAULT_FG, MAX_MAPPINGS, MAX_SINUSOIDAL_CYCLE,
     MIN_SINUSOIDAL_CYCLE,
 };
@@ -133,6 +133,10 @@ pub struct Settings {
     /// the old `gradient` key is still accepted.
     #[serde(default = "default_subdivision_strategy", alias = "gradient")]
     pub subdivision_strategy: String,
+    /// Tiling: `carlson-smith` (square, default) or
+    /// `hexagonal-carlson-smith`.
+    #[serde(default)]
+    pub tiling: Tiling,
     #[serde(default = "default_probability")]
     pub probability: f64,
     #[serde(default = "default_tile_size")]
@@ -293,6 +297,7 @@ impl Default for Settings {
             fg: None,
             bg: None,
             subdivision_strategy: default_subdivision_strategy(),
+            tiling: Tiling::CarlsonSmith,
             probability: default_probability(),
             tile_size: default_tile_size(),
             passes: default_passes(),
@@ -344,13 +349,15 @@ pub fn config_path() -> Option<PathBuf> {
 
 impl Settings {
     /// Current config schema version (see `Settings::migrate`).
-    pub const CURRENT_VERSION: u32 = 4;
+    pub const CURRENT_VERSION: u32 = 5;
 
     /// Upgrade a deserialized config in memory. Version 1 added the blank
     /// `0` motif, which is opt-in: older configs get it added to `exclude` so
     /// it stays disabled until the user enables it. Version 2 replaced the
     /// flat single-mapping keys with `mappings: Vec<MappingSpec>`; older
-    /// flat keys are migrated into a one-element chain. Animation rates are
+    /// flat keys are migrated into a one-element chain. Version 4 widened the
+    /// default Settings window. Version 5 added the `tiling` key, which
+    /// defaults to `CarlsonSmith` for older files. Animation rates are
     /// always clamped to [`MAX_ANIMATION_RATE`].
     fn migrate(mut self) -> Self {
         if self.config_version < 1 {
@@ -579,6 +586,7 @@ impl Settings {
             passes: self.passes,
             probability: self.probability.clamp(0.0, 1.0),
             subdivision_strategy: subdivision_strategy_from_name(&self.subdivision_strategy),
+            tiling: self.tiling,
             fg,
             bg,
             debug_tiles: self.debug_tiles,

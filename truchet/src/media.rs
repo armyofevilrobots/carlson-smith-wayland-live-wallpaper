@@ -2,6 +2,9 @@
 //! debug contact sheet.
 
 use crate::config::Config;
+use crate::hex::draw::draw_design;
+use crate::hex::geometry::{HexCell, HexShape, OVERFLOW_SCALE};
+use crate::hex::motifs::{self as hex_motifs};
 use crate::motifs::{tile_polygons, CARLSON_MOTIFS};
 use crate::pattern::Pattern;
 use crate::raster::{bgra_from_u32, downsample_full_buf, overflow_margin, Clip};
@@ -211,5 +214,154 @@ pub fn sheet() -> (usize, usize, Vec<u8>) {
             );
         }
     }
+    (w, h, downsample_full_buf(&buf, w, h))
+}
+
+/// Number of motif columns in the hexagonal GPU ink atlas (10 families × 2).
+pub const HEX_MOTIF_ATLAS_COLS: usize = 5;
+/// Number of motif rows in the hexagonal GPU ink atlas.
+pub const HEX_MOTIF_ATLAS_ROWS: usize = 4;
+
+/// GPU ink-coverage atlas for the hexagonal tiling.
+///
+/// Cells are laid out in [`HEX_MOTIF_ATLAS_COLS`] × [`HEX_MOTIF_ATLAS_ROWS`]
+/// order, cell = `global_family * 2 + invert`. Each cell contains the
+/// canonical `r-0` design ink (white) on a black background; the cell body
+/// spans the nominal shape radius ±1 and the margin covers the reference
+/// overhang. `r8` holds one coverage byte per texel (255 = ink).
+#[derive(Clone, Debug)]
+pub struct HexMotifAtlas {
+    pub width: usize,
+    pub height: usize,
+    /// Shape body radius in texels (`base * SS / 2`).
+    pub radius: usize,
+    /// Margin around the body in texels.
+    pub margin: usize,
+    pub cols: usize,
+    pub rows: usize,
+    pub r8: Vec<u8>,
+}
+
+/// Build the 20-cell hexagonal ink atlas for a given `base` (hex width in
+/// output pixels, so hex circumradius = `base / 2`).
+pub fn hex_motif_atlas(base: usize) -> HexMotifAtlas {
+    let base = base.max(2);
+    let radius_out = base as f64 / 2.0;
+    let margin_out = ((OVERFLOW_SCALE * radius_out).ceil() as usize).max(1);
+    let cell_out = base + 2 * margin_out;
+    let cols = HEX_MOTIF_ATLAS_COLS;
+    let rows = HEX_MOTIF_ATLAS_ROWS;
+    let w_out = cols * cell_out;
+    let h_out = rows * cell_out;
+    let cw = w_out * SS;
+    let ch = h_out * SS;
+    let mut buf = vec![0u32; cw * ch];
+    let families = hex_motifs::families();
+    for (gi, fam) in families.iter().enumerate() {
+        for inv in [false, true] {
+            let cell_idx = gi * 2 + usize::from(inv);
+            let col = cell_idx % cols;
+            let row = cell_idx / cols;
+            let cx = (col * cell_out) as f64 + cell_out as f64 / 2.0;
+            let cy = (row * cell_out) as f64 + cell_out as f64 / 2.0;
+            let cell = HexCell {
+                cx,
+                cy,
+                rx: radius_out,
+                ry: radius_out,
+                shape: fam.shape,
+                design: 0,
+                shape_rotation: 0,
+                design_rotation: 0,
+                invert: inv,
+                depth: usize::from(inv),
+                changed: false,
+                group: 0,
+                parent: None,
+                group_size: 0,
+            };
+            // Use the family index within its shape catalog.
+            let shape_base = hex_motifs::shape_base(fam.shape);
+            let local_design = (gi - shape_base) as u8;
+            let cell = HexCell {
+                design: local_design,
+                ..cell
+            };
+            let clip = Clip {
+                x0: col * cell_out * SS,
+                y0: row * cell_out * SS,
+                x1: (col + 1) * cell_out * SS,
+                y1: (row + 1) * cell_out * SS,
+            };
+            draw_design(
+                &mut buf,
+                w_out,
+                h_out,
+                &cell,
+                0.0,
+                0.0,
+                0xFFFF_FFFF,
+                0xFF00_0000,
+                clip,
+            );
+        }
+    }
+    let r8 = buf
+        .iter()
+        .map(|&c| if (c & 0x00FF_FFFF) != 0 { 255 } else { 0 })
+        .collect();
+    HexMotifAtlas {
+        width: cw,
+        height: ch,
+        radius: (radius_out * SS as f64).round() as usize,
+        margin: margin_out * SS,
+        cols,
+        rows,
+        r8,
+    }
+}
+
+/// Render one hexagonal motif cell (shape + ink) into a small shm thumbnail.
+#[allow(clippy::too_many_arguments)]
+pub fn hex_tile_shm(
+    shape: HexShape,
+    design: usize,
+    radius: usize,
+    fg: u32,
+    bg: u32,
+    invert: bool,
+    shape_rotation: u8,
+    design_rotation: u8,
+) -> (usize, usize, Vec<u8>) {
+    let radius = radius.max(4);
+    let margin = ((OVERFLOW_SCALE * radius as f64).ceil() as usize).max(1) + 1;
+    let w = 2 * radius + 2 * margin;
+    let h = w;
+    let cell = HexCell {
+        cx: w as f64 / 2.0,
+        cy: h as f64 / 2.0,
+        rx: radius as f64,
+        ry: radius as f64,
+        shape,
+        design: design as u8,
+        shape_rotation,
+        design_rotation,
+        invert,
+        depth: usize::from(invert),
+        changed: false,
+        group: 0,
+        parent: None,
+        group_size: 0,
+    };
+    let cw = w * SS;
+    let ch = h * SS;
+    let mut buf = vec![bg; cw * ch];
+    let clip = Clip {
+        x0: 0,
+        y0: 0,
+        x1: cw,
+        y1: ch,
+    };
+    crate::hex::draw::draw_cell(&mut buf, w, h, &cell, 0.0, 0.0, fg, bg, clip);
     (w, h, downsample_full_buf(&buf, w, h))
 }

@@ -37,11 +37,12 @@ use wayland_client::Proxy;
 
 use crate::settings::Config;
 use crate::truchet::warp::GravityProfile;
-use crate::truchet::{Pattern, MAX_MAPPINGS};
+use crate::truchet::{Pattern, Tiling, MAX_MAPPINGS};
 
 pub mod uniforms;
 
 mod borders;
+mod hex_tiles;
 mod mapping;
 mod mips;
 mod pipelines;
@@ -52,6 +53,7 @@ mod tiles;
 mod tests;
 
 use borders::{make_border_bind_group, render_border_pass, BorderParams, BORDER_DEFAULT_CAPACITY};
+use hex_tiles::{build_hex_tile_params, create_hex_atlas, hex_tile_instance_data};
 use mapping::{make_mapping_bind_group, render_mapping_pass};
 use mips::{generate_mips, make_mip_bind_groups};
 use surface::{choose_formats, create_source_texture};
@@ -91,6 +93,7 @@ pub struct GpuRenderer {
     mip_shader: wgpu::ShaderModule,
     border_shader: wgpu::ShaderModule,
     tile_shader: wgpu::ShaderModule,
+    hex_tile_shader: wgpu::ShaderModule,
     sampler: wgpu::Sampler,
     mip_sampler: wgpu::Sampler,
     tile_sampler: wgpu::Sampler,
@@ -165,6 +168,7 @@ impl GpuRenderer {
             mip_shader: resources.mip_shader,
             border_shader: resources.border_shader,
             tile_shader: resources.tile_shader,
+            hex_tile_shader: resources.hex_tile_shader,
             sampler: resources.sampler,
             mip_sampler: resources.mip_sampler,
             tile_sampler: resources.tile_sampler,
@@ -231,13 +235,14 @@ pub struct GpuSurface {
     /// The mip chain needs regenerating before the next draw.
     needs_mips: bool,
     tile_pipeline: wgpu::RenderPipeline,
+    tile_tiling: Tiling,
     tile_params_buffer: wgpu::Buffer,
     tile_buffer: wgpu::Buffer,
     tile_capacity: usize,
     tile_bind_group: wgpu::BindGroup,
     atlas_sampling_view: wgpu::TextureView,
-    /// (fg, bg, base) the motif atlas was built for.
-    atlas_key: (u32, u32, usize),
+    /// (fg, bg, base, tiling) the motif atlas was built for.
+    atlas_key: (u32, u32, usize, Tiling),
     atlas_cell: f32,
     atlas_body: f32,
     atlas_margin: f32,
@@ -297,7 +302,11 @@ impl GpuSurface {
         let mapping_pipeline = renderer.create_mapping_pipeline(surface_format);
         let mip_pipeline = renderer.create_mip_pipeline(source_format);
         let border_pipeline = renderer.create_border_pipeline(source_format);
-        let tile_pipeline = renderer.create_tile_pipeline(source_format);
+        let tile_pipeline = if cfg.tiling.is_hexagonal() {
+            renderer.create_hex_tile_pipeline(source_format)
+        } else {
+            renderer.create_tile_pipeline(source_format)
+        };
 
         let (source_texture, mip_levels, sampling_view, mip_views) =
             create_source_texture(renderer, pattern, source_format);
@@ -363,8 +372,12 @@ impl GpuSurface {
             mapped_at_creation: false,
         });
 
-        let atlas = create_atlas(renderer, &mip_pipeline, source_format, cfg)?;
-        let atlas_key = (cfg.fg, cfg.bg, cfg.base.max(1));
+        let atlas = if cfg.tiling.is_hexagonal() {
+            create_hex_atlas(renderer, cfg)?
+        } else {
+            create_atlas(renderer, &mip_pipeline, source_format, cfg)?
+        };
+        let atlas_key = (cfg.fg, cfg.bg, cfg.base.max(1), cfg.tiling);
         let tile_bind_group = make_tile_bind_group(
             renderer,
             &tile_params_buffer,
@@ -398,6 +411,7 @@ impl GpuSurface {
             border_bind_group,
             needs_mips: false,
             tile_pipeline,
+            tile_tiling: cfg.tiling,
             tile_params_buffer,
             tile_buffer,
             tile_capacity,
@@ -450,9 +464,21 @@ impl GpuSurface {
             &self.params_buffer,
             &self.gravity_buffer,
         );
-        let atlas_key = (cfg.fg, cfg.bg, cfg.base.max(1));
+        if self.tile_tiling != cfg.tiling {
+            self.tile_pipeline = if cfg.tiling.is_hexagonal() {
+                renderer.create_hex_tile_pipeline(self.source_format)
+            } else {
+                renderer.create_tile_pipeline(self.source_format)
+            };
+            self.tile_tiling = cfg.tiling;
+        }
+        let atlas_key = (cfg.fg, cfg.bg, cfg.base.max(1), cfg.tiling);
         if atlas_key != self.atlas_key {
-            let atlas = create_atlas(renderer, &self.mip_pipeline, self.source_format, cfg)?;
+            let atlas = if cfg.tiling.is_hexagonal() {
+                create_hex_atlas(renderer, cfg)?
+            } else {
+                create_atlas(renderer, &self.mip_pipeline, self.source_format, cfg)?
+            };
             self.atlas_sampling_view = atlas.sampling_view;
             self.atlas_cell = atlas.cell;
             self.atlas_body = atlas.body;
@@ -476,7 +502,11 @@ impl GpuSurface {
     /// Render all tiles from the pattern into mip 0 of the source texture on
     /// the GPU (and the debug borders when enabled). Returns true if rendered.
     pub fn render_tiles(&mut self, renderer: &GpuRenderer, pattern: &Pattern) -> bool {
-        let data = tile_instance_data(pattern);
+        let data = if pattern.tiling().is_hexagonal() {
+            hex_tile_instance_data(pattern)
+        } else {
+            tile_instance_data(pattern)
+        };
         if data.is_empty() {
             return false;
         }
@@ -518,20 +548,37 @@ impl GpuSurface {
     }
 
     fn update_tile_params(&mut self, renderer: &GpuRenderer, cfg: &Config) {
-        let (params, clear_color) = build_tile_params(
-            self.grid,
-            self.atlas_cell,
-            self.atlas_body,
-            self.atlas_margin,
-            self.atlas_width,
-            self.atlas_height,
-            cfg,
-            self.source_format.is_srgb(),
-        );
-        self.clear_color = clear_color;
-        renderer
-            .queue
-            .write_buffer(&self.tile_params_buffer, 0, bytemuck::bytes_of(&params));
+        if cfg.tiling.is_hexagonal() {
+            let (params, clear_color) = build_hex_tile_params(
+                self.grid,
+                self.atlas_cell,
+                self.atlas_body,
+                self.atlas_margin,
+                self.atlas_width,
+                self.atlas_height,
+                cfg,
+                self.source_format.is_srgb(),
+            );
+            self.clear_color = clear_color;
+            renderer
+                .queue
+                .write_buffer(&self.tile_params_buffer, 0, bytemuck::bytes_of(&params));
+        } else {
+            let (params, clear_color) = build_tile_params(
+                self.grid,
+                self.atlas_cell,
+                self.atlas_body,
+                self.atlas_margin,
+                self.atlas_width,
+                self.atlas_height,
+                cfg,
+                self.source_format.is_srgb(),
+            );
+            self.clear_color = clear_color;
+            renderer
+                .queue
+                .write_buffer(&self.tile_params_buffer, 0, bytemuck::bytes_of(&params));
+        }
     }
 
     /// Update only the mapping uniforms (mapping type and its parameters);

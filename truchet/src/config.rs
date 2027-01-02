@@ -103,6 +103,36 @@ pub const MIN_PERLIN_RATE: f64 = 0.0;
 /// Maximum Perlin-displacement z-plane rate.
 pub const MAX_PERLIN_RATE: f64 = 5.0;
 
+/// Which tiling the pattern is built from.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+    clap::ValueEnum,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum Tiling {
+    /// Carlson's square tiling (the original behaviour).
+    #[default]
+    CarlsonSmith,
+    /// Hexagonal Carlson-Smith tiling: hexagons decompose into diamonds and
+    /// triangles.
+    HexagonalCarlsonSmith,
+}
+
+impl Tiling {
+    /// Whether this is the hexagonal tiling.
+    pub fn is_hexagonal(self) -> bool {
+        matches!(self, Tiling::HexagonalCarlsonSmith)
+    }
+
+    /// Human-readable name used by the Settings GUI.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Tiling::CarlsonSmith => "Carlson-Smith",
+            Tiling::HexagonalCarlsonSmith => "Hexagonal Carlson-Smith",
+        }
+    }
+}
+
 /// How the planar pattern is mapped onto the screen.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize,
@@ -467,6 +497,8 @@ pub struct Config {
     pub mappings: MappingChain,
     /// How the subdivision probability varies across the screen.
     pub subdivision_strategy: SubdivisionStrategy,
+    /// Square Carlson-Smith or hexagonal Carlson-Smith tiling.
+    pub tiling: Tiling,
 }
 
 impl Default for Config {
@@ -481,6 +513,7 @@ impl Default for Config {
             excluded: DEFAULT_EXCLUDED,
             mappings: MappingChain::default(),
             subdivision_strategy: SubdivisionStrategy::SymmetricOut,
+            tiling: Tiling::CarlsonSmith,
         }
     }
 }

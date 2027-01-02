@@ -4,6 +4,20 @@ Looks great with DMS/DUX+niri, but will work on hyprland/sway/etc.
 ## TL;DR:
 Animated wallpaper for Wayland/Niri/etc. Displays Carlson-Smith truchets with a variety of scales and themes. Includes a GUI for configuration. Can intelligently match the closest theme to Dux's theme settings. Also includes freedesktop application files and icons for easy use. Rendering is done via WGPU to improve performance, and keep CPU utilization low (uses about 0.3% CPU on my system).
 
+## Tiling
+Choose **Carlson-Smith** (the classic square tiling) or **Hexagonal Carlson-Smith** with `--tiling`
+or the **Tiling** accordion in the Settings GUI (directly below Theme). Hexagonal Carlson-Smith arranges
+flat-top hexagons on a hexagonal lattice; each cell can recursively decompose into equal-area sets of
+diamonds and triangles:
+- Hexagon -> 3 diamonds, or 6 triangles
+- Diamond -> 2 triangles, or a hexagon + 2 triangles
+- Triangle -> 4 triangles, or a hexagon + 3 triangles
+
+Hexagonal mode uses the hex/diamond/triangle motif families from the reference `hexrecur` design set,
+and works with the same mappings, subdivision settings, presets and animations as the square tiling.
+Square motif exclusions apply only to Carlson-Smith tiling. Set `tiling = "hexagonal-carlson-smith"`
+in `config.toml` (the default is `tiling = "carlson-smith"`).
+
 ## Mappings
 Choose with `--mapping` (or the Mapping dropdown in the Settings GUI). The same pattern under each screen mapping:
 
@@ -18,7 +32,7 @@ Choose with `--mapping` (or the Mapping dropdown in the Settings GUI). The same 
 - **Sinusoidal-angle** — one-dimensional ripple along `--sinusoidal-angle` degrees (0° = X axis, 90° = Y axis; the preview uses 45°), otherwise the same as Sinusoidal (including `--sinusoidal-cycle`).
 - **Perlin-displacement** — smooth wavy displacement by two independent 3D Perlin noise fields (one for x, one for y with different seeds), configured with `--perlin-octaves`, `--perlin-amplitude`, `--perlin-scale` and `--perlin-rate` (moves the sampling plane through z for a crawling-noise effect).
 
-Mappings can be chained. In the Settings GUI, the **Subdivision** accordion and the **Mapping** accordion appear below **Theme**; each mapping is its own accordion inside Mapping (drag the grip to reorder, use the trashcan to remove, and "Add another mapping" appends one, with every mapping option including Cycle (Hz) inside its accordion). On the command line, separate mappings with `--next-mapping`; each segment starts from the defaults, and the list order is the visual pipeline order (the first mapping is applied to the tiles, the second to that output, and so on):
+Mappings can be chained. In the Settings GUI, the **Tiling**, **Subdivision** and **Mapping** accordions appear below **Theme**; each mapping is its own accordion inside Mapping (drag the grip to reorder, use the trashcan to remove, and "Add another mapping" appends one, with every mapping option including Cycle (Hz) inside its accordion). On the command line, separate mappings with `--next-mapping`; each segment starts from the defaults, and the list order is the visual pipeline order (the first mapping is applied to the tiles, the second to that output, and so on):
 
 ```sh
 carlson-smith-wayland-live-wallpaper \
@@ -157,13 +171,22 @@ Options:
           [default: symmetric-out]
           [possible values: none, left, right, radius, radius-inv, symmetric-in, symmetric-out]
 
+      --tiling <TILING>
+          Tiling geometry: `carlson-smith` (square, default) or `hexagonal-carlson-smith`
+
+          Possible values:
+          - carlson-smith:           Carlson's square tiling (the original behaviour)
+          - hexagonal-carlson-smith: Hexagonal Carlson-Smith tiling: hexagons decompose into diamonds and triangles
+          
+          [default: carlson-smith]
+
       --probability <PROBABILITY>
           Base subdivision probability (0.0-1.0), multiplied by the subdivision-strategy factor
           
           [default: 0.9]
 
       --tile-size <TILE_SIZE>
-          Size of the largest (level 0) tile in pixels
+          Size of the largest (level 0) tile in pixels (square side for Carlson-Smith, hex width for Hexagonal Carlson-Smith)
           
           [default: 180]
 
@@ -185,7 +208,7 @@ Options:
           [default: 3]
 
       --rotation-rate <ROTATION_RATE>
-          Random tiles to rotate 90 degrees per second (0-50; 0 = static)
+          Random tiles to rotate per second (90 degrees for Carlson-Smith, 60 degrees for Hexagonal Carlson-Smith; 0-50; 0 = static)
           
           [default: 5]
 
@@ -290,7 +313,7 @@ next to itself (override with `--settings-bin`).
   ```
 - It is themed from the selected theme's **full registry palette** (surface, containers, primary, outline,
   error/warning — not just the fg/bg pair the pattern uses), so controls stay legible on every theme.
-- **Presets**: the **Presets** accordion (between Exclude motifs and Advanced) lists saved named presets; clicking one restores the Theme, Subdivision, Mapping, Entropy and Exclude motifs sections. Each preset button is followed by a tiny circular-arrow overwrite button and a tiny trashcan icon. The overwrite button opens a confirmation dialog asking “Overwrite preset <name> with current state?” and, when confirmed, replaces that preset with the current state. The trashcan opens a confirmation dialog and deletes the preset and its TOML file when confirmed. Type a name and press **Save Preset** to store the current state as `csw-preset-<name>.toml` in `~/.config/carlson-smith-wayland-live-wallpaper/` (names starting with `csw-preset` or unusable as filenames are rejected; saving with an existing name overwrites it).
+- **Presets**: the **Presets** accordion (between Exclude motifs and Advanced) lists saved named presets; clicking one restores the Theme, Tiling, Subdivision, Mapping, Entropy and Exclude motifs sections. Each preset button is followed by a tiny circular-arrow overwrite button and a tiny trashcan icon. The overwrite button opens a confirmation dialog asking “Overwrite preset <name> with current state?” and, when confirmed, replaces that preset with the current state. The trashcan opens a confirmation dialog and deletes the preset and its TOML file when confirmed. Type a name and press **Save Preset** to store the current state as `csw-preset-<name>.toml` in `~/.config/carlson-smith-wayland-live-wallpaper/` (names starting with `csw-preset` or unusable as filenames are rejected; saving with an existing name overwrites it).
 - It matches the daemon's effective config (including CLI overrides); every edit is
   written to `~/.config/carlson-smith-wayland-live-wallpaper/config.toml` and the daemon
   live-applies it within a second. After an external config edit the file becomes the source of

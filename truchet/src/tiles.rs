@@ -23,6 +23,23 @@ pub struct TileInstance {
     pub invert: bool,
 }
 
+/// Public snapshot of one hexagonal cell for the GPU renderer. Coordinates and
+/// radii are in pattern pixels; `shape_rotation` and `design_rotation` are in
+/// 30° steps. `design` is the family index within the shape's catalog.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HexTileInstance {
+    pub cx: f32,
+    pub cy: f32,
+    pub rx: f32,
+    pub ry: f32,
+    pub shape: crate::hex::geometry::HexShape,
+    pub design: u8,
+    pub shape_rotation: u8,
+    pub design_rotation: u8,
+    pub invert: bool,
+    pub depth: usize,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct TileState {
     pub(crate) x: usize,

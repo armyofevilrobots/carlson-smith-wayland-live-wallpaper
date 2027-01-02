@@ -57,18 +57,22 @@
 //! fifteen stay inside the set; colour inverses come from subdivision parity.
 
 pub mod config;
+pub mod hex;
 pub mod media;
 pub mod motifs;
 pub mod pattern;
 pub mod raster;
 pub mod rng;
+pub mod square;
 pub mod tiles;
 pub mod warp;
 
 pub use config::{
-    Config, Mapping, MappingChain, MappingSpec, SubdivisionStrategy, DEFAULT_BG, DEFAULT_FG,
-    MAX_MAPPINGS,
+    Config, Mapping, MappingChain, MappingSpec, SubdivisionStrategy, Tiling, DEFAULT_BG,
+    DEFAULT_FG, MAX_MAPPINGS,
 };
+pub use hex::{HexCell, HexPattern, HexShape};
+pub use tiles::HexTileInstance;
 pub use media::{
     motif_atlas, render_mosaic, render_with, sheet, tile_shm, MosaicTile, MotifAtlas,
     MOTIF_ATLAS_COLS, MOTIF_ATLAS_ROWS,

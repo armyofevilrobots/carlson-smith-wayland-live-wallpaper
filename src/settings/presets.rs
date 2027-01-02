@@ -1,14 +1,14 @@
 //! Named presets saved as `csw-preset-<name>.toml` in the config directory.
 //!
-//! A preset captures the state of the Theme, Subdivision, Mapping, Entropy and
-//! Exclude motifs sections. Applying a preset replaces only those fields and
+//! A preset captures the state of the Theme, Tiling, Subdivision, Mapping,
+//! Entropy and Exclude motifs sections. Applying a preset replaces only those fields and
 //! leaves the Advanced and GUI/window settings untouched.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{config_dir, MappingSpec, Settings};
+use super::{config_dir, MappingSpec, Settings, Tiling};
 
 /// Prefix of saved preset files (and forbidden prefix for preset names).
 pub const PRESET_PREFIX: &str = "csw-preset-";
@@ -29,6 +29,8 @@ pub struct Preset {
     pub fg: Option<String>,
     pub bg: Option<String>,
     pub follow_dux_theme: bool,
+    // Tiling
+    pub tiling: Tiling,
     // Subdivision
     pub subdivision_strategy: String,
     pub probability: f64,
@@ -55,6 +57,7 @@ impl Default for Preset {
             fg: s.fg,
             bg: s.bg,
             follow_dux_theme: s.follow_dux_theme,
+            tiling: s.tiling,
             subdivision_strategy: s.subdivision_strategy,
             probability: s.probability,
             tile_size: s.tile_size,
@@ -80,6 +83,7 @@ impl Preset {
             fg: settings.fg.clone(),
             bg: settings.bg.clone(),
             follow_dux_theme: settings.follow_dux_theme,
+            tiling: settings.tiling,
             subdivision_strategy: settings.subdivision_strategy.clone(),
             probability: settings.probability,
             tile_size: settings.tile_size,
@@ -102,6 +106,7 @@ impl Preset {
         settings.fg = self.fg.clone();
         settings.bg = self.bg.clone();
         settings.follow_dux_theme = self.follow_dux_theme;
+        settings.tiling = self.tiling;
         settings.subdivision_strategy = self.subdivision_strategy.clone();
         settings.probability = self.probability;
         settings.tile_size = self.tile_size;
@@ -326,6 +331,7 @@ mod tests {
         source.fg = Some("#112233".into());
         source.bg = Some("#445566".into());
         source.follow_dux_theme = true;
+        source.tiling = Tiling::HexagonalCarlsonSmith;
         source.subdivision_strategy = "symmetric-in".into();
         source.probability = 0.42;
         source.tile_size = 96;
@@ -375,6 +381,7 @@ mod tests {
         assert_eq!(target.fg.as_deref(), Some("#112233"));
         assert_eq!(target.bg.as_deref(), Some("#445566"));
         assert!(target.follow_dux_theme);
+        assert_eq!(target.tiling, Tiling::HexagonalCarlsonSmith);
         assert_eq!(target.subdivision_strategy, "symmetric-in");
         assert_eq!(target.probability, 0.42);
         assert_eq!(target.tile_size, 96);
@@ -451,6 +458,7 @@ mod tests {
     fn partial_preset_files_use_defaults() {
         let preset: Preset = toml::from_str("theme = \"gruvbox-dark\"\n").unwrap();
         assert_eq!(preset.theme.as_deref(), Some("gruvbox-dark"));
+        assert_eq!(preset.tiling, Tiling::CarlsonSmith);
         assert_eq!(preset.tile_size, 180);
         assert_eq!(preset.probability, 0.9);
         assert_eq!(preset.mappings, vec![MappingSpec::default()]);

@@ -1,0 +1,903 @@
+//! The hexagonal Carlson-Smith [`HexPattern`] engine: lattice generation,
+//! mixed-shape decomposition, animation, dirty-rect repainting and the
+//! periodic torus source.
+
+use std::time::Instant;
+
+use crate::config::{subdivision_factor, Config};
+use crate::hex::draw::{draw_cell, draw_rect_border};
+use crate::hex::geometry::{
+    child_cells, decomposition_fits, decompositions, HexCell, HexShape, OVERFLOW_SCALE,
+};
+use crate::hex::layout::{random_design_rotation, HexLayout};
+use crate::hex::motifs::family_count;
+use crate::raster::{
+    copy_shm_region, downsample_rect_from, rgba_from_u32, shm_from_u32, Clip, Rect,
+};
+use crate::rng::Rng;
+use crate::tiles::HexTileInstance;
+use crate::warp::{warp_image, WarpLut, WarpMips, WARP_MIN_INTERVAL};
+use crate::SS;
+
+/// Shuffled deck of design family indices for one shape.
+struct DesignDeck {
+    count: u8,
+    deck: Vec<u8>,
+    pos: usize,
+}
+
+impl DesignDeck {
+    fn new(count: u8) -> Self {
+        Self {
+            count,
+            deck: Vec::new(),
+            pos: 0,
+        }
+    }
+
+    fn next(&mut self, rng: &mut Rng) -> u8 {
+        if self.pos >= self.deck.len() {
+            self.deck = (0..self.count).collect();
+            for i in (1..self.deck.len()).rev() {
+                let j = (rng.next_u64() as usize) % (i + 1);
+                self.deck.swap(i, j);
+            }
+            self.pos = 0;
+        }
+        let v = self.deck[self.pos];
+        self.pos += 1;
+        v
+    }
+
+    fn random_other(&self, rng: &mut Rng, current: u8) -> u8 {
+        if self.count <= 1 {
+            return current;
+        }
+        let mut choices: Vec<u8> = (0..self.count).filter(|&v| v != current).collect();
+        let idx = (rng.next_u64() as usize) % choices.len();
+        choices.swap_remove(idx)
+    }
+}
+
+pub struct HexPattern {
+    w: usize,
+    h: usize,
+    pub(crate) cfg: Config,
+    pub(crate) layout: HexLayout,
+    pub(crate) cells: Vec<HexCell>,
+    decks: [DesignDeck; 3],
+    buf: Vec<u32>,
+    rng: Rng,
+    warped: Option<Vec<u32>>,
+    pub(crate) warp: Option<WarpLut>,
+    last_warp: Option<Instant>,
+    animation_time: f64,
+    grid: (usize, usize),
+    view: (usize, usize),
+    torus_dirty: Vec<Rect>,
+    maintain_buffer: bool,
+    next_group: u64,
+}
+
+impl HexPattern {
+    pub fn new(w: usize, h: usize, cfg: Config) -> Self {
+        let seed = crate::rng::time_nonce() ^ ((w as u64) << 32) ^ h as u64;
+        Self::new_seeded(w, h, cfg, Rng::new(seed), true)
+    }
+
+    pub fn with_seed(w: usize, h: usize, cfg: Config, seed: u64) -> Self {
+        Self::new_seeded(w, h, cfg, Rng::from_seed(seed), true)
+    }
+
+    pub fn new_gpu_source(w: usize, h: usize, cfg: Config) -> Self {
+        let seed = crate::rng::time_nonce() ^ ((w as u64) << 32) ^ h as u64;
+        Self::new_seeded(w, h, cfg, Rng::new(seed), false)
+    }
+
+    fn new_seeded(w: usize, h: usize, cfg: Config, mut rng: Rng, maintain_buffer: bool) -> Self {
+        let base = cfg.base.max(1);
+        let layout = HexLayout::new(w, h, base);
+        let grid = layout.grid;
+        let view = (0usize, 0usize);
+        let mut decks = [
+            DesignDeck::new(family_count(HexShape::Hex) as u8),
+            DesignDeck::new(family_count(HexShape::Diamond) as u8),
+            DesignDeck::new(family_count(HexShape::Triangle) as u8),
+        ];
+        let mut cells = layout.top_level_cells();
+        for cell in &mut cells {
+            assign_design(cell, &mut decks, &mut rng);
+        }
+
+        let passes = cfg.passes.min(6);
+        let cfg = Config { passes, ..cfg };
+        let mut next_group: u64 = 1;
+        for round in 0..passes {
+            let mut next = Vec::with_capacity(cells.len());
+            for cell in cells {
+                if cell.depth != round {
+                    next.push(cell);
+                    continue;
+                }
+                let factor = subdivision_factor(
+                    cfg.subdivision_strategy,
+                    cell.cx,
+                    cell.cy,
+                    grid.0 as f64,
+                    w as f64,
+                    h as f64,
+                );
+                let p = (cfg.probability * factor).clamp(0.0, 1.0);
+                if rng.next_f64() >= p {
+                    next.push(cell);
+                    continue;
+                }
+                let options = decompositions(cell.shape);
+                let fitting: Vec<&crate::hex::geometry::HexDecomposition> = options
+                    .iter()
+                    .filter(|d| decomposition_fits(&cell, d))
+                    .collect();
+                if fitting.is_empty() {
+                    next.push(cell);
+                    continue;
+                }
+                let chosen = fitting[(rng.next_u64() as usize) % fitting.len()];
+                let group = next_group;
+                next_group += 1;
+                let mut children = child_cells(&cell, chosen, group);
+                for child in &mut children {
+                    child.changed = false;
+                    child.invert = child.depth % 2 == 1;
+                    assign_design(child, &mut decks, &mut rng);
+                }
+                next.extend(children);
+            }
+            cells = next;
+        }
+
+        cells.sort_by_key(|c| c.depth);
+        let buf = if maintain_buffer {
+            vec![cfg.bg; grid.0 * SS * grid.1 * SS]
+        } else {
+            Vec::new()
+        };
+
+        let mut app = Self {
+            w,
+            h,
+            cfg,
+            layout,
+            cells,
+            decks,
+            buf,
+            rng,
+            warped: None,
+            warp: None,
+            last_warp: None,
+            animation_time: 0.0,
+            grid,
+            view,
+            torus_dirty: Vec::new(),
+            maintain_buffer,
+            next_group,
+        };
+        if maintain_buffer {
+            let mut buf = std::mem::take(&mut app.buf);
+            app.draw_torus_rect(
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: grid.0,
+                    h: grid.1,
+                },
+                &mut buf,
+            );
+            app.buf = buf;
+        }
+        if cfg.mappings.is_warped() {
+            app.init_warp();
+        }
+        app
+    }
+
+    pub fn grid(&self) -> (usize, usize) {
+        self.grid
+    }
+
+    pub fn view(&self) -> (usize, usize) {
+        self.view
+    }
+
+    pub fn w(&self) -> usize {
+        self.w
+    }
+
+    pub fn h(&self) -> usize {
+        self.h
+    }
+
+    pub fn cells(&self) -> &[HexCell] {
+        &self.cells
+    }
+
+    pub fn changed_tile_rects(&self) -> Vec<Rect> {
+        self.cells
+            .iter()
+            .filter(|c| c.changed)
+            .map(|c| c.pixel_rect(self.grid))
+            .collect()
+    }
+
+    pub fn changed_tile_rects_in(&self, dirty: &[Rect]) -> Vec<Rect> {
+        self.cells
+            .iter()
+            .filter(|c| c.changed)
+            .map(|c| c.pixel_rect(self.grid))
+            .filter(|r| {
+                dirty.iter().any(|d| {
+                    r.x < d.x + d.w && r.x + r.w > d.x && r.y < d.y + d.h && r.y + r.h > d.y
+                })
+            })
+            .collect()
+    }
+
+    pub fn has_pending_tile_changes(&self) -> bool {
+        !self.torus_dirty.is_empty()
+    }
+
+    pub fn take_torus_dirty(&mut self) -> Vec<Rect> {
+        std::mem::take(&mut self.torus_dirty)
+    }
+
+    pub fn torus_rgba(&self) -> Vec<u8> {
+        rgba_from_u32(&self.periodic_source())
+    }
+
+    pub fn torus_rgba_rect(&self, rect: Rect) -> Vec<u8> {
+        let (gw, gh) = self.grid;
+        let x = rect.x.min(gw);
+        let y = rect.y.min(gh);
+        let w = rect.w.min(gw - x);
+        let h = rect.h.min(gh - y);
+        if w == 0 || h == 0 {
+            return Vec::new();
+        }
+        let rect = Rect { x, y, w, h };
+        let mut buf = vec![self.cfg.bg; (w * SS) * (h * SS)];
+        self.draw_torus_rect(rect, &mut buf);
+        rgba_from_u32(&buf)
+    }
+
+    pub fn torus_rgba_from_buffer(&self, rect: Rect) -> Vec<u8> {
+        let (gw, gh) = self.grid;
+        let x = rect.x.min(gw);
+        let y = rect.y.min(gh);
+        let w = rect.w.min(gw - x);
+        let h = rect.h.min(gh - y);
+        if w == 0 || h == 0 {
+            return Vec::new();
+        }
+        let buf_w = gw * SS;
+        let out_w = w * SS;
+        let out_h = h * SS;
+        let mut out = Vec::with_capacity(out_w * out_h * 4);
+        for row in 0..out_h {
+            let start = (y * SS + row) * buf_w + x * SS;
+            for &c in &self.buf[start..start + out_w] {
+                out.extend_from_slice(&[
+                    ((c >> 16) & 0xFF) as u8,
+                    ((c >> 8) & 0xFF) as u8,
+                    (c & 0xFF) as u8,
+                    0xFF,
+                ]);
+            }
+        }
+        out
+    }
+
+    pub fn torus_rect_needs_wrap(&self, rect: Rect) -> bool {
+        let margin = (OVERFLOW_SCALE * self.layout.r).ceil() as isize + 1;
+        let (gw, gh) = (self.grid.0 as isize, self.grid.1 as isize);
+        let x0 = rect.x as isize;
+        let y0 = rect.y as isize;
+        let x1 = x0 + rect.w as isize;
+        let y1 = y0 + rect.h as isize;
+        x0 < margin || y0 < margin || x1 + margin > gw || y1 + margin > gh
+    }
+
+    pub fn torus_bgra(&self) -> Vec<u8> {
+        let src = self.periodic_source();
+        let (gw, gh) = self.grid;
+        shm_from_u32(&src, gw * SS, gh * SS)
+    }
+
+    pub fn torus_bgra_rect(&self, rect: Rect) -> Vec<u8> {
+        let (gw, gh) = self.grid;
+        let x = rect.x.min(gw);
+        let y = rect.y.min(gh);
+        let w = rect.w.min(gw - x);
+        let h = rect.h.min(gh - y);
+        if w == 0 || h == 0 {
+            return Vec::new();
+        }
+        let rect = Rect { x, y, w, h };
+        let mut buf = vec![self.cfg.bg; (w * SS) * (h * SS)];
+        self.draw_torus_rect(rect, &mut buf);
+        shm_from_u32(&buf, w * SS, h * SS)
+    }
+
+    pub fn torus_buffer_bgra(&self) -> &[u8] {
+        unsafe {
+            std::slice::from_raw_parts(
+                self.buf.as_ptr() as *const u8,
+                self.buf.len() * std::mem::size_of::<u32>(),
+            )
+        }
+    }
+
+    pub fn torus_buffer_stride(&self) -> usize {
+        self.grid.0 * SS * 4
+    }
+
+    pub fn downsample_full(&self) -> Vec<u8> {
+        match &self.warped {
+            Some(warped) => shm_from_u32(warped, self.w, self.h),
+            None => {
+                let mut out = vec![0u8; self.w * self.h * 4];
+                self.downsample_into(
+                    &mut out,
+                    Rect {
+                        x: 0,
+                        y: 0,
+                        w: self.w,
+                        h: self.h,
+                    },
+                );
+                out
+            }
+        }
+    }
+
+    pub fn downsample_into(&self, canvas: &mut [u8], rect: Rect) {
+        let rect = Rect {
+            x: rect.x.min(self.w),
+            y: rect.y.min(self.h),
+            w: rect.w.min(self.w.saturating_sub(rect.x.min(self.w))),
+            h: rect.h.min(self.h.saturating_sub(rect.y.min(self.h))),
+        };
+        if rect.w == 0 || rect.h == 0 {
+            return;
+        }
+        match &self.warped {
+            Some(warped) => copy_shm_region(warped, self.w, rect, canvas),
+            None => downsample_rect_from(&self.buf, self.grid.0, self.view, self.w, rect, canvas),
+        }
+    }
+
+    pub fn hex_tile_instances(&self) -> Vec<HexTileInstance> {
+        let (gw, gh) = (self.grid.0 as f64, self.grid.1 as f64);
+        let mut out = Vec::with_capacity(self.cells.len());
+        for c in &self.cells {
+            let (x0, y0, x1, y1) = c.bounds();
+            for dx in [-gw, 0.0, gw] {
+                for dy in [-gh, 0.0, gh] {
+                    let bx0 = x0 + dx;
+                    let by0 = y0 + dy;
+                    let bx1 = x1 + dx;
+                    let by1 = y1 + dy;
+                    if bx1 <= 0.0 || bx0 >= gw || by1 <= 0.0 || by0 >= gh {
+                        continue;
+                    }
+                    out.push(HexTileInstance {
+                        cx: (c.cx + dx) as f32,
+                        cy: (c.cy + dy) as f32,
+                        rx: c.rx as f32,
+                        ry: c.ry as f32,
+                        shape: c.shape,
+                        design: c.design,
+                        shape_rotation: c.shape_rotation,
+                        design_rotation: c.design_rotation,
+                        invert: c.invert,
+                        depth: c.depth,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    fn pattern_to_screen(&self, r: Rect) -> Option<Rect> {
+        let vx = self.view.0 as isize;
+        let vy = self.view.1 as isize;
+        let x0 = (r.x as isize - vx).max(0);
+        let y0 = (r.y as isize - vy).max(0);
+        let x1 = ((r.x + r.w) as isize - vx).min(self.w as isize);
+        let y1 = ((r.y + r.h) as isize - vy).min(self.h as isize);
+        if x0 >= x1 || y0 >= y1 {
+            None
+        } else {
+            Some(Rect {
+                x: x0 as usize,
+                y: y0 as usize,
+                w: (x1 - x0) as usize,
+                h: (y1 - y0) as usize,
+            })
+        }
+    }
+
+    fn cell_dirty_rects(&self, cell: &HexCell) -> Vec<Rect> {
+        let (gw, gh) = (self.grid.0 as f64, self.grid.1 as f64);
+        let (x0, y0, x1, y1) = cell.bounds();
+        let mut out = Vec::new();
+        for dx in [-gw, 0.0, gw] {
+            for dy in [-gh, 0.0, gh] {
+                let bx0 = (x0 + dx).max(0.0);
+                let by0 = (y0 + dy).max(0.0);
+                let bx1 = (x1 + dx).min(gw);
+                let by1 = (y1 + dy).min(gh);
+                if bx1 <= bx0 || by1 <= by0 {
+                    continue;
+                }
+                let rect = Rect {
+                    x: bx0.floor() as usize,
+                    y: by0.floor() as usize,
+                    w: (bx1.ceil() as usize).saturating_sub(bx0.floor() as usize),
+                    h: (by1.ceil() as usize).saturating_sub(by0.floor() as usize),
+                };
+                let clipped = Rect {
+                    x: rect.x,
+                    y: rect.y,
+                    w: rect.w.min(self.grid.0.saturating_sub(rect.x)),
+                    h: rect.h.min(self.grid.1.saturating_sub(rect.y)),
+                };
+                if clipped.w > 0 && clipped.h > 0 {
+                    out.push(clipped);
+                }
+            }
+        }
+        out
+    }
+
+    fn repaint_cell(&mut self, cell: &HexCell) -> Vec<Rect> {
+        let rects = self.cell_dirty_rects(cell);
+        for r in &rects {
+            self.torus_dirty.push(*r);
+        }
+        if self.torus_dirty.len() > 32 {
+            self.torus_dirty.clear();
+            self.torus_dirty.push(Rect {
+                x: 0,
+                y: 0,
+                w: self.grid.0,
+                h: self.grid.1,
+            });
+        }
+        if !self.maintain_buffer {
+            return Vec::new();
+        }
+        let mut screen = Vec::new();
+        for r in rects {
+            self.repaint_pattern(r);
+            if let Some(sr) = self.pattern_to_screen(r) {
+                screen.push(sr);
+            }
+        }
+        screen
+    }
+
+    /// Rotate `n` random tiles' designs by 60° and return the dirty rects.
+    pub fn rotate(&mut self, n: usize) -> Vec<Rect> {
+        if n == 0 || self.cells.is_empty() {
+            return Vec::new();
+        }
+        let mut rects = Vec::with_capacity(n);
+        for _ in 0..n {
+            let idx = (self.rng.next_u64() as usize) % self.cells.len();
+            self.cells[idx].design_rotation = (self.cells[idx].design_rotation + 2) % 12;
+            self.cells[idx].changed = true;
+            let cell = self.cells[idx];
+            rects.extend(self.repaint_cell(&cell));
+        }
+        self.warped_dirty(rects)
+    }
+
+    /// Replace `count` random tiles with a random different design family of
+    /// the same shape (and a random allowed design rotation).
+    pub fn mutate(&mut self, count: usize) -> Vec<Rect> {
+        if count == 0 || self.cells.is_empty() {
+            return Vec::new();
+        }
+        let mut rects = Vec::with_capacity(count);
+        for _ in 0..count {
+            let idx = (self.rng.next_u64() as usize) % self.cells.len();
+            let shape = self.cells[idx].shape;
+            let current = self.cells[idx].design;
+            let next = self.decks[shape as usize].random_other(&mut self.rng, current);
+            if next == current {
+                continue;
+            }
+            self.cells[idx].design = next;
+            self.cells[idx].design_rotation =
+                random_design_rotation(shape, next, &mut self.rng);
+            self.cells[idx].changed = true;
+            let cell = self.cells[idx];
+            rects.extend(self.repaint_cell(&cell));
+        }
+        self.warped_dirty(rects)
+    }
+
+    fn make_design_for(&mut self, cell: &mut HexCell) {
+        let shape = cell.shape;
+        cell.design = self.decks[shape as usize].next(&mut self.rng);
+        cell.design_rotation = random_design_rotation(shape, cell.design, &mut self.rng);
+        cell.invert = cell.depth % 2 == 1;
+    }
+
+    /// Subdivide or join `n` random cells.
+    pub fn resorb(&mut self, n: usize) -> Vec<Rect> {
+        if n == 0 || self.cells.is_empty() {
+            return Vec::new();
+        }
+        let mut rects = Vec::new();
+        let max_depth = self.cfg.passes.min(6);
+        for _ in 0..n {
+            if self.cells.is_empty() {
+                break;
+            }
+            let idx = (self.rng.next_u64() as usize) % self.cells.len();
+            let cell = self.cells[idx];
+            let factor = subdivision_factor(
+                self.cfg.subdivision_strategy,
+                cell.cx,
+                cell.cy,
+                self.grid.0 as f64,
+                self.w as f64,
+                self.h as f64,
+            );
+            let p = (self.cfg.probability * factor).clamp(0.0, 1.0);
+            let roll = self.rng.next_f64();
+
+            if roll < p {
+                // Subdivide, if under the depth limit and a decomposition fits.
+                if cell.depth >= max_depth {
+                    continue;
+                }
+                let options = decompositions(cell.shape);
+                let fitting: Vec<&crate::hex::geometry::HexDecomposition> = options
+                    .iter()
+                    .filter(|d| decomposition_fits(&cell, d))
+                    .collect();
+                if fitting.is_empty() {
+                    continue;
+                }
+                let chosen = fitting[(self.rng.next_u64() as usize) % fitting.len()];
+                let group = self.next_group;
+                self.next_group += 1;
+                let mut children = child_cells(&cell, chosen, group);
+                for child in &mut children {
+                    child.changed = true;
+                    self.make_design_for(child);
+                }
+                self.cells.swap_remove(idx);
+                let parent_rects = self.cell_dirty_rects(&cell);
+                self.cells.extend(children);
+                self.cells.sort_by_key(|c| c.depth);
+                for r in parent_rects {
+                    self.torus_dirty.push(r);
+                }
+                self.torus_dirty.push(Rect {
+                    x: 0,
+                    y: 0,
+                    w: self.grid.0,
+                    h: self.grid.1,
+                });
+                if self.maintain_buffer {
+                    for r in self.cell_dirty_rects(&cell) {
+                        self.repaint_pattern(r);
+                        if let Some(sr) = self.pattern_to_screen(r) {
+                            rects.push(sr);
+                        }
+                    }
+                }
+            } else {
+                // Join children back into their parent.
+                if cell.depth == 0 || cell.group == 0 || cell.parent.is_none() {
+                    continue;
+                }
+                let group = cell.group;
+                let parent = cell.parent.unwrap();
+                let members: Vec<usize> = self
+                    .cells
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.group == group && c.depth == cell.depth)
+                    .map(|(i, _)| i)
+                    .collect();
+                if members.len() != cell.group_size as usize {
+                    continue;
+                }
+                let old_rects: Vec<Rect> = members
+                    .iter()
+                    .flat_map(|&i| self.cell_dirty_rects(&self.cells[i]))
+                    .collect();
+                let mut new_parent = HexCell {
+                    cx: parent.cx,
+                    cy: parent.cy,
+                    rx: parent.rx,
+                    ry: parent.ry,
+                    shape: parent.shape,
+                    design: 0,
+                    shape_rotation: parent.shape_rotation,
+                    design_rotation: 0,
+                    invert: parent.depth % 2 == 1,
+                    depth: parent.depth,
+                    changed: true,
+                    group: 0,
+                    parent: None,
+                    group_size: 0,
+                };
+                self.make_design_for(&mut new_parent);
+                let mut sorted = members.clone();
+                sorted.sort_unstable();
+                for &i in sorted.iter().rev() {
+                    self.cells.remove(i);
+                }
+                self.cells.push(new_parent);
+                self.cells.sort_by_key(|c| c.depth);
+                for r in old_rects {
+                    self.torus_dirty.push(r);
+                }
+                self.torus_dirty.push(Rect {
+                    x: 0,
+                    y: 0,
+                    w: self.grid.0,
+                    h: self.grid.1,
+                });
+                if self.maintain_buffer {
+                    // Joining can remove overhanging ink outside the new
+                    // parent's bounds, so redraw the whole torus and report
+                    // the full screen as dirty (joins are rare).
+                    self.repaint_pattern(Rect {
+                        x: 0,
+                        y: 0,
+                        w: self.grid.0,
+                        h: self.grid.1,
+                    });
+                    rects.push(Rect {
+                        x: 0,
+                        y: 0,
+                        w: self.w,
+                        h: self.h,
+                    });
+                }
+            }
+        }
+        self.warped_dirty(rects)
+    }
+
+    pub fn periodic_source(&self) -> Vec<u32> {
+        let (gw, gh) = self.grid;
+        let (cw, ch) = (gw * SS, gh * SS);
+        let mut buf = vec![self.cfg.bg; cw * ch];
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(8);
+        let band_rows = gh.div_ceil(threads).max(1);
+        std::thread::scope(|scope| {
+            for (i, chunk) in buf.chunks_mut(band_rows * SS * cw).enumerate() {
+                let y0 = i * band_rows;
+                let rows = chunk.len() / (cw * SS);
+                let rect = Rect {
+                    x: 0,
+                    y: y0,
+                    w: gw,
+                    h: rows,
+                };
+                scope.spawn(move || self.draw_torus_rect(rect, chunk));
+            }
+        });
+        buf
+    }
+
+    fn draw_torus_rect(&self, rect: Rect, out: &mut [u32]) {
+        let cfg = &self.cfg;
+        let clip = Clip {
+            x0: 0,
+            y0: 0,
+            x1: rect.w * SS,
+            y1: rect.h * SS,
+        };
+        let (gw, gh) = (self.grid.0 as f64, self.grid.1 as f64);
+        for cell in &self.cells {
+            let (x0, y0, x1, y1) = cell.bounds();
+            for dx in [-gw, 0.0, gw] {
+                for dy in [-gh, 0.0, gh] {
+                    let bx0 = x0 + dx;
+                    let by0 = y0 + dy;
+                    let bx1 = x1 + dx;
+                    let by1 = y1 + dy;
+                    if bx1 <= rect.x as f64
+                        || bx0 >= (rect.x + rect.w) as f64
+                        || by1 <= rect.y as f64
+                        || by0 >= (rect.y + rect.h) as f64
+                    {
+                        continue;
+                    }
+                    draw_cell(
+                        out,
+                        rect.w,
+                        rect.h,
+                        cell,
+                        dx - rect.x as f64,
+                        dy - rect.y as f64,
+                        cfg.fg,
+                        cfg.bg,
+                        clip,
+                    );
+                }
+            }
+        }
+        if cfg.debug_tiles {
+            for cell in &self.cells {
+                if !cell.changed {
+                    continue;
+                }
+                let (x0, y0, x1, y1) = cell.bounds();
+                for dx in [-gw, 0.0, gw] {
+                    for dy in [-gh, 0.0, gh] {
+                        draw_rect_border(
+                            out,
+                            rect.w,
+                            rect.h,
+                            x0 + dx - rect.x as f64,
+                            y0 + dy - rect.y as f64,
+                            x1 + dx - rect.x as f64,
+                            y1 + dy - rect.y as f64,
+                            0xFFFF0000,
+                            clip,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn repaint_pattern(&mut self, rect: Rect) {
+        let gw = self.grid.0;
+        let gh = self.grid.1;
+        let cw = gw * SS;
+        let ch = gh * SS;
+        let x0 = (rect.x * SS).min(cw);
+        let y0 = (rect.y * SS).min(ch);
+        let x1 = ((rect.x + rect.w) * SS).min(cw);
+        let y1 = ((rect.y + rect.h) * SS).min(ch);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        for yy in y0..y1 {
+            let row = yy * cw;
+            for xx in x0..x1 {
+                self.buf[row + xx] = self.cfg.bg;
+            }
+        }
+        let clip = Clip {
+            x0,
+            y0,
+            x1,
+            y1,
+        };
+        let (gwf, ghf) = (gw as f64, gh as f64);
+        for cell in &self.cells {
+            let (bx0, by0, bx1, by1) = cell.bounds();
+            for dx in [-gwf, 0.0, gwf] {
+                for dy in [-ghf, 0.0, ghf] {
+                    if bx1 + dx <= rect.x as f64
+                        || bx0 + dx >= (rect.x + rect.w) as f64
+                        || by1 + dy <= rect.y as f64
+                        || by0 + dy >= (rect.y + rect.h) as f64
+                    {
+                        continue;
+                    }
+                    draw_cell(
+                        &mut self.buf,
+                        gw,
+                        gh,
+                        cell,
+                        dx,
+                        dy,
+                        self.cfg.fg,
+                        self.cfg.bg,
+                        clip,
+                    );
+                }
+            }
+        }
+        if self.cfg.debug_tiles {
+            for cell in &self.cells {
+                if !cell.changed {
+                    continue;
+                }
+                let (bx0, by0, bx1, by1) = cell.bounds();
+                for dx in [-gwf, 0.0, gwf] {
+                    for dy in [-ghf, 0.0, ghf] {
+                        draw_rect_border(
+                            &mut self.buf,
+                            gw,
+                            gh,
+                            bx0 + dx,
+                            by0 + dy,
+                            bx1 + dx,
+                            by1 + dy,
+                            0xFFFF0000,
+                            clip,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn warped_dirty(&mut self, rects: Vec<Rect>) -> Vec<Rect> {
+        if self.warped.is_none() {
+            return rects;
+        }
+        self.refresh_warp_if_due().into_iter().collect()
+    }
+
+    fn init_warp(&mut self) {
+        self.warp = Some(WarpLut::new(self.w, self.h, self.grid, self.cfg));
+        self.warped = Some(vec![self.cfg.bg; self.w * self.h]);
+        self.last_warp = Some(Instant::now());
+        let periodic = self.periodic_source();
+        let mips = WarpMips::from_ss(&periodic, self.grid.0, self.grid.1);
+        let lut = self.warp.as_ref().unwrap();
+        let warped = self.warped.as_mut().unwrap();
+        warp_image(&mips, lut, warped, self.w, self.h);
+    }
+
+    pub fn set_animation_time(&mut self, animation_time: f64) {
+        if self.animation_time == animation_time {
+            return;
+        }
+        self.animation_time = animation_time;
+        if self.warp.is_some() && self.cfg.mappings.is_warped() {
+            self.warp = Some(WarpLut::new_with_animation(
+                self.w, self.h, self.grid, self.cfg, animation_time,
+            ));
+            let _ = self.refresh_warp_now();
+        }
+    }
+
+    pub fn refresh_warp_now(&mut self) -> Option<Rect> {
+        self.warp.as_ref()?;
+        self.warped.as_ref()?;
+        self.last_warp = Some(Instant::now());
+        let periodic = self.periodic_source();
+        let mips = WarpMips::from_ss(&periodic, self.grid.0, self.grid.1);
+        let lut = self.warp.as_ref().unwrap();
+        let warped = self.warped.as_mut().unwrap();
+        warp_image(&mips, lut, warped, self.w, self.h);
+        Some(Rect {
+            x: 0,
+            y: 0,
+            w: self.w,
+            h: self.h,
+        })
+    }
+
+    fn refresh_warp_if_due(&mut self) -> Option<Rect> {
+        if let Some(last) = self.last_warp {
+            if last.elapsed() < WARP_MIN_INTERVAL {
+                return None;
+            }
+        }
+        self.refresh_warp_now()
+    }
+}
+
+fn assign_design(cell: &mut HexCell, decks: &mut [DesignDeck; 3], rng: &mut Rng) {
+    let shape = cell.shape;
+    cell.design = decks[shape as usize].next(rng);
+    cell.design_rotation = random_design_rotation(shape, cell.design, rng);
+}

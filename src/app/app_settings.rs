@@ -79,7 +79,8 @@ impl App {
             || cfg.bg != self.cfg.bg
             || cfg.debug_tiles != self.cfg.debug_tiles
             || cfg.excluded != self.cfg.excluded
-            || cfg.subdivision_strategy != self.cfg.subdivision_strategy;
+            || cfg.subdivision_strategy != self.cfg.subdivision_strategy
+            || cfg.tiling != self.cfg.tiling;
         let pattern_changed = cfg != self.cfg;
 
         self.cfg = cfg;
