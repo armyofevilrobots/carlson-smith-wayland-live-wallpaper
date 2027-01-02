@@ -4,9 +4,9 @@ use carlson_wallpaper::settings::presets::{
     delete_preset, list_preset_names, load_preset, save_preset, validate_preset_name,
 };
 use carlson_wallpaper::settings::{
-    Mapping, MappingSpec, Settings, Tiling, CARLSON_MOTIF_GROUPS, CARLSON_MOTIF_NAMES,
-    HEX_MOTIF_GROUPS, HEX_MOTIF_NAMES, MAX_ANIMATION_RATE, MAX_MAPPINGS, MAX_SINUSOIDAL_CYCLE,
-    MIN_SINUSOIDAL_CYCLE,
+    hex_variant_name, parse_hex_motif_variant, parse_square_motif_variant, square_variant_name,
+    Mapping, MappingSpec, Settings, Tiling, CARLSON_MOTIF_GROUPS, HEX_MOTIF_GROUPS,
+    MAX_ANIMATION_RATE, MAX_MAPPINGS, MAX_SINUSOIDAL_CYCLE, MIN_SINUSOIDAL_CYCLE,
 };
 use carlson_wallpaper::truchet::config::{
     MAX_HYPERBOLIC_SCALE, MAX_PERLIN_AMPLITUDE, MAX_PERLIN_OCTAVES, MAX_PERLIN_RATE,
@@ -17,14 +17,23 @@ use carlson_wallpaper::truchet::config::{
 };
 use eframe::egui;
 
+/// Thumbnail textures for the Exclude motifs grid: regular and inverted
+/// variants for both square and hexagonal motif families.
+#[derive(Clone, Copy)]
+pub struct MotifTiles<'a> {
+    pub square: &'a [egui::TextureHandle],
+    pub square_inverse: &'a [egui::TextureHandle],
+    pub hex: &'a [egui::TextureHandle],
+    pub hex_inverse: &'a [egui::TextureHandle],
+}
+
 /// Build the settings UI inside the root viewport's `ui`.
 /// Returns (settings_changed, close_requested).
 pub fn show(
     ui: &mut egui::Ui,
     settings: &mut Settings,
     theme_names: &[String],
-    tiles: &[egui::TextureHandle],
-    hex_tiles: &[egui::TextureHandle],
+    tiles: MotifTiles<'_>,
 ) -> (bool, bool) {
     let mut changed = false;
     let mut close = false;
@@ -417,7 +426,7 @@ pub fn show(
             if let Some(open) = heading_accordion(ui, "exclude", "Exclude motifs", accordion_open(settings, "exclude", false), |ui| {
                 ui.label("Click a tile to exclude it (press again to enable).");
                 ui.label("Excluded tiles appear pressed:");
-                changed |= exclude_grid(ui, settings, tiles, hex_tiles);
+                changed |= exclude_grid(ui, settings, tiles);
             }) {
                 settings.accordions.insert("exclude".to_string(), open);
                 changed = true;
@@ -495,7 +504,7 @@ pub fn show(
     (changed, close)
 }
 
-/// Size of the tiny preset action icons (overwrite / delete).
+/// Size of the tiny preset action icons (save/overwrite / delete).
 const PRESET_ICON_SIZE: f32 = 14.0;
 
 /// The Presets accordion body: saved preset buttons plus the name input and
@@ -549,7 +558,7 @@ fn presets_section(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
                                 }
                             }
                         }
-                        if overwrite_icon_button(
+                        if save_icon_button(
                             ui,
                             PRESET_ICON_SIZE,
                             true,
@@ -746,8 +755,9 @@ fn drag_handle(ui: &mut egui::Ui) {
     }
 }
 
-/// A small painted circular-arrow button (overwrite / re-apply preset).
-fn overwrite_icon_button(
+/// A small painted floppy-disk ("save") button used to overwrite / re-apply a
+/// preset.
+fn save_icon_button(
     ui: &mut egui::Ui,
     size: f32,
     enabled: bool,
@@ -761,38 +771,45 @@ fn overwrite_icon_button(
             egui::Sense::hover()
         },
     );
+    let hovered = enabled && response.hovered();
     let color = if enabled {
         ui.visuals().text_color()
     } else {
         ui.visuals().weak_text_color()
     };
-    if enabled && response.hovered() {
-        ui.painter()
-            .rect_filled(rect, size * 0.2, ui.visuals().widgets.hovered.bg_fill);
+    let background = if hovered {
+        ui.visuals().widgets.hovered.bg_fill
+    } else {
+        ui.visuals().panel_fill
+    };
+    if hovered {
+        ui.painter().rect_filled(rect, size * 0.2, background);
     }
     let painter = ui.painter();
-    let stroke = egui::Stroke::new((size * 0.085).max(1.0), color);
-    let center = rect.center();
-    let radius = size * 0.30;
-    let start = -std::f32::consts::FRAC_PI_2;
-    let sweep = std::f32::consts::TAU * 0.80;
-    let steps = 18usize;
-    let mut points = Vec::with_capacity(steps + 1);
-    for i in 0..=steps {
-        let a = start + sweep * (i as f32 / steps as f32);
-        points.push(egui::pos2(
-            center.x + radius * a.cos(),
-            center.y + radius * a.sin(),
-        ));
-    }
-    let end = *points.last().unwrap();
-    let prev = points[steps - 3];
-    painter.add(egui::Shape::line(points, stroke));
-    let dir = (end - prev).normalized();
-    let normal = egui::vec2(-dir.y, dir.x);
-    let head = size * 0.26;
-    painter.line_segment([end, end - dir * head + normal * head], stroke);
-    painter.line_segment([end, end - dir * head - normal * head], stroke);
+    let at = |x: f32, y: f32| -> egui::Pos2 {
+        egui::pos2(rect.left() + x * size, rect.top() + y * size)
+    };
+    // Floppy-disk silhouette with the top-right corner chamfered.
+    let body = vec![
+        at(0.08, 0.08),
+        at(0.70, 0.08),
+        at(0.92, 0.30),
+        at(0.92, 0.92),
+        at(0.08, 0.92),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        body,
+        color,
+        egui::Stroke::NONE,
+    ));
+    // Top shutter cut-out.
+    painter.rect_filled(
+        egui::Rect::from_min_max(at(0.24, 0.20), at(0.66, 0.40)),
+        0.0,
+        background,
+    );
+    // Bottom hub cut-out.
+    painter.circle_filled(at(0.5, 0.68), size * 0.15, background);
     response.on_hover_text(hover_text)
 }
 
@@ -1236,64 +1253,95 @@ fn accordion_open(settings: &Settings, key: &str, default: bool) -> bool {
 
 /// The exclusion thumbnails, one row per tile family (frowns, T-junctions,
 /// slash/backslash, bars, then the rest). Returns true if an exclusion changed.
-fn exclude_grid(
+fn variant_excluded_square(list: &[String], index: usize, invert: bool) -> bool {
+    list.iter().any(|name| {
+        parse_square_motif_variant(name).is_some_and(|(i, inv)| i == index && inv == invert)
+    })
+}
+
+fn variant_excluded_hex(list: &[String], index: usize, invert: bool) -> bool {
+    list.iter().any(|name| {
+        parse_hex_motif_variant(name).is_some_and(|(i, inv)| i == index && inv == invert)
+    })
+}
+
+fn motif_exclude_button(
     ui: &mut egui::Ui,
-    settings: &mut Settings,
-    tiles: &[egui::TextureHandle],
-    hex_tiles: &[egui::TextureHandle],
-) -> bool {
+    texture: Option<&egui::TextureHandle>,
+    name: &str,
+    excluded: bool,
+) -> egui::Response {
+    let button = match texture {
+        Some(tex) => {
+            let image = egui::Image::new(tex).fit_to_exact_size(egui::vec2(40.0, 40.0));
+            egui::Button::image(image)
+        }
+        None => egui::Button::new(name.trim_end_matches('!').to_string()),
+    }
+    .selected(excluded);
+    ui.add(button).on_hover_text(name)
+}
+
+fn exclude_grid(ui: &mut egui::Ui, settings: &mut Settings, tiles: MotifTiles<'_>) -> bool {
     let mut changed = false;
     if settings.tiling == Tiling::HexagonalCarlsonSmith {
         for group in HEX_MOTIF_GROUPS {
+            for invert in [false, true] {
+                ui.horizontal(|ui| {
+                    for &i in group {
+                        let name = hex_variant_name(i, invert);
+                        let excluded = variant_excluded_hex(&settings.hex_exclude, i, invert);
+                        let texture = if invert {
+                            tiles.hex_inverse.get(i)
+                        } else {
+                            tiles.hex.get(i)
+                        };
+                        if motif_exclude_button(ui, texture, &name, excluded).clicked() {
+                            if excluded {
+                                settings.hex_exclude.retain(|e| {
+                                    !matches!(
+                                        parse_hex_motif_variant(e),
+                                        Some((idx, inv)) if idx == i && inv == invert
+                                    )
+                                });
+                            } else {
+                                settings.hex_exclude.push(name);
+                            }
+                            changed = true;
+                        }
+                    }
+                });
+            }
+        }
+        return changed;
+    }
+    for group in CARLSON_MOTIF_GROUPS {
+        for invert in [false, true] {
             ui.horizontal(|ui| {
                 for &i in group {
-                    let name = HEX_MOTIF_NAMES[i];
-                    let excluded = settings.hex_exclude.iter().any(|e| e == name);
-                    let button = match hex_tiles.get(i) {
-                        Some(tex) => egui::Button::image(
-                            egui::Image::new(tex).fit_to_exact_size(egui::vec2(40.0, 40.0)),
-                        ),
-                        None => egui::Button::new(name),
-                    }
-                    .selected(excluded);
-                    let resp = ui.add(button).on_hover_text(name);
-                    if resp.clicked() {
+                    let name = square_variant_name(i, invert);
+                    let excluded = variant_excluded_square(&settings.exclude, i, invert);
+                    let texture = if invert {
+                        tiles.square_inverse.get(i)
+                    } else {
+                        tiles.square.get(i)
+                    };
+                    if motif_exclude_button(ui, texture, &name, excluded).clicked() {
                         if excluded {
-                            settings.hex_exclude.retain(|e| e != name);
+                            settings.exclude.retain(|e| {
+                                !matches!(
+                                    parse_square_motif_variant(e),
+                                    Some((idx, inv)) if idx == i && inv == invert
+                                )
+                            });
                         } else {
-                            settings.hex_exclude.push(name.to_string());
+                            settings.exclude.push(name);
                         }
                         changed = true;
                     }
                 }
             });
         }
-        return changed;
-    }
-    for group in CARLSON_MOTIF_GROUPS {
-        ui.horizontal(|ui| {
-            for &i in group {
-                let name = CARLSON_MOTIF_NAMES[i];
-                let excluded = settings.exclude.iter().any(|e| e == name);
-                let button = match tiles.get(i) {
-                    Some(tex) => egui::Button::image(
-                        egui::Image::new(tex).fit_to_exact_size(egui::vec2(40.0, 40.0)),
-                    ),
-                    // Fallback if thumbnails are unavailable.
-                    None => egui::Button::new(name),
-                }
-                .selected(excluded);
-                let resp = ui.add(button).on_hover_text(name);
-                if resp.clicked() {
-                    if excluded {
-                        settings.exclude.retain(|e| e != name);
-                    } else {
-                        settings.exclude.push(name.to_string());
-                    }
-                    changed = true;
-                }
-            }
-        });
     }
     changed
 }
@@ -1401,9 +1449,10 @@ mod tests {
         }
     }
 
-    /// The exclusion thumbnails must be laid out one tile family per row:
-    /// four frowns, four T-junctions, slash/backslash, bar pairs, the
-    /// remaining three, then the blank tile.
+    /// The exclusion thumbnails must be laid out one tile family per row for
+    /// both regular and inverted variants: four frowns, four T-junctions,
+    /// slash/backslash, bar pairs, the remaining three, then the blank tile,
+    /// each followed by its inverted row with `!` appended.
     #[test]
     fn exclusion_tiles_are_grouped_by_family_rows() {
         let ctx = egui::Context::default();
@@ -1423,7 +1472,7 @@ mod tests {
                 egui::Id::unique("root"),
                 egui::UiBuilder::new(),
             );
-            let _ = exclude_grid(&mut root, &mut settings, &[], &[]);
+            let _ = exclude_grid(&mut root, &mut settings, MotifTiles { square: &[], square_inverse: &[], hex: &[], hex_inverse: &[] });
             let mut out = ctx.end_pass();
             // No renderer here to apply font/texture uploads.
             out.textures_delta.clear();
@@ -1439,7 +1488,11 @@ mod tests {
             }
             row_counts = rows.values().copied().collect();
         }
-        assert_eq!(row_counts, vec![4, 4, 2, 2, 3, 1], "one row per tile family");
+        assert_eq!(
+            row_counts,
+            vec![4, 4, 4, 4, 2, 2, 2, 2, 3, 3, 1, 1],
+            "regular + inverted row per tile family"
+        );
     }
 
     #[test]
@@ -1462,7 +1515,7 @@ mod tests {
                 egui::Id::unique("root"),
                 egui::UiBuilder::new(),
             );
-            let _ = exclude_grid(&mut root, &mut settings, &[], &[]);
+            let _ = exclude_grid(&mut root, &mut settings, MotifTiles { square: &[], square_inverse: &[], hex: &[], hex_inverse: &[] });
             let mut out = ctx.end_pass();
             out.textures_delta.clear();
             let mut rows: std::collections::BTreeMap<i64, usize> = Default::default();
@@ -1475,6 +1528,10 @@ mod tests {
             }
             row_counts = rows.values().copied().collect();
         }
-        assert_eq!(row_counts, vec![6, 2, 2], "hexagons, diamonds, triangles");
+        assert_eq!(
+            row_counts,
+            vec![6, 6, 2, 2, 2, 2],
+            "regular + inverted rows for hexagons, diamonds, triangles"
+        );
     }
 }

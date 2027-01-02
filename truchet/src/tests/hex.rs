@@ -162,6 +162,11 @@ fn motif_catalog_matches_the_reference_manifest() {
     assert_eq!(motifs::hex_motif_index("hex-longdiv"), Some(0));
     assert_eq!(motifs::hex_motif_index("tri-threedots"), Some(9));
     assert_eq!(motifs::hex_motif_index("not-a-motif"), None);
+    assert_eq!(motifs::hex_variant_name(5, false), "hex-sextopusback");
+    assert_eq!(motifs::hex_variant_name(5, true), "hex-sextopusback!");
+    assert_eq!(motifs::parse_hex_motif_variant("hex-sextopusback!"), Some((5, true)));
+    assert_eq!(motifs::parse_hex_motif_variant("hex-sextopusback"), Some((5, false)));
+    assert_eq!(motifs::parse_hex_motif_variant("!hex-sextopusback"), Some((5, true)));
     assert_eq!(motifs::family_count(HexShape::Hex), 6);
     assert_eq!(motifs::family_count(HexShape::Diamond), 2);
     assert_eq!(motifs::family_count(HexShape::Triangle), 2);
@@ -1248,4 +1253,48 @@ fn tri_mirror_radius_config_round_trips() {
     assert_eq!(crate::config::clamp_tri_mirror_radius(0.01), 0.25);
     assert_eq!(crate::config::clamp_tri_mirror_radius(99.0), 16.0);
     assert_eq!(crate::config::clamp_tri_mirror_radius(f64::NAN), 4.0);
+}
+
+#[test]
+fn hex_regular_and_inverse_exclusions_are_separate() {
+    use crate::hex::motifs::{hex_motif_index, HEX_MOTIF_NAMES};
+    // Exclude regular tri-threedots only. Depth-1 cells are all non-inverted
+    // triangles or diamonds, so no triangle may use design 1.
+    let tri_index = hex_motif_index("tri-threedots").unwrap();
+    let mut cfg = hex_cfg(64, 1, 1.0);
+    cfg.hex_excluded = 1u16 << tri_index;
+    let p = Pattern::with_seed(320, 240, cfg, stable_seed(320, 240));
+    assert!(p
+        .hex()
+        .cells()
+        .iter()
+        .filter(|c| c.shape == HexShape::Triangle)
+        .all(|c| c.design != 1));
+
+    // Exclude inverse tri-threedots only. At depth 2 there are inverted
+    // triangles; they must avoid design 1, while non-inverted triangles may
+    // still use it.
+    let mut cfg = hex_cfg(64, 2, 1.0);
+    cfg.hex_excluded_inverse = 1u16 << tri_index;
+    let p = Pattern::with_seed(320, 240, cfg, stable_seed(320, 240));
+    let inverted: Vec<_> = p
+        .hex()
+        .cells()
+        .iter()
+        .filter(|c| c.invert && c.shape == HexShape::Triangle)
+        .collect();
+    assert!(!inverted.is_empty());
+    assert!(inverted.iter().all(|c| c.design != 1));
+    let non_inverted: Vec<_> = p
+        .hex()
+        .cells()
+        .iter()
+        .filter(|c| !c.invert && c.shape == HexShape::Triangle)
+        .collect();
+    assert!(!non_inverted.is_empty());
+    assert!(
+        non_inverted.iter().any(|c| c.design == 1),
+        "regular tri-threedots should still be allowed"
+    );
+    let _ = HEX_MOTIF_NAMES;
 }

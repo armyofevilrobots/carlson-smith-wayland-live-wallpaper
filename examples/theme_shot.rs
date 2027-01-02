@@ -118,7 +118,11 @@ fn make_pattern(theme: &str, w: usize, h: usize) -> Result<Pattern, String> {
 }
 
 /// The exclusion-accordion thumbnails, drawn like the real Settings window.
-fn hex_motif_tiles(ctx: &egui::Context, palette: &PaletteColors) -> Vec<egui::TextureHandle> {
+fn hex_motif_tiles(
+    ctx: &egui::Context,
+    palette: &PaletteColors,
+    invert: bool,
+) -> Vec<egui::TextureHandle> {
     carlson_wallpaper::truchet::hex::motifs::families()
         .iter()
         .enumerate()
@@ -130,14 +134,14 @@ fn hex_motif_tiles(ctx: &egui::Context, palette: &PaletteColors) -> Vec<egui::Te
                 20,
                 palette.surface,
                 palette.background,
-                false,
+                invert,
                 0,
                 0,
             );
             let rgba = carlson_wallpaper::png::from_shm(&shm);
             let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
             ctx.load_texture(
-                format!("hex-motif-{gi}"),
+                format!("hex-motif-{gi}-{invert}"),
                 image,
                 egui::TextureOptions::LINEAR,
             )
@@ -145,7 +149,11 @@ fn hex_motif_tiles(ctx: &egui::Context, palette: &PaletteColors) -> Vec<egui::Te
         .collect()
 }
 
-fn motif_tiles(ctx: &egui::Context, palette: &PaletteColors) -> Vec<egui::TextureHandle> {
+fn motif_tiles(
+    ctx: &egui::Context,
+    palette: &PaletteColors,
+    invert: bool,
+) -> Vec<egui::TextureHandle> {
     (0..carlson_wallpaper::settings::CARLSON_MOTIF_NAMES.len())
         .map(|motif| {
             let (w, h, shm) = carlson_wallpaper::truchet::tile_shm(
@@ -153,12 +161,12 @@ fn motif_tiles(ctx: &egui::Context, palette: &PaletteColors) -> Vec<egui::Textur
                 40,
                 palette.surface,
                 palette.background,
-                false,
+                invert,
             );
             let rgba = carlson_wallpaper::png::from_shm(&shm);
             let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
             ctx.load_texture(
-                format!("motif-{motif}"),
+                format!("motif-{motif}-{invert}"),
                 image,
                 egui::TextureOptions::LINEAR,
             )
@@ -203,9 +211,21 @@ fn render_settings_ui(theme: &str, w: usize, h: usize) -> Result<Vec<u8>, String
             egui::Id::unique("root"),
             egui::UiBuilder::new(),
         );
-        let tiles = motif_tiles(&ctx, &palette);
-        let hex_tiles = hex_motif_tiles(&ctx, &palette);
-        let _ = ui::show(&mut root, &mut settings, &theme_names, &tiles, &hex_tiles);
+        let tiles = motif_tiles(&ctx, &palette, false);
+        let inverse_tiles = motif_tiles(&ctx, &palette, true);
+        let hex_tiles = hex_motif_tiles(&ctx, &palette, false);
+        let hex_inverse_tiles = hex_motif_tiles(&ctx, &palette, true);
+        let _ = ui::show(
+            &mut root,
+            &mut settings,
+            &theme_names,
+            ui::MotifTiles {
+                square: &tiles,
+                square_inverse: &inverse_tiles,
+                hex: &hex_tiles,
+                hex_inverse: &hex_inverse_tiles,
+            },
+        );
         let full = ctx.end_pass();
         let ppp = full.pixels_per_point;
         let clipped = ctx.tessellate(full.shapes, ppp);

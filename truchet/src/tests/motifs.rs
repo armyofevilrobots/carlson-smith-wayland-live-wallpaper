@@ -26,14 +26,27 @@ fn names_match_motifs() {
 fn motif_picker_omits_excluded_tiles() {
     let excluded = (1u16 << 4) | (1u16 << 9); // "-" and "+"
     let mut rng = Rng::new(123);
-    let mut picker = MotifPicker::new(excluded);
+    let mut picker = MotifPicker::new(excluded, 0);
     let mut seen = std::collections::HashSet::new();
     for _ in 0..100 {
-        seen.insert(picker.next(&mut rng));
+        seen.insert(picker.next(&mut rng, false));
     }
     assert!(!seen.contains(&4));
     assert!(!seen.contains(&9));
     assert_eq!(seen.len(), CARLSON_MOTIFS.len() - 2);
+
+    // The inverse deck has its own exclusion mask.
+    let mut picker = MotifPicker::new(1u16 << 9, (1u16 << 4) | (1u16 << 9));
+    let mut regular = std::collections::HashSet::new();
+    let mut inverse = std::collections::HashSet::new();
+    for _ in 0..200 {
+        regular.insert(picker.next(&mut rng, false));
+        inverse.insert(picker.next(&mut rng, true));
+    }
+    assert!(!regular.contains(&9));
+    assert!(regular.contains(&4), "regular '-' should still be allowed");
+    assert!(!inverse.contains(&4));
+    assert!(!inverse.contains(&9));
 }
 
 #[test]

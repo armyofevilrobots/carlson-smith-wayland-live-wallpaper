@@ -27,8 +27,12 @@ struct SettingsApp {
     last_colors: Option<u32>,
     /// One thumbnail per Carlson motif, drawn in the current theme colors.
     tiles: Vec<egui::TextureHandle>,
+    /// Inverted thumbnail per Carlson motif.
+    inverse_tiles: Vec<egui::TextureHandle>,
     /// One thumbnail per hexagonal motif family, drawn in the current theme colors.
     hex_tiles: Vec<egui::TextureHandle>,
+    /// Inverted thumbnail per hexagonal motif family.
+    hex_inverse_tiles: Vec<egui::TextureHandle>,
     /// (fg, bg) the thumbnails were drawn with.
     tiles_colors: Option<(u32, u32)>,
     /// Window size seen this frame, persisted on exit.
@@ -81,39 +85,42 @@ impl SettingsApp {
         ));
         if self.tiles_colors == Some((fg, bg))
             && !self.tiles.is_empty()
+            && !self.inverse_tiles.is_empty()
             && !self.hex_tiles.is_empty()
+            && !self.hex_inverse_tiles.is_empty()
         {
             return;
         }
         self.tiles_colors = Some((fg, bg));
+        let make_square = |motif: usize, invert: bool, name: String| {
+            let (w, h, shm) =
+                carlson_wallpaper::truchet::tile_shm(motif, 40, fg, bg, invert);
+            let rgba = carlson_wallpaper::png::from_shm(&shm);
+            let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+            self.ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
+        };
         self.tiles = (0..carlson_wallpaper::settings::CARLSON_MOTIF_NAMES.len())
-            .map(|motif| {
-                let (w, h, shm) = carlson_wallpaper::truchet::tile_shm(motif, 40, fg, bg, false);
-                let rgba = carlson_wallpaper::png::from_shm(&shm);
-                let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
-                self.ctx.load_texture(
-                    format!("motif-{motif}"),
-                    image,
-                    egui::TextureOptions::LINEAR,
-                )
-            })
+            .map(|motif| make_square(motif, false, format!("motif-{motif}")))
             .collect();
-        self.hex_tiles = carlson_wallpaper::truchet::hex::motifs::families()
-            .iter()
-            .enumerate()
-            .map(|(gi, fam)| {
-                let design = gi - carlson_wallpaper::truchet::hex::motifs::shape_base(fam.shape);
-                let (w, h, shm) = carlson_wallpaper::truchet::media::hex_tile_shm(
-                    fam.shape, design, 20, fg, bg, false, 0, 0,
-                );
-                let rgba = carlson_wallpaper::png::from_shm(&shm);
-                let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
-                self.ctx.load_texture(
-                    format!("hex-motif-{gi}"),
-                    image,
-                    egui::TextureOptions::LINEAR,
-                )
-            })
+        self.inverse_tiles = (0..carlson_wallpaper::settings::CARLSON_MOTIF_NAMES.len())
+            .map(|motif| make_square(motif, true, format!("inverse-motif-{motif}")))
+            .collect();
+        let make_hex = |gi: usize, invert: bool, name: String| {
+            let fam = &carlson_wallpaper::truchet::hex::motifs::families()[gi];
+            let design = gi - carlson_wallpaper::truchet::hex::motifs::shape_base(fam.shape);
+            let (w, h, shm) = carlson_wallpaper::truchet::media::hex_tile_shm(
+                fam.shape, design, 20, fg, bg, invert, 0, 0,
+            );
+            let rgba = carlson_wallpaper::png::from_shm(&shm);
+            let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+            self.ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
+        };
+        let count = carlson_wallpaper::truchet::hex::motifs::families().len();
+        self.hex_tiles = (0..count)
+            .map(|gi| make_hex(gi, false, format!("hex-motif-{gi}")))
+            .collect();
+        self.hex_inverse_tiles = (0..count)
+            .map(|gi| make_hex(gi, true, format!("hex-inverse-motif-{gi}")))
             .collect();
     }
 }
@@ -134,8 +141,12 @@ impl eframe::App for SettingsApp {
             ui,
             &mut self.settings,
             &self.theme_names,
-            &self.tiles,
-            &self.hex_tiles,
+            ui::MotifTiles {
+                square: &self.tiles,
+                square_inverse: &self.inverse_tiles,
+                hex: &self.hex_tiles,
+                hex_inverse: &self.hex_inverse_tiles,
+            },
         );
         if changed {
             if let Err(e) = self.settings.save() {
@@ -212,7 +223,9 @@ fn main() -> eframe::Result {
                 ctx: cc.egui_ctx.clone(),
                 last_colors: None,
                 tiles: Vec::new(),
+                inverse_tiles: Vec::new(),
                 hex_tiles: Vec::new(),
+                hex_inverse_tiles: Vec::new(),
                 tiles_colors: None,
                 last_size: None,
                 last_config_mtime: SettingsApp::config_mtime(),

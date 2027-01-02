@@ -1,6 +1,6 @@
 [package]
 name = "truchet"
-version = "0.8.0"
+version = "0.10.1"
 edition = "2021"
 license = "MIT"
 description = "Carlson multi-scale Truchet pattern engine: motifs, tiles, rasterisation and screen warps"

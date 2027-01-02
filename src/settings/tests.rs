@@ -40,7 +40,7 @@ fn missing_fields_fall_back_to_defaults() {
     assert_eq!(s.resorption_rate, 3);
     assert_eq!(s.mutation_rate, 5);
     assert_eq!(s.rotation_type, "continuous");
-    assert_eq!(s.exclude, vec!["+".to_string()]);
+    assert_eq!(s.exclude, vec!["+".to_string(), "+!".to_string()]);
     assert!(s.hex_exclude.is_empty());
     assert_eq!(s.gui.size, Some([564.0, 852.0]));
     assert!(s.mappings.is_empty(), "serde defaults wait for migrate to add the default mapping");
@@ -88,7 +88,8 @@ fn defaults_capture_the_desired_configuration() {
     assert_eq!(s.resorption_type, "continuous");
     assert_eq!(s.mutation_rate, 5);
     assert_eq!(s.mutation_type, "continuous");
-    assert_eq!(s.exclude, vec!["+".to_string()]);
+    assert_eq!(s.exclude, vec!["+".to_string(), "+!".to_string()]);
+    assert_eq!(Config::default().excluded_inverse, 1u16 << 9);
     assert!(!s.debug_tiles);
     assert!(!s.outline_hex_tiles);
     assert!(!s.follow_dux_theme);
@@ -113,7 +114,7 @@ fn defaults_capture_the_desired_configuration() {
     assert_eq!(serde_defaults.resorption_type, "continuous");
     assert_eq!(serde_defaults.mutation_rate, 5);
     assert_eq!(serde_defaults.mutation_type, "continuous");
-    assert_eq!(serde_defaults.exclude, vec!["+".to_string()]);
+    assert_eq!(serde_defaults.exclude, vec!["+".to_string(), "+!".to_string()]);
     assert!(!serde_defaults.outline_hex_tiles);
     assert_eq!(serde_defaults.gui.size, Some([564.0, 852.0]));
     // Migration turns an empty/legacy config into one default mapping.
@@ -473,7 +474,7 @@ fn perlin_parameters_round_trip_and_default() {
     s.mappings[0] = MappingSpec {
         mapping: Mapping::PerlinDisplacement,
         perlin_octaves: 6,
-        perlin_amplitude: -0.4,
+        perlin_amplitude: 0.4,
         perlin_scale: 3.5,
         ..MappingSpec::default()
     };
@@ -486,8 +487,22 @@ fn perlin_parameters_round_trip_and_default() {
             back.mappings[0].perlin_amplitude,
             back.mappings[0].perlin_scale
         ),
-        (6, -0.4, 3.5)
+        (6, 0.4, 3.5)
     );
+}
+
+#[test]
+fn perlin_amplitude_clamps_to_zero_to_one() {
+    let mut spec = MappingSpec::new(Mapping::PerlinDisplacement);
+    assert_eq!(spec.perlin_amplitude, 0.5);
+    spec.perlin_amplitude = -0.4;
+    spec.clamp();
+    assert_eq!(spec.perlin_amplitude, 0.0);
+    spec.perlin_amplitude = 1.5;
+    spec.clamp();
+    assert_eq!(spec.perlin_amplitude, 1.0);
+    assert_eq!(crate::truchet::config::MIN_PERLIN_AMPLITUDE, 0.0);
+    assert_eq!(crate::truchet::config::MAX_PERLIN_AMPLITUDE, 1.0);
 }
 
 #[test]
@@ -545,7 +560,7 @@ sinusoidal_amplitude = 0.2
 sinusoidal_scale = 2.5
 sinusoidal_angle = 135.0
 perlin_octaves = 6
-perlin_amplitude = -0.4
+perlin_amplitude = 0.4
 perlin_scale = 3.5
 config_version = 1
 "#;
@@ -565,7 +580,7 @@ config_version = 1
     assert_eq!(spec.sinusoidal_scale, 2.5);
     assert_eq!(spec.sinusoidal_angle, 135.0);
     assert_eq!(spec.perlin_octaves, 6);
-    assert_eq!(spec.perlin_amplitude, -0.4);
+    assert_eq!(spec.perlin_amplitude, 0.4);
     assert_eq!(spec.perlin_scale, 3.5);
 
     let serialized = s.to_toml_string().unwrap();
@@ -668,30 +683,53 @@ fn motif_groups_cover_every_motif_once() {
 
 #[test]
 fn blank_motif_migration_only_applies_to_old_configs() {
-    // Defaults: `+` is excluded and the blank `0` motif is enabled; Config
-    // agrees.
+    // Defaults: `+` and `+!` are excluded and the blank `0` motif is enabled;
+    // Config agrees.
     let s = Settings::default();
-    assert_eq!(s.exclude, vec!["+".to_string()]);
+    assert_eq!(s.exclude, vec!["+".to_string(), "+!".to_string()]);
     assert_eq!(s.to_config().unwrap().excluded, 1u16 << 9);
+    assert_eq!(s.to_config().unwrap().excluded_inverse, 1u16 << 9);
     assert_eq!(Config::default().excluded, 1u16 << 9);
+    assert_eq!(Config::default().excluded_inverse, 1u16 << 9);
 
     // An old config file (no config_version) that didn't know about "0" gets
-    // it excluded so the blank motif stays disabled there.
+    // it excluded so the blank motif stays disabled there; version 6 adds the
+    // inverse names for the old family-level exclusions.
     let s = Settings::from_toml_str("exclude = [\"+\"]\n").unwrap();
     assert_eq!(s.config_version, Settings::CURRENT_VERSION);
     assert_eq!(
         s.exclude,
-        vec!["+".to_string(), BLANK_MOTIF_NAME.to_string()]
+        vec![
+            "+".to_string(),
+            BLANK_MOTIF_NAME.to_string(),
+            "+!".to_string(),
+            format!("{BLANK_MOTIF_NAME}!")
+        ]
     );
     assert_eq!(
         s.to_config().unwrap().excluded,
         (1u16 << 9) | BLANK_MOTIF_BIT
     );
+    assert_eq!(
+        s.to_config().unwrap().excluded_inverse,
+        (1u16 << 9) | BLANK_MOTIF_BIT
+    );
 
-    // A versioned config with only "+" excluded keeps the blank motif enabled.
+    // A versioned config with only "+" excluded keeps the blank motif enabled,
+    // and gets "+!" added by the version-6 migration.
     let s = Settings::from_toml_str("config_version = 1\nexclude = [\"+\"]\n").unwrap();
+    assert_eq!(s.exclude, vec!["+".to_string(), "+!".to_string()]);
+    assert_eq!(s.to_config().unwrap().excluded, 1u16 << 9);
+    assert_eq!(s.to_config().unwrap().excluded_inverse, 1u16 << 9);
+
+    // A version-6 config keeps regular and inverse exclusions separate.
+    let s = Settings::from_toml_str(
+        "config_version = 6\nexclude = [\"+\"]\n",
+    )
+    .unwrap();
     assert_eq!(s.exclude, vec!["+".to_string()]);
     assert_eq!(s.to_config().unwrap().excluded, 1u16 << 9);
+    assert_eq!(s.to_config().unwrap().excluded_inverse, 0);
 }
 
 #[test]
@@ -721,7 +759,7 @@ fn tiling_defaults_round_trips_and_migrates() {
     let s: Settings = toml::from_str("theme = \"nord-dark\"\n").unwrap();
     assert_eq!(s.tiling, Tiling::CarlsonSmith);
     let migrated = Settings::from_toml_str("config_version = 4\ntiling = \"hexagonal-carlson-smith\"\n").unwrap();
-    assert_eq!(migrated.config_version, 5);
+    assert_eq!(migrated.config_version, Settings::CURRENT_VERSION);
     assert_eq!(migrated.tiling, Tiling::HexagonalCarlsonSmith);
     assert_eq!(migrated.to_config().unwrap().tiling, Tiling::HexagonalCarlsonSmith);
 
@@ -817,12 +855,18 @@ fn hex_exclude_round_trips_and_filters_hex_motifs() {
     assert_eq!(s.to_config().unwrap().hex_excluded, 0);
 
     s.tiling = Tiling::HexagonalCarlsonSmith;
-    s.hex_exclude = vec!["hex-longdiv".to_string(), "diamond-joinall".to_string()];
-    let mask = s.to_config().unwrap().hex_excluded;
+    s.hex_exclude = vec![
+        "hex-longdiv".to_string(),
+        "diamond-joinall!".to_string(),
+    ];
+    let cfg = s.to_config().unwrap();
     assert_eq!(
-        mask,
-        (1u16 << hex_motif_index("hex-longdiv").unwrap())
-            | (1u16 << hex_motif_index("diamond-joinall").unwrap())
+        cfg.hex_excluded,
+        1u16 << hex_motif_index("hex-longdiv").unwrap()
+    );
+    assert_eq!(
+        cfg.hex_excluded_inverse,
+        1u16 << hex_motif_index("diamond-joinall").unwrap()
     );
     let text = s.to_toml_string().unwrap();
     assert!(text.contains("hex_exclude"), "{text}");
@@ -834,6 +878,11 @@ fn hex_exclude_round_trips_and_filters_hex_motifs() {
     assert!(s.to_config().is_err());
     s.hex_exclude = HEX_MOTIF_NAMES.iter().map(|n| n.to_string()).collect();
     assert_eq!(s.to_config().unwrap_err(), "cannot exclude all hex tile motifs");
+    s.hex_exclude = HEX_MOTIF_NAMES.iter().map(|n| format!("{n}!")).collect();
+    assert_eq!(
+        s.to_config().unwrap_err(),
+        "cannot exclude all inverted hex tile motifs"
+    );
     let _ = ALL_HEX_MOTIFS_MASK;
 
     // Engine filtering: exclude hex-foureyes (index 3) from top-level hex cells.
@@ -857,4 +906,32 @@ fn hex_exclude_round_trips_and_filters_hex_motifs() {
     // Old configs without hex_exclude default to no hex exclusions.
     let missing: Settings = toml::from_str("theme = \"nord-dark\"\n").unwrap();
     assert!(missing.hex_exclude.is_empty());
+}
+
+#[test]
+fn square_regular_and_inverse_exclusions_are_separate() {
+    use crate::settings::CARLSON_MOTIF_NAMES;
+    let mut s = Settings::default();
+    s.exclude = vec!["+".to_string(), "-!".to_string()];
+    let cfg = s.to_config().unwrap();
+    let plus = CARLSON_MOTIF_NAMES.iter().position(|&n| n == "+").unwrap();
+    let minus = CARLSON_MOTIF_NAMES.iter().position(|&n| n == "-").unwrap();
+    assert_eq!(cfg.excluded, 1u16 << plus);
+    assert_eq!(cfg.excluded_inverse, 1u16 << minus);
+    assert_eq!(s.to_config().unwrap().hex_excluded, 0);
+
+    // Leading ! is accepted as an alias and normalised when toggled by the UI.
+    s.exclude = vec!["!+".to_string()];
+    let cfg = s.to_config().unwrap();
+    assert_eq!(cfg.excluded, 0);
+    assert_eq!(cfg.excluded_inverse, 1u16 << plus);
+
+    // All regular or all inverse variants excluded is rejected.
+    s.exclude = CARLSON_MOTIF_NAMES.iter().map(|n| n.to_string()).collect();
+    assert_eq!(s.to_config().unwrap_err(), "cannot exclude all tile motifs");
+    s.exclude = CARLSON_MOTIF_NAMES.iter().map(|n| format!("{n}!")).collect();
+    assert_eq!(
+        s.to_config().unwrap_err(),
+        "cannot exclude all inverted tile motifs"
+    );
 }

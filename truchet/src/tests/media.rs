@@ -124,3 +124,73 @@ fn motif_atlas_has_transparent_outside_and_painted_cells() {
         cells.push(bytes);
     }
 }
+
+#[test]
+fn contact_sheets_draw_red_notional_boundaries() {
+    let (w, h, shm) = crate::media::sheet();
+    assert!(w > 0 && h > 0);
+    assert_eq!(shm.len(), w * h * 4);
+    let red = shm
+        .chunks_exact(4)
+        .filter(|p| *p == [0, 0, 255, 255])
+        .count();
+    let white = shm
+        .chunks_exact(4)
+        .filter(|p| *p == [255, 255, 255, 255])
+        .count();
+    let black = shm
+        .chunks_exact(4)
+        .filter(|p| *p == [0, 0, 0, 255])
+        .count();
+    assert!(red > 100, "square sheet has too few red outline pixels: {red}");
+    assert!(white > 0 && black > 0, "square sheet is missing motif colors");
+
+    let (w, h, shm) = crate::media::hex_sheet();
+    assert_eq!((w, h), (696, 536));
+    assert_eq!(shm.len(), w * h * 4);
+    let red = shm
+        .chunks_exact(4)
+        .filter(|p| *p == [0, 0, 255, 255])
+        .count();
+    let white = shm
+        .chunks_exact(4)
+        .filter(|p| *p == [255, 255, 255, 255])
+        .count();
+    let black = shm
+        .chunks_exact(4)
+        .filter(|p| *p == [0, 0, 0, 255])
+        .count();
+    assert!(red > 100, "hex sheet has too few red outline pixels: {red}");
+    assert!(white > 0 && black > 0, "hex sheet is missing motif colors");
+
+    // The first hexagon is centred at (28 + 40, 28 + 40) = (68, 68) with
+    // circumradius 40. Its vertices are at (108, 68) right, (28, 68) left,
+    // and (48, 33.36) / (88, 33.36) on the top. The white circles have radius
+    // side/3 = 40/3 and must be complete on all sides (including the top and
+    // left vertices, which are outside the notional hex boundary but inside
+    // the padded clip).
+    let pixel = |x: usize, y: usize| {
+        let o = (y * w + x) * 4;
+        [shm[o], shm[o + 1], shm[o + 2], shm[o + 3]]
+    };
+    assert_eq!(
+        pixel(118, 68),
+        [255, 255, 255, 255],
+        "hex right vertex white circle is missing"
+    );
+    assert_eq!(
+        pixel(18, 68),
+        [255, 255, 255, 255],
+        "hex left vertex white circle is clipped"
+    );
+    assert_eq!(
+        pixel(48, 23),
+        [255, 255, 255, 255],
+        "hex top-left vertex white circle is clipped"
+    );
+    assert_eq!(
+        pixel(1, 68),
+        [128, 128, 128, 255],
+        "unexpected ink outside the padded cell"
+    );
+}

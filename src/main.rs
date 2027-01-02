@@ -102,7 +102,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     settings.clamp_values();
 
     if let Some(path) = args.sheet.as_deref() {
-        let (w, h, rgba) = truchet::sheet();
+        let (w, h, rgba) = if settings.tiling.is_hexagonal() {
+            truchet::hex_sheet()
+        } else {
+            truchet::sheet()
+        };
         png::write(path, w, h, &png::from_shm(&rgba))?;
         eprintln!("wrote {path} ({w}x{h})");
         return Ok(());

@@ -56,6 +56,31 @@ pub fn hex_motif_index(name: &str) -> Option<usize> {
     HEX_MOTIF_NAMES.iter().position(|&n| n == name)
 }
 
+/// Canonical exclude-list name for a hex motif variant. Inverse variants end
+/// with `!` (for example `hex-sixdotsdonut!`).
+pub fn hex_variant_name(index: usize, invert: bool) -> String {
+    let name = HEX_MOTIF_NAMES[index];
+    if invert {
+        format!("{name}!")
+    } else {
+        name.to_string()
+    }
+}
+
+/// Parse a hex motif exclude-list name. Canonical inverse names end with `!`;
+/// a leading `!` is also accepted as an alias.
+pub fn parse_hex_motif_variant(name: &str) -> Option<(usize, bool)> {
+    let name = name.trim();
+    let (base, invert) = if let Some(b) = name.strip_suffix('!') {
+        (b, true)
+    } else if let Some(b) = name.strip_prefix('!') {
+        (b, true)
+    } else {
+        (name, false)
+    };
+    hex_motif_index(base).map(|i| (i, invert))
+}
+
 /// Motif indices in display order (groups flattened).
 pub fn hex_motif_display_order() -> Vec<usize> {
     HEX_MOTIF_GROUPS

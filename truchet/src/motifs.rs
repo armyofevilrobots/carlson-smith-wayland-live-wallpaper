@@ -46,6 +46,31 @@ pub fn motif_index(name: &str) -> Option<usize> {
     CARLSON_MOTIF_NAMES.iter().position(|&n| n == name)
 }
 
+/// Canonical exclude-list name for a square motif variant. Inverse variants
+/// end with `!` (for example `+!` or `0!`).
+pub fn square_variant_name(index: usize, invert: bool) -> String {
+    let name = CARLSON_MOTIF_NAMES[index];
+    if invert {
+        format!("{name}!")
+    } else {
+        name.to_string()
+    }
+}
+
+/// Parse a square motif exclude-list name. Canonical inverse names end with
+/// `!`; a leading `!` is also accepted as an alias.
+pub fn parse_square_motif_variant(name: &str) -> Option<(usize, bool)> {
+    let name = name.trim();
+    let (base, invert) = if let Some(b) = name.strip_suffix('!') {
+        (b, true)
+    } else if let Some(b) = name.strip_prefix('!') {
+        (b, true)
+    } else {
+        (name, false)
+    };
+    motif_index(base).map(|i| (i, invert))
+}
+
 /// Motif indices grouped by tile family for display, one group per row:
 /// the four `fn*` frowns, the four `t*` T-junctions, `/` and `\`, `-` and `|`,
 /// the remaining `+.`, `+` and `x.`, then the blank `0`. Covers every motif

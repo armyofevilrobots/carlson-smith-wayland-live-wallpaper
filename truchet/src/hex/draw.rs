@@ -2,7 +2,7 @@
 
 use super::geometry::{design_point, HexCell};
 use super::motifs::polygons;
-use crate::raster::{fill, Clip};
+use crate::raster::{fill, fill_rings, Clip};
 use crate::{Pt, SS};
 
 fn to_buf(p: Pt, ox: f64, oy: f64) -> Pt {
@@ -26,8 +26,19 @@ pub(crate) fn draw_cell(
     draw_design(buf, w, h, cell, ox, oy, fg, clip);
 }
 
+fn signed_area(poly: &[Pt]) -> f64 {
+    let mut a = 0.0;
+    for i in 0..poly.len() {
+        let (x1, y1) = poly[i];
+        let (x2, y2) = poly[(i + 1) % poly.len()];
+        a += x1 * y2 - x2 * y1;
+    }
+    a / 2.0
+}
+
 /// Draw only the design ink (no shape background). Used by the motif atlas
-/// builder and by tests.
+/// builder and by tests. Polygon holes are cut out of the ink with a nonzero
+/// winding fill so they stay transparent over underlying tile ink.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_design(
     buf: &mut [u32],
@@ -47,10 +58,21 @@ pub(crate) fn draw_design(
             .iter()
             .map(|&p| to_buf(design_point(cell, p), ox, oy))
             .collect();
-        fill(buf, cw, ch, &exterior, fg, clip);
-        // Interior rings are intentionally not filled: they are holes in the
-        // ink, not background-coloured paint that should erase tile ink
-        // underneath.
+        let ext_sign = signed_area(&exterior).signum();
+        let mut rings: Vec<Vec<Pt>> = Vec::with_capacity(1 + poly.holes.len());
+        rings.push(exterior);
+        for hole in poly.holes {
+            let mut ring: Vec<Pt> = hole
+                .iter()
+                .map(|&p| to_buf(design_point(cell, p), ox, oy))
+                .collect();
+            if ring.len() >= 3 && ext_sign != 0.0 && signed_area(&ring).signum() == ext_sign {
+                ring.reverse();
+            }
+            rings.push(ring);
+        }
+        let refs: Vec<&[Pt]> = rings.iter().map(|r| r.as_slice()).collect();
+        fill_rings(buf, cw, ch, &refs, fg, clip);
     }
 }
 

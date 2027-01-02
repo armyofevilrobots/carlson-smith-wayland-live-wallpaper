@@ -42,12 +42,13 @@ pub use truchet::config::{
     MAX_SINUSOIDAL_CYCLE, MAX_TRI_MIRROR_RADIUS, MIN_SINUSOIDAL_CYCLE, MIN_TRI_MIRROR_RADIUS,
 };
 pub use truchet::motifs::{
-    motif_display_order, motif_index, ALL_MOTIFS_MASK, BLANK_MOTIF_BIT, BLANK_MOTIF_INDEX,
-    BLANK_MOTIF_NAME, CARLSON_MOTIF_GROUPS, CARLSON_MOTIF_NAMES, CARLSON_MOTIFS,
+    motif_display_order, motif_index, parse_square_motif_variant, square_variant_name,
+    ALL_MOTIFS_MASK, BLANK_MOTIF_BIT, BLANK_MOTIF_INDEX, BLANK_MOTIF_NAME, CARLSON_MOTIF_GROUPS,
+    CARLSON_MOTIF_NAMES, CARLSON_MOTIFS,
 };
 pub use truchet::hex::motifs::{
-    hex_motif_display_order, hex_motif_index, ALL_HEX_MOTIFS_MASK, HEX_MOTIF_GROUPS,
-    HEX_MOTIF_NAMES,
+    hex_motif_display_order, hex_motif_index, hex_variant_name, parse_hex_motif_variant,
+    ALL_HEX_MOTIFS_MASK, HEX_MOTIF_GROUPS, HEX_MOTIF_NAMES,
 };
 
 pub fn parse_color(s: &str) -> Result<u32, String> {
@@ -166,11 +167,13 @@ pub struct Settings {
     pub mutation_rate: usize,
     #[serde(default = "default_schedule")]
     pub mutation_type: String,
-    /// Motifs excluded from the background. Defaults to `+` (index 9).
+    /// Square motifs excluded from the background. Names are motif names;
+    /// append `!` for the inverse variant (e.g. `+`, `+!`). Defaults to `+`
+    /// and `+!`.
     #[serde(default = "default_exclude")]
     pub exclude: Vec<String>,
     /// Hexagonal motif families excluded when Hexagonal Carlson-Smith tiling is
-    /// active (names from `HEX_MOTIF_NAMES`).
+    /// active (names from `HEX_MOTIF_NAMES`; append `!` for the inverse).
     #[serde(default)]
     pub hex_exclude: Vec<String>,
     #[serde(default)]
@@ -275,7 +278,7 @@ fn default_schedule() -> String {
     "continuous".into()
 }
 fn default_exclude() -> Vec<String> {
-    vec!["+".to_string()]
+    vec!["+".to_string(), "+!".to_string()]
 }
 fn default_gui_size() -> Option<[f32; 2]> {
     Some(DEFAULT_GUI_SIZE)
@@ -371,7 +374,7 @@ pub fn config_path() -> Option<PathBuf> {
 
 impl Settings {
     /// Current config schema version (see `Settings::migrate`).
-    pub const CURRENT_VERSION: u32 = 5;
+    pub const CURRENT_VERSION: u32 = 6;
 
     /// Upgrade a deserialized config in memory. Version 1 added the blank
     /// `0` motif, which is opt-in: older configs get it added to `exclude` so
@@ -379,12 +382,51 @@ impl Settings {
     /// flat single-mapping keys with `mappings: Vec<MappingSpec>`; older
     /// flat keys are migrated into a one-element chain. Version 4 widened the
     /// default Settings window. Version 5 added the `tiling` key, which
-    /// defaults to `CarlsonSmith` for older files. Animation rates are
-    /// always clamped to [`MAX_ANIMATION_RATE`].
+    /// defaults to `CarlsonSmith` for older files. Version 6 split exclude
+    /// entries into regular and inverse variants (`name` vs `name!`); older
+    /// family-level exclusions get their inverse names added so the previous
+    /// look is preserved. Animation rates are always clamped to
+    /// [`MAX_ANIMATION_RATE`].
     fn migrate(mut self) -> Self {
         if self.config_version < 1 {
             if !self.exclude.iter().any(|e| e == BLANK_MOTIF_NAME) {
                 self.exclude.push(BLANK_MOTIF_NAME.to_string());
+            }
+        }
+        if self.config_version < 6 {
+            let add_square: Vec<String> = self
+                .exclude
+                .iter()
+                .filter_map(|name| {
+                    let name = name.trim();
+                    if name.is_empty() || name.contains('!') {
+                        None
+                    } else {
+                        Some(format!("{name}!"))
+                    }
+                })
+                .collect();
+            for name in add_square {
+                if !self.exclude.iter().any(|e| e == &name) {
+                    self.exclude.push(name);
+                }
+            }
+            let add_hex: Vec<String> = self
+                .hex_exclude
+                .iter()
+                .filter_map(|name| {
+                    let name = name.trim();
+                    if name.is_empty() || name.contains('!') {
+                        None
+                    } else {
+                        Some(format!("{name}!"))
+                    }
+                })
+                .collect();
+            for name in add_hex {
+                if !self.hex_exclude.iter().any(|e| e == &name) {
+                    self.hex_exclude.push(name);
+                }
             }
         }
         if self.mappings.is_empty() {
@@ -585,47 +627,62 @@ impl Settings {
         Ok((fg, bg))
     }
 
-    fn exclude_mask(&self) -> Result<u16, String> {
-        let mut mask = 0u16;
-        for name in &self.exclude {
-            let name = name.trim();
+    fn exclude_masks(&self) -> Result<(u16, u16), String> {
+        let mut regular = 0u16;
+        let mut inverse = 0u16;
+        for raw in &self.exclude {
+            let name = raw.trim();
             if name.is_empty() {
                 continue;
             }
-            let index = motif_index(name).ok_or_else(|| {
+            let (index, invert) = parse_square_motif_variant(name).ok_or_else(|| {
                 format!(
-                    "unknown tile name '{name}' in exclude (expected one of: {})",
+                    "unknown tile name '{name}' in exclude (expected one of: {}; append '!' for the inverse)",
                     CARLSON_MOTIF_NAMES.join(", ")
                 )
             })?;
-            mask |= 1u16 << index;
+            if invert {
+                inverse |= 1u16 << index;
+            } else {
+                regular |= 1u16 << index;
+            }
         }
-        let all = ALL_MOTIFS_MASK;
-        if mask == all {
+        if regular == ALL_MOTIFS_MASK {
             return Err("cannot exclude all tile motifs".to_string());
         }
-        Ok(mask)
+        if inverse == ALL_MOTIFS_MASK {
+            return Err("cannot exclude all inverted tile motifs".to_string());
+        }
+        Ok((regular, inverse))
     }
 
-    fn hex_exclude_mask(&self) -> Result<u16, String> {
-        let mut mask = 0u16;
-        for name in &self.hex_exclude {
-            let name = name.trim();
+    fn hex_exclude_masks(&self) -> Result<(u16, u16), String> {
+        let mut regular = 0u16;
+        let mut inverse = 0u16;
+        for raw in &self.hex_exclude {
+            let name = raw.trim();
             if name.is_empty() {
                 continue;
             }
-            let index = hex_motif_index(name).ok_or_else(|| {
+            let (index, invert) = parse_hex_motif_variant(name).ok_or_else(|| {
                 format!(
-                    "unknown hex tile name '{name}' in hex_exclude (expected one of: {})",
+                    "unknown hex tile name '{name}' in hex_exclude (expected one of: {}; append '!' for the inverse)",
                     HEX_MOTIF_NAMES.join(", ")
                 )
             })?;
-            mask |= 1u16 << index;
+            if invert {
+                inverse |= 1u16 << index;
+            } else {
+                regular |= 1u16 << index;
+            }
         }
-        if mask == ALL_HEX_MOTIFS_MASK {
+        if regular == ALL_HEX_MOTIFS_MASK {
             return Err("cannot exclude all hex tile motifs".to_string());
         }
-        Ok(mask)
+        if inverse == ALL_HEX_MOTIFS_MASK {
+            return Err("cannot exclude all inverted hex tile motifs".to_string());
+        }
+        Ok((regular, inverse))
     }
 
     /// Build the render config used by the pattern engine.
@@ -654,6 +711,8 @@ impl Settings {
         } else {
             self.subdivision_strategy.as_str()
         };
+        let (excluded, excluded_inverse) = self.exclude_masks()?;
+        let (hex_excluded, hex_excluded_inverse) = self.hex_exclude_masks()?;
         Ok(Config {
             base: self.tile_size.max(1),
             passes: self.passes,
@@ -665,8 +724,10 @@ impl Settings {
             bg,
             debug_tiles: self.debug_tiles,
             outline_hex_tiles: self.outline_hex_tiles,
-            excluded: self.exclude_mask()?,
-            hex_excluded: self.hex_exclude_mask()?,
+            excluded,
+            excluded_inverse,
+            hex_excluded,
+            hex_excluded_inverse,
             mappings: MappingChain::try_from_slice(&specs)?,
         })
     }

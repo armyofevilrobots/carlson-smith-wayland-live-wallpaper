@@ -25,7 +25,7 @@ use crate::tiles::HexTileInstance;
 use crate::warp::{warp_image, WarpLut, WarpMips, WARP_MIN_INTERVAL};
 use crate::SS;
 
-/// Shuffled deck of allowed design family indices for one shape.
+/// Shuffled deck of allowed design family indices for one shape/polarity.
 struct DesignDeck {
     allowed: Vec<u8>,
     deck: Vec<u8>,
@@ -70,13 +70,71 @@ impl DesignDeck {
     }
 }
 
+/// Separate design decks for regular and inverted cells of each shape.
+struct DesignDecks {
+    /// `[invert as usize][shape as usize]`
+    decks: [[DesignDeck; 3]; 2],
+}
+
+impl DesignDecks {
+    fn new(cfg: &Config) -> Self {
+        let build = |shape: HexShape, invert: bool| {
+            let mask = if invert {
+                cfg.hex_excluded_inverse
+            } else {
+                cfg.hex_excluded
+            };
+            let mut allowed: Vec<u8> = (0..family_count(shape) as u8)
+                .filter(|&d| {
+                    let global = crate::hex::motifs::global_family(shape, d);
+                    mask & (1u16 << global) == 0
+                })
+                .collect();
+            // If every family of one shape was excluded, keep that shape's
+            // catalog available rather than leaving cells without a motif.
+            if allowed.is_empty() {
+                allowed = (0..family_count(shape) as u8).collect();
+            }
+            DesignDeck::new(allowed)
+        };
+        Self {
+            decks: [
+                [
+                    build(HexShape::Hex, false),
+                    build(HexShape::Diamond, false),
+                    build(HexShape::Triangle, false),
+                ],
+                [
+                    build(HexShape::Hex, true),
+                    build(HexShape::Diamond, true),
+                    build(HexShape::Triangle, true),
+                ],
+            ],
+        }
+    }
+
+    fn next(&mut self, shape: HexShape, invert: bool, rng: &mut Rng) -> u8 {
+        self.decks[usize::from(invert)][shape as usize].next(rng)
+    }
+
+    fn random_other(
+        &self,
+        shape: HexShape,
+        invert: bool,
+        rng: &mut Rng,
+        current: u8,
+    ) -> u8 {
+        self.decks[usize::from(invert)][shape as usize].random_other(rng, current)
+    }
+}
+
 pub struct HexPattern {
     w: usize,
     h: usize,
     pub(crate) cfg: Config,
     pub(crate) layout: HexLayout,
     pub(crate) cells: Vec<HexCell>,
-    decks: [DesignDeck; 3],
+    decks: DesignDecks,
     buf: Vec<u32>,
     rng: Rng,
     warped: Option<Vec<u32>>,
@@ -134,25 +192,7 @@ impl HexPattern {
         } else {
             None
         };
-        let make_deck = |shape: HexShape| -> DesignDeck {
-            let mut allowed: Vec<u8> = (0..family_count(shape) as u8)
-                .filter(|&d| {
-                    let global = crate::hex::motifs::global_family(shape, d);
-                    cfg.hex_excluded & (1u16 << global) == 0
-                })
-                .collect();
-            // If every family of one shape was excluded, keep that shape's
-            // catalog available rather than leaving cells without a motif.
-            if allowed.is_empty() {
-                allowed = (0..family_count(shape) as u8).collect();
-            }
-            DesignDeck::new(allowed)
-        };
-        let mut decks = [
-            make_deck(HexShape::Hex),
-            make_deck(HexShape::Diamond),
-            make_deck(HexShape::Triangle),
-        ];
+        let mut decks = DesignDecks::new(&cfg);
         let mut cells = layout.top_level_cells();
         match &symmetry {
             Some(sym) => assign_designs_symmetric(&mut cells, &mut decks, &mut rng, sym, grid),
@@ -800,8 +840,11 @@ impl HexPattern {
         for _ in 0..count {
             let idx = (self.rng.next_u64() as usize) % self.cells.len();
             let shape = self.cells[idx].shape;
+            let invert = self.cells[idx].invert;
             let current = self.cells[idx].design;
-            let next = self.decks[shape as usize].random_other(&mut self.rng, current);
+            let next = self
+                .decks
+                .random_other(shape, invert, &mut self.rng, current);
             if next == current {
                 continue;
             }
@@ -817,7 +860,7 @@ impl HexPattern {
 
     fn make_design_for(&mut self, cell: &mut HexCell) {
         let shape = cell.shape;
-        cell.design = self.decks[shape as usize].next(&mut self.rng);
+        cell.design = self.decks.next(shape, cell.invert, &mut self.rng);
         cell.design_rotation = random_design_rotation(shape, cell.design, &mut self.rng);
     }
 
@@ -1043,7 +1086,9 @@ impl HexPattern {
             let first = self.cells[members[0]];
             let shape = first.shape;
             let current = first.design;
-            let next = self.decks[shape as usize].random_other(&mut self.rng, current);
+            let next = self
+                .decks
+                .random_other(shape, first.invert, &mut self.rng, current);
             if next == current {
                 continue;
             }
@@ -1609,7 +1654,7 @@ fn orbit_key(
 /// TriMirror orbit get the same motif, with reflections applied where needed.
 fn assign_designs_symmetric(
     cells: &mut [HexCell],
-    decks: &mut [DesignDeck; 3],
+    decks: &mut DesignDecks,
     rng: &mut Rng,
     sym: &TriMirrorSymmetry,
     period: (usize, usize),
@@ -1626,7 +1671,8 @@ fn assign_designs_symmetric(
     }
     for indices in orbits {
         let shape = cells[indices[0]].shape;
-        let design = decks[shape as usize].next(rng);
+        let invert = cells[indices[0]].invert;
+        let design = decks.next(shape, invert, rng);
         let dr = random_design_rotation(shape, design, rng);
         // Recover the source shape orientation under the first member's
         // inverse symmetry, so the canonical design angle is well-defined even
@@ -1644,8 +1690,8 @@ fn assign_designs_symmetric(
     }
 }
 
-fn assign_design(cell: &mut HexCell, decks: &mut [DesignDeck; 3], rng: &mut Rng) {
+fn assign_design(cell: &mut HexCell, decks: &mut DesignDecks, rng: &mut Rng) {
     let shape = cell.shape;
-    cell.design = decks[shape as usize].next(rng);
+    cell.design = decks.next(shape, cell.invert, rng);
     cell.design_rotation = random_design_rotation(shape, cell.design, rng);
 }

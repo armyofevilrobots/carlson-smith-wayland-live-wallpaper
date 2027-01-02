@@ -28,8 +28,10 @@ When Hexagonal Carlson-Smith is selected, the Subdivision strategy list also off
 Switching back to square Carlson-Smith hides both options and resets the strategy to `symmetric-in`.
 The Settings GUI's **Exclude motifs** section follows the active tiling: Carlson-Smith shows the 16 square
 motifs (`exclude` in `config.toml`), and Hexagonal Carlson-Smith shows the 10 hex/diamond/triangle motif families
-(`hex_exclude`) grouped by shape (hexagons, diamonds, triangles). Set `tiling = "hexagonal-carlson-smith"` in
-`config.toml` (the default is `tiling = "carlson-smith"`).
+(`hex_exclude`) grouped by shape (hexagons, diamonds, triangles). Each motif is shown twice: the regular tile and
+its inverted variant, with the inverse marked by a trailing `!` (for example `+!` or `hex-sixdotsdonut!`). Regular
+and inverted variants are excluded independently (the old family-level configs are migrated by adding the `!`
+names). Set `tiling = "hexagonal-carlson-smith"` in `config.toml` (the default is `tiling = "carlson-smith"`).
 
 ## Mappings
 Choose with `--mapping` (or the Mapping dropdown in the Settings GUI). The same pattern under each screen mapping:
@@ -102,7 +104,7 @@ Usage: carlson-smith-wayland-live-wallpaper [OPTIONS]
 
 Options:
       --sheet <SHEET>
-          Write a debug contact sheet of the tile motifs (the 15 Carlson motifs plus the blank `0`) to this PNG and exit
+          Write a debug contact sheet of the active tiling's tile motifs (square Carlson motifs, or the hexagonal motif families) to this PNG and exit
 
       --dump <DUMP>
           Render a single static frame to this PNG and exit (uses --width/--height)
@@ -170,7 +172,7 @@ Options:
           Perlin-displacement mapping: number of noise octaves (1-8, default: 4)
 
       --perlin-amplitude <WIDTHS>
-          Perlin-displacement mapping: displacement amplitude in largest-tile widths (-1.0 to 1.0, default: 0.5)
+          Perlin-displacement mapping: displacement amplitude in largest-tile widths (0.0 to 1.0, default: 0.5)
 
       --perlin-scale <SCALE>
           Perlin-displacement mapping: noise scale in noise cells per largest tile (0.01-8.0, default: 1.0)
@@ -274,7 +276,7 @@ Options:
           Draw a red outline around every hexagonal tile's notional boundary (hexagon, diamond or triangle), excluding motif overhang
 
       --exclude <EXCLUDE>
-          Comma-separated tile names to exclude from the background (and their inverses). Default: `+`. A leading comma is ignored, so `--exclude ,-` excludes only the `-` tile
+          Comma-separated square tile names to exclude from the background; append `!` for the inverse variant (e.g. `+!` or `!-`). Defaults to `+` and `+!`. A leading comma is ignored, so `--exclude ,-` excludes only the regular `-` tile
 
       --follow-dux-theme
           Follow the theme currently set in DMS/Dux (`~/.config/dms/settings.json`)
@@ -349,9 +351,19 @@ Based on Christopher Carlson's [Multi-Scale Truchet Patterns](https://christophe
 
 ## Tile motifs
 
-The 15 Carlson motifs, labeled with Carlson's ASCII short names (generated with `--sheet`), plus the blank `0` motif (drawn as a completely transparent tile). All of these names are accepted by `--exclude`; the default exclusion list is `+`, so the `+` motif is hidden and `0` is available unless you exclude it:
+Red outlines mark the notional tile boundaries on both contact sheets (generated with `--sheet`).
+
+### Carlson-Smith (square)
+
+The 15 Carlson motifs, labeled with Carlson's ASCII short names, plus the blank `0` motif (drawn as a completely transparent tile). All of these names are accepted by `--exclude`; the default exclusion list is `+` and `+!`, so the regular and inverted `+` motifs are hidden and `0` is available unless you exclude it:
 
 ![Carlson's 15 tile motifs with names](media/contact-sheet.png)
+
+### Hexagonal Carlson-Smith
+
+The 10 hexagonal motif families (6 hexagons, 2 diamonds, 2 triangles), labeled with their reference names. The red outlines show each motif's notional hexagon, diamond or triangle boundary, and each vertex has a white circle of radius one third of that shape's side length; inverse variants are shown in [`media/hex-motif-atlas.png`](media/hex-motif-atlas.png):
+
+![Hexagonal Carlson-Smith tile motifs with names](media/hex-contact-sheet.png)
 
 ## License
 

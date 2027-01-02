@@ -15,6 +15,8 @@ use crate::SS;
 const SHEET_FG: u32 = 0xFF_00_00_00;
 const SHEET_TILE_BG: u32 = 0xFF_FF_FF_FF;
 const SHEET_CANVAS_BG: u32 = 0xFF_80_80_80;
+/// Red notional-boundary outline for contact sheets.
+const SHEET_OUTLINE: u32 = 0xFF_FF_00_00;
 
 pub fn render_with(w: usize, h: usize, cfg: Config) -> Vec<u8> {
     Pattern::new(w, h, cfg).downsample_full()
@@ -210,6 +212,130 @@ pub fn sheet() -> (usize, usize, Vec<u8>) {
                 SHEET_FG,
                 SHEET_TILE_BG,
                 &polys,
+                clip,
+            );
+            // Red outline on the notional square tile boundary.
+            crate::tiles::draw_tile_border(
+                &mut buf,
+                w,
+                h,
+                x0,
+                y0,
+                tile,
+                SHEET_OUTLINE,
+                clip,
+            );
+        }
+    }
+    (w, h, downsample_full_buf(&buf, w, h))
+}
+
+/// Debug contact sheet of the ten hexagonal motif families: returns
+/// (width, height, shm Argb8888 bytes).
+///
+/// Families are laid out at most four per row ([4 hexagons, 2 hexagons +
+/// 2 diamonds, 2 triangles]) with the same 80px body, 80px gap and 28px
+/// margin as the square sheet, and each family's notional shape boundary is
+/// outlined in red. Like the square sheet, each vertex also gets a white
+/// circle of radius one third of the shape's side length. Per-cell clipping
+/// is padded by the maximum outline+inverse extent so nothing is cropped.
+pub fn hex_sheet() -> (usize, usize, Vec<u8>) {
+    use crate::hex::draw::{draw_design, draw_polygon_border};
+    use crate::hex::geometry::{shape_polygon, HexCell};
+    use crate::hex::motifs::{families, shape_base};
+    use crate::raster::fill;
+    // At most four tiles across; the two remaining hexagons join the diamond
+    // row so the sheet has an aspect ratio closer to the square sheet.
+    const SHEET_GROUPS: [&[usize]; 3] = [&[0, 1, 2, 3], &[4, 5, 6, 7], &[8, 9]];
+    let groups = &SHEET_GROUPS;
+    let cols = groups.iter().map(|g| g.len()).max().unwrap_or(1);
+    let rows = groups.len();
+    let radius = 40.0_f64;
+    let tile = (2.0 * radius) as usize;
+    let gap = tile;
+    let cell = tile + gap;
+    let margin = overflow_margin(tile);
+    let pad = ((crate::hex::geometry::OVERFLOW_SCALE * radius).ceil() as usize) + 2;
+    let w = cols * cell + 2 * margin;
+    let h = rows * cell + 2 * margin;
+    let cw = w * SS;
+    let ch = h * SS;
+    let mut buf = vec![SHEET_CANVAS_BG; cw * ch];
+    let fams = families();
+    for (row, group) in groups.iter().enumerate() {
+        for (col, &i) in group.iter().enumerate() {
+            let fam = &fams[i];
+            let design = i - shape_base(fam.shape);
+            let cell_x = margin + col * cell;
+            let cell_y = margin + row * cell;
+            let cell_data = HexCell {
+                cx: cell_x as f64 + radius,
+                cy: cell_y as f64 + radius,
+                rx: radius,
+                ry: radius,
+                shape: fam.shape,
+                design: design as u8,
+                shape_rotation: 0,
+                design_rotation: 0,
+                mirror: 0,
+                invert: false,
+                depth: 0,
+                changed: false,
+                group: 0,
+                parent: None,
+                group_size: 0,
+            };
+            let shape_poly = shape_polygon(&cell_data);
+            let scaled: Vec<crate::Pt> = shape_poly
+                .iter()
+                .map(|&(x, y)| (x * SS as f64, y * SS as f64))
+                .collect();
+            // Clip to the cell plus enough padding for motif overhang, inverse
+            // geometry and the white vertex circles (they extend past the
+            // notional boundary). The 80px gap keeps neighbouring cells apart.
+            let clip = Clip {
+                x0: cell_x.saturating_sub(pad) * SS,
+                y0: cell_y.saturating_sub(pad) * SS,
+                x1: ((cell_x + cell + pad).min(w)) * SS,
+                y1: ((cell_y + cell + pad).min(h)) * SS,
+            };
+            // White notional tile plus the white vertex circles, then black
+            // motif ink, then the red notional boundary.
+            fill(&mut buf, cw, ch, &scaled, SHEET_TILE_BG, clip);
+            let dx = shape_poly[1].0 - shape_poly[0].0;
+            let dy = shape_poly[1].1 - shape_poly[0].1;
+            let circle_radius = dx.hypot(dy) / 3.0;
+            const CIRCLE_STEPS: usize = 32;
+            for &vertex in &shape_poly {
+                let circle: Vec<crate::Pt> = (0..CIRCLE_STEPS)
+                    .map(|k| {
+                        let a = k as f64 * std::f64::consts::TAU / CIRCLE_STEPS as f64;
+                        (
+                            (vertex.0 + circle_radius * a.cos()) * SS as f64,
+                            (vertex.1 + circle_radius * a.sin()) * SS as f64,
+                        )
+                    })
+                    .collect();
+                fill(&mut buf, cw, ch, &circle, SHEET_TILE_BG, clip);
+            }
+            draw_design(
+                &mut buf,
+                w,
+                h,
+                &cell_data,
+                0.0,
+                0.0,
+                SHEET_FG,
+                clip,
+            );
+            draw_polygon_border(
+                &mut buf,
+                w,
+                h,
+                &shape_poly,
+                0.0,
+                0.0,
+                SHEET_OUTLINE,
                 clip,
             );
         }

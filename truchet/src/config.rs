@@ -103,7 +103,7 @@ pub const MAX_PERLIN_OCTAVES: usize = 8;
 /// Default Perlin-displacement amplitude (in largest-tile widths).
 pub const DEFAULT_PERLIN_AMPLITUDE: f64 = 0.5;
 /// Minimum Perlin-displacement amplitude.
-pub const MIN_PERLIN_AMPLITUDE: f64 = -1.0;
+pub const MIN_PERLIN_AMPLITUDE: f64 = 0.0;
 /// Maximum Perlin-displacement amplitude.
 pub const MAX_PERLIN_AMPLITUDE: f64 = 1.0;
 /// Default Perlin-displacement noise scale (noise cells per largest tile).
@@ -519,6 +519,8 @@ pub const DEFAULT_BG: u32 = 0xFF_3B_42_52;
 pub const DEFAULT_FG: u32 = 0xFF_2E_34_40;
 /// Default excluded motifs bitmask: `+` (index 9).
 pub const DEFAULT_EXCLUDED: u16 = 1u16 << 9;
+/// Default excluded inverse motifs bitmask: `+!` (index 9).
+pub const DEFAULT_EXCLUDED_INVERSE: u16 = 1u16 << 9;
 
 /// Pattern rendering configuration (shared contract between GUI and daemon).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -533,12 +535,16 @@ pub struct Config {
     /// (hexagon, diamond or triangle), excluding motif overhang. Hexagonal
     /// tiling only.
     pub outline_hex_tiles: bool,
-    /// Bit i excludes `CARLSON_MOTIFS[i]` (and its colour inverse). Defaults
-    /// to excluding `+` (bit 9).
+    /// Bit i excludes the regular (non-inverted) `CARLSON_MOTIFS[i]`.
+    /// Defaults to excluding `+` (bit 9).
     pub excluded: u16,
-    /// Bit i excludes hexagonal motif family `HEX_MOTIF_NAMES[i]` (both its
-    /// ink and inverse variants).
+    /// Bit i excludes the inverted `CARLSON_MOTIFS[i]`. Defaults to excluding
+    /// `+!` (bit 9).
+    pub excluded_inverse: u16,
+    /// Bit i excludes the regular hexagonal motif family `HEX_MOTIF_NAMES[i]`.
     pub hex_excluded: u16,
+    /// Bit i excludes the inverted hexagonal motif family `HEX_MOTIF_NAMES[i]`.
+    pub hex_excluded_inverse: u16,
     /// Ordered chain of screen mappings (visual pipeline order).
     pub mappings: MappingChain,
     /// How the subdivision probability varies across the screen.
@@ -560,7 +566,9 @@ impl Default for Config {
             debug_tiles: false,
             outline_hex_tiles: false,
             excluded: DEFAULT_EXCLUDED,
+            excluded_inverse: DEFAULT_EXCLUDED_INVERSE,
             hex_excluded: 0,
+            hex_excluded_inverse: 0,
             mappings: MappingChain::default(),
             subdivision_strategy: SubdivisionStrategy::SymmetricOut,
             tri_mirror_radius: DEFAULT_TRI_MIRROR_RADIUS,

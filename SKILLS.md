@@ -56,10 +56,16 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   (`0..5` 60° steps for hex, `0,180°` for diamond, `0,120,240°` for triangle, stored in 30° units as
   `[0,2,4,6,8,10]`, `[0,6]`, `[0,4,8]`). Square `exclude` applies to square mode; hex mode uses
   `Settings.hex_exclude` (names from `HEX_MOTIF_NAMES`, default empty), decoded by `Settings::hex_exclude_mask`
-  into `Config.hex_excluded: u16` and used to filter each shape's `DesignDeck` (bit `global_family(shape, design)`).
-  All ten hex motifs excluded is an error; if all families of one shape are excluded the engine falls back to that
-  shape's full catalog. The Settings GUI shows 6 hex, 2 diamond and 2 triangle thumbnails in
-  `HEX_MOTIF_GROUPS` rows (built with `hex_tile_shm` at radius 20) when Hexagonal Carlson-Smith is active.
+  into `Config.hex_excluded: u16` for regular hex motifs and `Config.hex_excluded_inverse: u16` for inverse hex
+  motifs, filtering each shape's regular/inverse `DesignDeck` (bit `global_family(shape, design)`). Names ending in
+  `!` (or starting with `!` as an alias) select the inverse variant; e.g. `hex-sixdotsdonut` and
+  `hex-sixdotsdonut!` are independent. All ten regular or all ten inverse hex motifs excluded is an error; if all
+  families of one shape are excluded the engine falls back to that shape's full catalog for that polarity. The
+  Settings GUI shows each family twice (regular row then inverted row with `!` appended to the image) in
+  `HEX_MOTIF_GROUPS` rows (built with `hex_tile_shm` at radius 20) when Hexagonal Carlson-Smith is active. Square
+  motifs use the same pattern with `Settings.exclude`, `Config.excluded` and `Config.excluded_inverse`
+  (`MotifPicker` keeps one deck per polarity; SquarePattern tiles use depth parity). The Presets overwrite action
+  uses a floppy-disk/save icon (`save_icon_button` in `ui.rs`).
 - Round decorations / diameter collision check: every cell exposes a list of `CircleDecoration { x, y, radius }`
   (`truchet/src/hex/decorations.rs::cell_decorations`). Non-inverse cells have circles at all **edge midpoints**;
   inverse cells have circles at all **corners**. Normalized radii: Hex/Diamond ink `1/6` (diameter `1/3`), Hex/Diamond
@@ -82,6 +88,15 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
 - Overhang margin: `OVERFLOW_SCALE = 0.6` of the cell radius (reference invert bases reach ~1.6), used for bounds,
   dirty rects and torus wrap tests. `MIN_CHILD_PX = 2`.
 - The generated tile atlas is `media/hex-motif-atlas.png` (all 10 families × ink/inverse with red notional boundaries).
+  `truchet::sheet()` (square) and `truchet::hex_sheet()` (hex) draw the `--sheet` contact sheets with red notional
+  outlines; `--sheet` chooses based on the effective `tiling`. Like the square sheet's white corner circles,
+  `hex_sheet()` draws a white circle of radius `side / 3` at every vertex of each hexagon, diamond and triangle (side
+  length is computed from the shape polygon: 40px for hex/diamond and √3·40px for triangles at body 80).
+  `tools/gen_contact_sheets.py` adds the motif-name labels to produce `media/contact-sheet.png` and
+  `media/hex-contact-sheet.png`.
+- Polygon holes are cut out via `raster::fill_rings` (rings wound opposite to the outer ring): `hex-sixdotsdonut`
+  and `hex-sextopusback` ink keep their central holes transparent in both the CPU buffer and the GPU R8 atlas,
+  instead of being filled with ink.
 - `tri-mirror` subdivision strategy (`SubdivisionStrategy::TriMirror`, string `"tri-mirror"`, GUI option only shown when
   `Tiling::HexagonalCarlsonSmith`; switching back to square resets it to `symmetric-in` via UI and
   `Settings::clamp_values`/`to_config`): `truchet/src/hex/symmetry.rs` defines the geometric model. The screen centre
@@ -365,7 +380,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   the radial `hypot(dx, dy)`, producing parallel bands. Mip level uses the largest singular value of the general
   Jacobian `J = f I + f'·p·gᵀ` (via `JᵀJ`; for the radial case this is symmetric with eigenvalues `f` and `f + r·f'`).
 - Perlin-displacement mapping (`--mapping perlin-displacement`, config `mapping`; parameters `perlin_octaves`
-  (1..=8, default 4), `perlin_amplitude` (largest-tile widths, -1..=1, default 0.5), `perlin_scale`
+  (1..=8, default 4), `perlin_amplitude` (largest-tile widths, 0..=1, default 0.5), `perlin_scale`
   (noise cells per largest tile, 0.01..=8.0, default 1.0) and `perlin_rate` (noise z-cells per second, 0.0..=5.0,
   default 0.0 = static)): two independent **3D** Perlin noise fields displace coordinates:
   `sample = ((p - screen_centre) / base) * scale`, `z = perlin_rate * animation_time`,
@@ -502,7 +517,7 @@ Notes captured from building this project (Wayland layer-shell live wallpaper re
   Settings GUI `DragValue` ranges are `0..=50`, and `App` clamps again when reading them (values above 50 burn CPU
   without looking better).
 - `--exclude <LIST>`: comma-separated contact-sheet tile names to omit from the shuffled deck (and their inverses); the captured default is `+`; a leading comma is ignored so `--exclude ,-` excludes only `-`
-- `--mapping` plus `--gravity-*` / `--sinusoidal-amplitude|scale|angle` / `--perlin-*` are repeatable; separate mappings with `--next-mapping` (e.g. `--mapping hyperbolic --next-mapping --mapping perlin-displacement --perlin-octaves 5`). Up to `MAX_MAPPINGS` (8) mappings. `--mapping` defaults to Linear per segment; `--perlin-octaves` (1-8), `--perlin-amplitude` (-1..=1), `--perlin-scale` (0.01-8)
+- `--mapping` plus `--gravity-*` / `--sinusoidal-amplitude|scale|angle` / `--perlin-*` are repeatable; separate mappings with `--next-mapping` (e.g. `--mapping hyperbolic --next-mapping --mapping perlin-displacement --perlin-octaves 5`). Up to `MAX_MAPPINGS` (8) mappings. `--mapping` defaults to Linear per segment; `--perlin-octaves` (1-8), `--perlin-amplitude` (0..=1), `--perlin-scale` (0.01-8)
 - `--sinusoidal-amplitude` is limited to ±0.25; `--sinusoidal-cycle` is limited to ±5 Hz (positive outward, negative
   inward); `--spin-rate` is 0.0-0.25 full rotations per second; `--hyperbolic-scale` is 0.1-10.0;
   `--perlin-octaves`/`--perlin-amplitude`/`--perlin-scale`/`--perlin-rate` are validated by clap, clamped by

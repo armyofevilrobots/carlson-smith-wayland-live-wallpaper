@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use crate::settings::theme::{theme_name, ThemeArg};
 use crate::settings::{
-    motif_index, schedule_name, subdivision_strategy_name, Mapping, MappingSpec, ScheduleType,
-    SubdivisionStrategy, Tiling, ALL_MOTIFS_MASK, CARLSON_MOTIF_NAMES, MAX_ANIMATION_RATE,
-    MAX_MAPPINGS, MAX_SINUSOIDAL_CYCLE, MIN_SINUSOIDAL_CYCLE,
+    parse_square_motif_variant, schedule_name, subdivision_strategy_name, Mapping, MappingSpec,
+    ScheduleType, SubdivisionStrategy, Tiling, ALL_MOTIFS_MASK, CARLSON_MOTIF_NAMES,
+    MAX_ANIMATION_RATE, MAX_MAPPINGS, MAX_SINUSOIDAL_CYCLE, MIN_SINUSOIDAL_CYCLE,
 };
 use crate::truchet::config::{
     clamp_tri_mirror_radius, DEFAULT_TRI_MIRROR_RADIUS, MAX_HYPERBOLIC_SCALE,
@@ -237,7 +237,7 @@ fn parse_perlin_scale(s: &str) -> Result<f64, String> {
 #[command(name = "carlson-smith-wayland-live-wallpaper")]
 #[command(about = "Wayland layer-shell background with a Carlson multi-scale Truchet pattern")]
 pub struct Args {
-    /// Write a debug contact sheet of the tile motifs (the 15 Carlson motifs plus the blank `0`) to this PNG and exit.
+    /// Write a debug contact sheet of the active tiling's tile motifs (square Carlson motifs, or the hexagonal motif families) to this PNG and exit.
     #[arg(long)]
     pub sheet: Option<String>,
 
@@ -315,7 +315,7 @@ pub struct Args {
     #[arg(long, value_name = "N", value_parser = parse_perlin_octaves)]
     pub perlin_octaves: Vec<usize>,
 
-    /// Perlin-displacement mapping: displacement amplitude in largest-tile widths (-1.0 to 1.0, default: 0.5).
+    /// Perlin-displacement mapping: displacement amplitude in largest-tile widths (0.0 to 1.0, default: 0.5).
     #[arg(long, value_name = "WIDTHS", value_parser = parse_perlin_amplitude, allow_negative_numbers = true)]
     pub perlin_amplitude: Vec<f64>,
 
@@ -410,8 +410,9 @@ pub struct Args {
     #[arg(long, default_value_t = false)]
     pub outline_hex_tiles: bool,
 
-    /// Comma-separated tile names to exclude from the background (and their inverses).
-    /// Default: `+`. A leading comma is ignored, so `--exclude ,-` excludes only the `-` tile.
+    /// Comma-separated square tile names to exclude from the background; append `!` for
+    /// the inverse variant (e.g. `+!` or `!-`). Defaults to `+` and `+!`. A leading comma
+    /// is ignored, so `--exclude ,-` excludes only the regular `-` tile.
     #[arg(long)]
     pub exclude: Option<String>,
 
@@ -447,33 +448,41 @@ pub struct Args {
 }
 
 impl Args {
-    /// Parse `--exclude` into a motif bitmask. Kept as the canonical parser for
-    /// the leading-comma form; exercised by the unit tests below.
+    /// Parse `--exclude` into regular and inverse motif bitmasks. Kept as the
+    /// canonical parser for the leading-comma form; exercised by the unit tests
+    /// below. Inverse names use a trailing `!` (a leading `!` is accepted too).
     #[allow(dead_code)]
-    pub fn resolve_excluded(&self) -> Result<u16, String> {
+    pub fn resolve_excluded(&self) -> Result<(u16, u16), String> {
         let Some(list) = self.exclude.as_deref() else {
-            return Ok(0);
+            return Ok((0, 0));
         };
-        let mut mask = 0u16;
+        let mut regular = 0u16;
+        let mut inverse = 0u16;
         for raw in list.split(',') {
             let name = raw.trim();
             if name.is_empty() {
                 // Allows `--exclude ,-` so the `-` tile is not parsed as a flag.
                 continue;
             }
-            let index = motif_index(name).ok_or_else(|| {
+            let (index, invert) = parse_square_motif_variant(name).ok_or_else(|| {
                 format!(
-                    "unknown tile name '{name}' in --exclude (expected one of: {})",
+                    "unknown tile name '{name}' in --exclude (expected one of: {}; append '!' for the inverse)",
                     CARLSON_MOTIF_NAMES.join(", ")
                 )
             })?;
-            mask |= 1u16 << index;
+            if invert {
+                inverse |= 1u16 << index;
+            } else {
+                regular |= 1u16 << index;
+            }
         }
-        let all = ALL_MOTIFS_MASK;
-        if mask == all {
+        if regular == ALL_MOTIFS_MASK {
             return Err("cannot exclude all tile motifs".to_string());
         }
-        Ok(mask)
+        if inverse == ALL_MOTIFS_MASK {
+            return Err("cannot exclude all inverted tile motifs".to_string());
+        }
+        Ok((regular, inverse))
     }
 
     /// Path of the Settings GUI binary to spawn on demand.
@@ -772,13 +781,16 @@ mod tests {
     #[test]
     fn exclude_supports_lists_and_a_leading_comma() {
         let args = Args::parse_from(["prog", "--exclude", ",-"]);
-        assert_eq!(args.resolve_excluded().unwrap(), 1u16 << 4); // "-"
+        assert_eq!(args.resolve_excluded().unwrap(), (1u16 << 4, 0)); // "-"
 
         let args = Args::parse_from(["prog", "--exclude", "+,-"]);
-        assert_eq!(args.resolve_excluded().unwrap(), (1u16 << 9) | (1u16 << 4));
+        assert_eq!(args.resolve_excluded().unwrap(), ((1u16 << 9) | (1u16 << 4), 0));
 
         let args = Args::parse_from(["prog", "--exclude", "fnw,,fse,"]);
-        assert_eq!(args.resolve_excluded().unwrap(), (1u16 << 1) | (1u16 << 5));
+        assert_eq!(args.resolve_excluded().unwrap(), ((1u16 << 1) | (1u16 << 5), 0));
+
+        let args = Args::parse_from(["prog", "--exclude", "+!,!-"]);
+        assert_eq!(args.resolve_excluded().unwrap(), (0, (1u16 << 9) | (1u16 << 4)));
     }
 
     #[test]
@@ -786,8 +798,9 @@ mod tests {
         use crate::settings::{BLANK_MOTIF_BIT, BLANK_MOTIF_NAME};
         assert_eq!(BLANK_MOTIF_NAME, "0");
         let s = Settings::default();
-        assert_eq!(s.exclude, vec!["+".to_string()]);
+        assert_eq!(s.exclude, vec!["+".to_string(), "+!".to_string()]);
         assert_eq!(s.to_config().unwrap().excluded, 1u16 << 9);
+        assert_eq!(s.to_config().unwrap().excluded_inverse, 1u16 << 9);
 
         // Explicit --exclude replaces the default list, so `--exclude 0`
         // disables the blank motif.
@@ -803,7 +816,7 @@ mod tests {
 
         // Excluding "0" explicitly works too (leading comma form).
         let args = Args::parse_from(["prog", "--exclude", ",0"]);
-        assert_eq!(args.resolve_excluded().unwrap(), BLANK_MOTIF_BIT);
+        assert_eq!(args.resolve_excluded().unwrap(), (BLANK_MOTIF_BIT, 0));
     }
 
     #[test]
@@ -856,6 +869,13 @@ mod tests {
 
         let all = crate::settings::CARLSON_MOTIF_NAMES.join(",");
         let args = Args::parse_from(["prog", "--exclude", all.as_str()]);
+        assert!(args.resolve_excluded().is_err());
+        let all_inverse = crate::settings::CARLSON_MOTIF_NAMES
+            .iter()
+            .map(|n| format!("{n}!"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let args = Args::parse_from(["prog", "--exclude", all_inverse.as_str()]);
         assert!(args.resolve_excluded().is_err());
     }
 
@@ -1210,7 +1230,7 @@ mod tests {
         for ok in [
             ["--perlin-octaves", "1"],
             ["--perlin-octaves", "8"],
-            ["--perlin-amplitude", "-1.0"],
+            ["--perlin-amplitude", "0.0"],
             ["--perlin-amplitude", "1.0"],
             ["--perlin-scale", "0.01"],
             ["--perlin-scale", "8.0"],
@@ -1226,6 +1246,7 @@ mod tests {
             ["--perlin-octaves", "0"],
             ["--perlin-octaves", "9"],
             ["--perlin-amplitude", "1.1"],
+            ["--perlin-amplitude", "-0.1"],
             ["--perlin-amplitude", "-1.1"],
             ["--perlin-scale", "0"],
             ["--perlin-scale", "9"],

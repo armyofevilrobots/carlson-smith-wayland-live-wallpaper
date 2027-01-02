@@ -268,7 +268,7 @@ impl SquarePattern {
             Vec::new()
         };
 
-        let mut motif_picker = MotifPicker::new(cfg.excluded);
+        let mut motif_picker = MotifPicker::new(cfg.excluded, cfg.excluded_inverse);
 
         // Mirrored patterns generate the top-left quarter only; the other
         // three quarters are mirror images of it.
@@ -284,7 +284,7 @@ impl SquarePattern {
                     x: gx * base,
                     y: gy * base,
                     depth: 0,
-                    motif: motif_picker.next(&mut rng),
+                    motif: motif_picker.next(&mut rng, false),
                     rot: 0,
                     mirror: 0,
                     changed: false,
@@ -318,7 +318,7 @@ impl SquarePattern {
                                         x: t.x + dx,
                                         y: t.y + dy,
                                         depth: round + 1,
-                                        motif: motif_picker.next(&mut rng),
+                                        motif: motif_picker.next(&mut rng, (round + 1) % 2 == 1),
                                         rot: 0,
                                         mirror: 0,
                                         changed: false,
@@ -864,7 +864,8 @@ impl SquarePattern {
         for _ in 0..count {
             let idx = self.pick_tile();
             let current = self.tiles[idx].motif;
-            let next = self.motif_picker.random_other(&mut self.rng, current);
+            let invert = self.tiles[idx].depth % 2 == 1;
+            let next = self.motif_picker.random_other(&mut self.rng, current, invert);
             if next == current {
                 continue;
             }
@@ -933,7 +934,10 @@ impl SquarePattern {
                                     x: old.x + dx,
                                     y: old.y + dy,
                                     depth: child_depth,
-                                    motif: self.motif_picker.next(&mut self.rng),
+                                    motif: self.motif_picker.next(
+                                        &mut self.rng,
+                                        child_depth % 2 == 1,
+                                    ),
                                     rot: (self.rng.next_u64() & 3) as u8,
                                     mirror: 0,
                                     changed: true,
@@ -988,7 +992,10 @@ impl SquarePattern {
                                 x: px,
                                 y: py,
                                 depth: parent_depth,
-                                motif: self.motif_picker.next(&mut self.rng),
+                                motif: self.motif_picker.next(
+                                    &mut self.rng,
+                                    parent_depth % 2 == 1,
+                                ),
                                 rot: (self.rng.next_u64() & 3) as u8,
                                 mirror: 0,
                                 changed: true,

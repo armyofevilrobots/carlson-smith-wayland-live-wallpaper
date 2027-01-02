@@ -151,33 +151,59 @@ pub(crate) struct Clip {
 /// rule; an even-odd rule "xors" self-overlapping circuit polygons and makes
 /// otherwise correct tiles look mangled.
 pub(crate) fn fill(buf: &mut [u32], w: usize, h: usize, poly: &[(f64, f64)], color: u32, clip: Clip) {
-    if poly.len() < 3 {
-        return;
-    }
+    fill_rings(buf, w, h, &[poly], color, clip);
+}
+
+/// Fill several rings together using one nonzero-winding scan. Rings with
+/// opposite orientation to the outer ring cut holes (the reference polygon
+/// holes are left transparent in the ink-only overlay).
+pub(crate) fn fill_rings(
+    buf: &mut [u32],
+    w: usize,
+    h: usize,
+    rings: &[&[(f64, f64)]],
+    color: u32,
+    clip: Clip,
+) {
     let mut ymin = f64::MAX;
     let mut ymax = f64::MIN;
-    for &(_, y) in poly {
-        ymin = ymin.min(y);
-        ymax = ymax.max(y);
+    let mut any = false;
+    for ring in rings {
+        if ring.len() < 2 {
+            continue;
+        }
+        any = true;
+        for &(_, y) in *ring {
+            ymin = ymin.min(y);
+            ymax = ymax.max(y);
+        }
+    }
+    if !any {
+        return;
     }
     let first = (ymin.floor() as i64).max(clip.y0 as i64).max(0) as i64;
     // Clamp before casting: a polygon entirely above the clip would otherwise
     // wrap to a huge usize and spin the row loop forever.
     let last = (ymax.ceil() as i64).min(clip.y1 as i64).min(h as i64).max(first);
     let (first, last) = (first as usize, last as usize);
-    let n = poly.len();
     let mut crossings: Vec<(f64, i32)> = Vec::new();
     for py in first..last {
         let y = py as f64 + 0.5;
         crossings.clear();
-        for i in 0..n {
-            let (x1, y1) = poly[i];
-            let (x2, y2) = poly[(i + 1) % n];
-            // Half-open interval test to hit each vertex once. Record the
-            // crossing direction so we can accumulate winding number.
-            if (y1 <= y && y2 > y) || (y2 <= y && y1 > y) {
-                let x = x1 + (y - y1) * (x2 - x1) / (y2 - y1);
-                crossings.push((x, if y2 > y1 { 1 } else { -1 }));
+        for ring in rings {
+            let n = ring.len();
+            if n < 2 {
+                continue;
+            }
+            for i in 0..n {
+                let (x1, y1) = ring[i];
+                let (x2, y2) = ring[(i + 1) % n];
+                // Half-open interval test to hit each vertex once. Record the
+                // crossing direction so we can accumulate winding number.
+                if (y1 <= y && y2 > y) || (y2 <= y && y1 > y) {
+                    let x = x1 + (y - y1) * (x2 - x1) / (y2 - y1);
+                    crossings.push((x, if y2 > y1 { 1 } else { -1 }));
+                }
             }
         }
         if crossings.len() < 2 {

@@ -59,34 +59,46 @@ impl Rng {
     }
 }
 
-/// Deals motif indices from a shuffled deck. Each pass through the deck
-/// contains every non-excluded Carlson motif exactly once, so a live tiling
-/// uses all allowed motifs before any of them repeats.
+/// Deals motif indices from shuffled decks, one deck for regular cells and
+/// one for inverted cells. Each pass through a deck contains every allowed
+/// motif exactly once, so a live tiling uses all allowed motifs before any of
+/// them repeats.
 pub(crate) struct MotifPicker {
-    /// Motif indices that are still allowed to be drawn.
-    allowed: Vec<u8>,
-    deck: Vec<u8>,
-    pos: usize,
+    /// Motif indices allowed for each polarity (`[0]` = regular, `[1]` =
+    /// inverted).
+    allowed: [Vec<u8>; 2],
+    deck: [Vec<u8>; 2],
+    pos: [usize; 2],
 }
 
 impl MotifPicker {
-    pub(crate) fn new(excluded: u16) -> Self {
-        let allowed: Vec<u8> = (0..CARLSON_MOTIFS.len() as u8)
+    pub(crate) fn new(excluded: u16, excluded_inverse: u16) -> Self {
+        let allowed_regular: Vec<u8> = (0..CARLSON_MOTIFS.len() as u8)
             .filter(|&i| excluded & (1u16 << i) == 0)
             .collect();
-        assert!(!allowed.is_empty(), "all tile motifs were excluded");
+        let allowed_inverse: Vec<u8> = (0..CARLSON_MOTIFS.len() as u8)
+            .filter(|&i| excluded_inverse & (1u16 << i) == 0)
+            .collect();
+        assert!(!allowed_regular.is_empty(), "all tile motifs were excluded");
+        assert!(
+            !allowed_inverse.is_empty(),
+            "all inverted tile motifs were excluded"
+        );
         Self {
-            allowed,
-            deck: Vec::new(),
-            pos: 0,
+            allowed: [allowed_regular, allowed_inverse],
+            deck: [Vec::new(), Vec::new()],
+            pos: [0, 0],
         }
+    }
+
+    fn polarity(invert: bool) -> usize {
+        usize::from(invert)
     }
 
     /// A random allowed motif other than `current`, uniform over the allowed
     /// set (returns `current` unchanged if it is the only allowed motif).
-    pub(crate) fn random_other(&self, rng: &mut Rng, current: u8) -> u8 {
-        let choices: Vec<u8> = self
-            .allowed
+    pub(crate) fn random_other(&self, rng: &mut Rng, current: u8, invert: bool) -> u8 {
+        let choices: Vec<u8> = self.allowed[Self::polarity(invert)]
             .iter()
             .copied()
             .filter(|&m| m != current)
@@ -97,17 +109,18 @@ impl MotifPicker {
         choices[(rng.next_u64() as usize) % choices.len()]
     }
 
-    pub(crate) fn next(&mut self, rng: &mut Rng) -> u8 {
-        if self.pos >= self.deck.len() {
-            self.deck = self.allowed.clone();
-            for i in (1..self.deck.len()).rev() {
+    pub(crate) fn next(&mut self, rng: &mut Rng, invert: bool) -> u8 {
+        let p = Self::polarity(invert);
+        if self.pos[p] >= self.deck[p].len() {
+            self.deck[p] = self.allowed[p].clone();
+            for i in (1..self.deck[p].len()).rev() {
                 let j = (rng.next_u64() as usize) % (i + 1);
-                self.deck.swap(i, j);
+                self.deck[p].swap(i, j);
             }
-            self.pos = 0;
+            self.pos[p] = 0;
         }
-        let motif = self.deck[self.pos];
-        self.pos += 1;
+        let motif = self.deck[p][self.pos[p]];
+        self.pos[p] += 1;
         motif
     }
 }

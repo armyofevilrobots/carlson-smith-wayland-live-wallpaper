@@ -1,6 +1,6 @@
 [package]
 name = "carlson-smith-wayland-live-wallpaper"
-version = "1.10.1"
+version = "1.12.2"
 edition = "2021"
 license = "MIT"
 

@@ -58,6 +58,7 @@ fn shape_mutations_respect_exclusions_over_time() {
         1080,
         Config {
             excluded,
+            excluded_inverse: excluded,
             ..Config::default()
         },
     );
@@ -79,6 +80,7 @@ fn live_pattern_honors_exclusions() {
         1080,
         Config {
             excluded,
+            excluded_inverse: excluded,
             ..Config::default()
         },
     );
@@ -90,35 +92,63 @@ fn live_pattern_honors_exclusions() {
 
 #[test]
 fn live_pattern_uses_all_allowed_motifs() {
-    use crate::motifs::{BLANK_MOTIF_BIT, BLANK_MOTIF_INDEX};
-    // Default: "+" (index 9) is excluded and all other 15 motifs (including
-    // the blank 0) appear.
+    use crate::motifs::{BLANK_MOTIF_BIT, BLANK_MOTIF_INDEX, BLANK_MOTIF_NAME};
+    // Default: "+" and "+!" (index 9) are excluded and all other 15 motifs
+    // (including the blank 0) appear in both polarities.
     let mut pattern = test_pattern(1920, 1080, Config::default());
-    let used: std::collections::HashSet<u8> = pattern.square().tiles.iter().map(|t| t.motif).collect();
-    assert_eq!(used.len(), CARLSON_MOTIFS.len() - 1);
-    assert!(!used.contains(&9), "\"+\" is excluded by default");
-    assert!(used.contains(&(BLANK_MOTIF_INDEX as u8)));
+    let motifs_by_polarity = |p: &Pattern| {
+        let regular: std::collections::HashSet<u8> = p
+            .square()
+            .tiles
+            .iter()
+            .filter(|t| t.depth % 2 == 0)
+            .map(|t| t.motif)
+            .collect();
+        let inverse: std::collections::HashSet<u8> = p
+            .square()
+            .tiles
+            .iter()
+            .filter(|t| t.depth % 2 == 1)
+            .map(|t| t.motif)
+            .collect();
+        (regular, inverse)
+    };
+    let (regular, inverse) = motifs_by_polarity(&pattern);
+    assert_eq!(regular.len(), CARLSON_MOTIFS.len() - 1);
+    assert_eq!(inverse.len(), CARLSON_MOTIFS.len() - 1);
+    assert!(!regular.contains(&9), "\"+\" is excluded by default");
+    assert!(!inverse.contains(&9), "\"+!\" is excluded by default");
+    assert!(regular.contains(&(BLANK_MOTIF_INDEX as u8)));
+    assert!(inverse.contains(&(BLANK_MOTIF_INDEX as u8)));
 
-    // Animation keeps dealing from the same shuffled deck.
+    // Animation keeps dealing from the same shuffled decks.
     pattern.resorb(200);
-    let used: std::collections::HashSet<u8> = pattern.square().tiles.iter().map(|t| t.motif).collect();
-    assert_eq!(used.len(), CARLSON_MOTIFS.len() - 1);
-    assert!(!used.contains(&9));
-    assert!(used.contains(&(BLANK_MOTIF_INDEX as u8)));
+    let (regular, inverse) = motifs_by_polarity(&pattern);
+    assert_eq!(regular.len(), CARLSON_MOTIFS.len() - 1);
+    assert_eq!(inverse.len(), CARLSON_MOTIFS.len() - 1);
+    assert!(!regular.contains(&9));
+    assert!(!inverse.contains(&9));
+    assert!(regular.contains(&(BLANK_MOTIF_INDEX as u8)));
+    assert!(inverse.contains(&(BLANK_MOTIF_INDEX as u8)));
 
-    // Excluding the blank motif instead gives all 15 Carlson motifs.
+    // Excluding the blank motif in both polarities gives all 15 Carlson motifs.
     let pattern = test_pattern(
         1920,
         1080,
         Config {
             excluded: BLANK_MOTIF_BIT,
+            excluded_inverse: BLANK_MOTIF_BIT,
             ..Config::default()
         },
     );
-    let used: std::collections::HashSet<u8> = pattern.square().tiles.iter().map(|t| t.motif).collect();
-    assert_eq!(used.len(), CARLSON_MOTIFS.len() - 1);
-    assert!(used.contains(&9));
-    assert!(!used.contains(&(BLANK_MOTIF_INDEX as u8)));
+    let (regular, inverse) = motifs_by_polarity(&pattern);
+    assert_eq!(regular.len(), CARLSON_MOTIFS.len() - 1);
+    assert_eq!(inverse.len(), CARLSON_MOTIFS.len() - 1);
+    assert!(regular.contains(&9));
+    assert!(inverse.contains(&9));
+    assert!(!regular.contains(&(BLANK_MOTIF_INDEX as u8)));
+    assert!(!inverse.contains(&(BLANK_MOTIF_INDEX as u8)));
+    let _ = BLANK_MOTIF_NAME;
 
     // No exclusions: all 16 motifs appear.
     let pattern = test_pattern(
@@ -126,11 +156,64 @@ fn live_pattern_uses_all_allowed_motifs() {
         1080,
         Config {
             excluded: 0,
+            excluded_inverse: 0,
             ..Config::default()
         },
     );
-    let used: std::collections::HashSet<u8> = pattern.square().tiles.iter().map(|t| t.motif).collect();
-    assert_eq!(used.len(), CARLSON_MOTIFS.len());
+    let (regular, inverse) = motifs_by_polarity(&pattern);
+    assert_eq!(regular.len(), CARLSON_MOTIFS.len());
+    assert_eq!(inverse.len(), CARLSON_MOTIFS.len());
+}
+
+#[test]
+fn square_inverse_exclusions_are_separate() {
+    // Regular "+" excluded, inverse "+!" allowed.
+    let cfg = Config {
+        base: 128,
+        passes: 1,
+        probability: 0.5,
+        subdivision_strategy: crate::SubdivisionStrategy::None,
+        excluded: 1u16 << 9,
+        excluded_inverse: 0,
+        ..Config::default()
+    };
+    let p = test_pattern(1024, 768, cfg);
+    assert!(p
+        .square()
+        .tiles
+        .iter()
+        .filter(|t| t.depth == 0)
+        .all(|t| t.motif != 9));
+    assert!(p
+        .square()
+        .tiles
+        .iter()
+        .filter(|t| t.depth == 1)
+        .any(|t| t.motif == 9));
+
+    // Inverse "+!" excluded, regular "+" allowed.
+    let cfg = Config {
+        base: 128,
+        passes: 1,
+        probability: 0.5,
+        subdivision_strategy: crate::SubdivisionStrategy::None,
+        excluded: 0,
+        excluded_inverse: 1u16 << 9,
+        ..Config::default()
+    };
+    let p = test_pattern(1024, 768, cfg);
+    assert!(p
+        .square()
+        .tiles
+        .iter()
+        .filter(|t| t.depth == 0)
+        .any(|t| t.motif == 9));
+    assert!(p
+        .square()
+        .tiles
+        .iter()
+        .filter(|t| t.depth == 1)
+        .all(|t| t.motif != 9));
 }
 
 /// Incremental dirty-rect repaints must reproduce a full redraw exactly;
